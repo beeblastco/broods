@@ -195,6 +195,18 @@ const CHANNELS: ChannelKind[] = [
         placeholder: "notion-bot",
       },
       {
+        key: "mentionMode",
+        label: "Answer to",
+        type: "text",
+        placeholder: "mention, all-comments or keyword",
+      },
+      {
+        key: "keywords",
+        label: "Keywords (keyword mode)",
+        type: "stringList",
+        placeholder: "help, support",
+      },
+      {
         key: "allowedChannelIds",
         label: "Allowed page IDs",
         type: "stringList",

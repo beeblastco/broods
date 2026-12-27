@@ -1228,12 +1228,15 @@ export function isResource(value: unknown): value is AnyResource {
 }
 
 function hyphenateNotionPageId(id: string): string {
-  return id
-    .toLowerCase()
-    .replace(
-      /^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/,
-      "$1-$2-$3-$4-$5",
+  const match =
+    /^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/.exec(
+      id.toLowerCase().replaceAll("-", ""),
     );
+  if (!match) {
+    throw new Error(`Notion pageId "${id}" must be the page's 32 hex digits`);
+  }
+
+  return match.slice(1).join("-");
 }
 
 function defineChannelResource<const Name extends string>(

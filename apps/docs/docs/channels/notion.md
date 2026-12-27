@@ -45,7 +45,7 @@ The Notion channel answers comments on Notion pages that address the agent. The 
 
    `pageId` is the 32 hex digits at the end of the page URL. Hyphens are optional. Use `allowedChannelIds: ["*"]` on the connection to answer on every page shared with the integration.
 
-5. Run `broods dev` or `broods deploy`. In the integration's **Webhooks** tab, create a subscription with the printed URL `/v1/webhooks/{accountId}/notion` and the **Comment created** event.
+5. Run `broods dev` or `broods deploy`. In the integration's **Webhooks** tab, create a subscription with the printed URL (`/v1/webhooks/{accountId}/notion` in production; `broods dev` prints its stage's own URL) and the **Comment created** event.
 6. Notion sends a verification token to that URL once. A connection with no `verificationToken` yet writes it to the agent's logs as a `WARN` line. Read it with `broods logs` or in the dashboard, paste it into the subscription's **Verify** dialog, then store it and redeploy:
 
    ```bash
@@ -60,7 +60,7 @@ The Notion channel answers comments on Notion pages that address the agent. The 
    });
    ```
 
-Notion signs every event with the verification token. Until it is set, the connection takes the handshake and refuses everything else. Notion locks the URL once a subscription is verified. To move it, delete the subscription, remove `verificationToken`, and repeat steps 5 and 6.
+Notion signs every event with the verification token. Until it is set, the connection takes the handshake and refuses everything else. The handshake names no integration, so while several agents of the account wait for a token it lands in the first one's logs: set them up one at a time. Notion locks the URL once a subscription is verified. To move it, delete the subscription, remove `verificationToken`, and repeat steps 5 and 6.
 
 ## Configuration
 

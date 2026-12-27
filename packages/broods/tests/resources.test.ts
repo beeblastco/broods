@@ -10,6 +10,8 @@ import {
   type SkillManifestConfig,
 } from "../src/manifest.ts";
 import {
+  defineNotionChannel,
+  defineNotionConnection,
   defineSandbox,
   defineTelegramChannel,
   defineTelegramConnection,
@@ -2817,6 +2819,25 @@ export const internal = defineZaloChannel({
   expect(agent?.config).toMatchObject({
     channels: { zalo: { allowedChannelIds: ["7788", "7789", "7790"] } },
   });
+});
+
+test("defineNotionChannel refuses a page id that is not 32 hex digits", (): void => {
+  const notion = defineNotionConnection({ token: env("NOTION_TOKEN") });
+
+  expect(
+    defineNotionChannel({
+      name: "roadmap",
+      connection: notion,
+      pageId: "1f2e3d4c-0000-4000-8000-00000000000a",
+    }).config.externalId,
+  ).toBe("1f2e3d4c-0000-4000-8000-00000000000a");
+  expect((): unknown =>
+    defineNotionChannel({
+      name: "roadmap",
+      connection: notion,
+      pageId: "my-page",
+    }),
+  ).toThrow('Notion pageId "my-page" must be the page\'s 32 hex digits');
 });
 
 test("defineNotionChannel stores a page id copied from a URL in the API's hyphenated form", async (): Promise<void> => {
