@@ -124,13 +124,14 @@ export async function ensureS3DirectoryMarkers(
   access?: S3Access,
   marked: Set<string> = new Set(),
 ): Promise<void> {
-  const parts = key.split("/").filter(Boolean);
+  // Cut by one, as a marker's own key ends in a slash. Empty parts stay: `a//b` is not `a/b`.
+  const parts = key.slice(0, -1).split("/");
   parts.pop();
 
   let prefix = "";
   for (const part of parts) {
     prefix = prefix ? `${prefix}/${part}` : part;
-    if (marked.has(`${prefix}/`)) continue;
+    if (!part || marked.has(`${prefix}/`)) continue;
     await writeS3Object(
       bucket,
       `${prefix}/`,
