@@ -40,7 +40,7 @@ const DESCRIPTION = "Runs and observes this stage. Rotate it when it leaks.";
 
 const DOCS_URL = "https://docs.broods.app/reference/sdk";
 
-const CARD_CLASS = "overflow-x-auto rounded-lg border border-border bg-card";
+const CARD_CLASS = "overflow-x-auto rounded-lg border border-border";
 
 type RevealedKey = NonNullable<
   FunctionReturnType<typeof api.agent.deployments.revealKeyForStage>

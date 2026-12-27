@@ -23,6 +23,8 @@ import { MAX_CLI_SKILL_SYNC_BYTES } from "../../convex/model/skillLimits.ts";
 import { StageSessionRefusedError } from "./observability-client.ts";
 
 const REQUEST_TIMEOUT_MS = 30_000;
+// Below this a bundle costs less to send than a read that could skip it.
+const MIN_HELD_MCP_BUNDLE_BYTES = 64 * 1024;
 
 export interface SyncClientOptions {
   baseUrl: string;
@@ -36,6 +38,8 @@ export interface RemoteManifestResponse {
   revision?: number;
   /** sha256 of the stage's manifest as `broods diff` compares it. */
   manifestHash?: string;
+  /** sha256 of the bundle the stage holds per MCP server; absent on an older server. */
+  heldMcpBundles?: Record<string, string>;
   /** This deploy's number in the stage's history, when the sync was a deploy. */
   deployNumber?: number;
   /** The stored source revision the stage now runs, when the sync carried source. */
@@ -238,6 +242,12 @@ export interface CliEnvVar {
   valueDigest: string;
 }
 
+// A refused sync: what the first try sent, and the names the server needs the bytes of.
+interface UploadRetry {
+  sent: CliManifest;
+  stale: ReadonlySet<string>;
+}
+
 export type DiffOperation = "create" | "update" | "delete" | "rename";
 
 export interface DiffEntry {
@@ -255,6 +265,8 @@ export class BroodsSyncClient {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;
+  // `heldMcpBundles` as each stage's last read answered it, until a sync uses it.
+  private readonly heldMcp = new Map<string, Record<string, string>>();
 
   constructor(options: SyncClientOptions) {
     this.baseUrl = stripTrailingSlash(options.baseUrl);
@@ -269,10 +281,16 @@ export class BroodsSyncClient {
     const response = await this.request(project, stage, "/manifest", {
       method: "GET",
     });
-    if (response.status === 404) return null;
-    await assertOk(response, "Fetch manifest failed");
+    if (response.status === 404) {
+      this.heldMcp.set(stageKey(project, stage), {});
 
-    return (await response.json()) as RemoteManifestResponse;
+      return null;
+    }
+    await assertOk(response, "Fetch manifest failed");
+    const remote = (await response.json()) as RemoteManifestResponse;
+    this.heldMcp.set(stageKey(project, stage), remote.heldMcpBundles ?? {});
+
+    return remote;
   }
 
   /** `prune` true removes every undeclared resource; a list removes only those. */
@@ -284,7 +302,7 @@ export class BroodsSyncClient {
     source?: StageSource,
     deploy?: StageDeployInfo,
   ): Promise<RemoteManifestResponse> {
-    const bundled = await this.externalizeLargeMcpBundles(manifest);
+    const bundled = await this.externalizeMcpBundles(manifest);
     const put = async (uploaded: CliManifest): Promise<Response> =>
       await this.request(
         manifest.project,
@@ -309,13 +327,20 @@ export class BroodsSyncClient {
     let response = await put(first);
     const refusal =
       response.status === 409 ? await response.clone().text() : "";
-    if (errorEnvelope(refusal).code === "skill_upload_required") {
-      const { skills } = JSON.parse(refusal) as { skills: string[] };
+    const { code } = errorEnvelope(refusal);
+    if (code === "skill_upload_required" || code === "mcp_upload_required") {
+      const { skills, mcp = [] } = JSON.parse(refusal) as {
+        skills: string[];
+        mcp?: string[];
+      };
       response = await put(
-        await this.externalizeLargeSkills(bundled, {
-          sent: first,
-          stale: new Set(skills),
-        }),
+        await this.externalizeLargeSkills(
+          await this.externalizeMcpBundles(manifest, {
+            sent: first,
+            stale: new Set(mcp),
+          }),
+          { sent: first, stale: new Set(skills) },
+        ),
       );
     }
     await assertOk(response, "Sync manifest failed");
@@ -323,54 +348,83 @@ export class BroodsSyncClient {
     return (await response.json()) as RemoteManifestResponse;
   }
 
-  // The config plane caps request bodies near 20 MB.
-  private async externalizeLargeMcpBundles(
+  // Leaves out a bundle the stage holds, and uploads one too large for a request body near 20 MB.
+  // After a refusal: send the `stale` servers whole, the rest as `sent` did.
+  private async externalizeMcpBundles(
     manifest: CliManifest,
+    retry?: UploadRetry,
   ): Promise<CliManifest> {
-    if (
-      manifest.resources.every(
-        (resource): boolean => largeBundleOf(resource) === null,
-      )
-    ) {
-      return manifest;
-    }
-
+    const held = retry ? {} : await this.takeHeldMcpBundles(manifest);
     const resources = await Promise.all(
-      manifest.resources.map(async (resource): Promise<CliManifestResource> => {
-        const bundle = largeBundleOf(resource);
-        if (bundle === null) return resource;
-        const { bundle: _bundle, ...rest } = resource.config as Record<
-          string,
-          unknown
-        >;
-        const storageId = await this.upload(
-          manifest.project,
-          manifest.stage,
-          "/mcp-bundle-uploads",
-          bundle,
-          "application/javascript",
-          `MCP server ${resource.name}`,
-        );
+      manifest.resources.map(
+        async (resource, index): Promise<CliManifestResource> => {
+          const bundle = mcpBundleOf(resource);
+          if (bundle === null) return resource;
+          const { bundle: _bundle, ...rest } = resource.config as Record<
+            string,
+            unknown
+          >;
+          // The server refuses a second connection, which it sees only beside the bundle.
+          const others = [rest.url, rest.sandbox, rest.bundleStorageId];
+          if (others.some((value): boolean => value !== undefined))
+            return resource;
+          if (retry && !retry.stale.has(resource.name)) {
+            return retry.sent.resources[index] ?? resource;
+          }
+          const config = { ...rest, sha256: sha256Hex(bundle) };
+          if (held[resource.name] === config.sha256) {
+            return { ...resource, config: config };
+          }
+          if (Buffer.byteLength(bundle) <= INLINE_MCP_BUNDLE_BYTES) {
+            return resource;
+          }
+          const storageId = await this.upload(
+            manifest.project,
+            manifest.stage,
+            "/mcp-bundle-uploads",
+            bundle,
+            "application/javascript",
+            `MCP server ${resource.name}`,
+          );
 
-        return {
-          ...resource,
-          config: {
-            ...rest,
-            bundleStorageId: storageId,
-            sha256: sha256Hex(bundle),
-          },
-        };
-      }),
+          return {
+            ...resource,
+            config: { ...config, bundleStorageId: storageId },
+          };
+        },
+      ),
     );
 
     return { ...manifest, resources: resources };
+  }
+
+  // Reads the stage only when nothing did since the last sync and a bundle is worth it.
+  private async takeHeldMcpBundles(
+    manifest: CliManifest,
+  ): Promise<Record<string, string>> {
+    const { project, stage, resources } = manifest;
+    const key = stageKey(project, stage);
+    if (
+      !this.heldMcp.has(key) &&
+      resources.some(
+        (resource): boolean =>
+          Buffer.byteLength(mcpBundleOf(resource) ?? "") >
+          MIN_HELD_MCP_BUNDLE_BYTES,
+      )
+    ) {
+      await this.getManifest(project, stage);
+    }
+    const held = this.heldMcp.get(key) ?? {};
+    this.heldMcp.delete(key);
+
+    return held;
   }
 
   // One upload per skill that does not fit inline, but for one this stage last synced unchanged.
   // After a refusal: upload the `stale` skills, send the rest as `sent` did.
   private async externalizeLargeSkills(
     manifest: CliManifest,
-    retry?: { sent: CliManifest; stale: ReadonlySet<string> },
+    retry?: UploadRetry,
   ): Promise<CliManifest> {
     const large = skillsToUpload(manifest.resources);
     if (large.size === 0) return manifest;
@@ -614,7 +668,9 @@ export class BroodsSyncClient {
     });
     if (response.status === 404) return null;
     await assertOk(response, "Read hand changes failed");
-    const payload = (await response.json()) as Partial<CliHandChanges>;
+    const payload = (await response.json()) as Partial<CliHandChanges> &
+      Pick<RemoteManifestResponse, "heldMcpBundles">;
+    this.heldMcp.set(stageKey(project, stage), payload.heldMcpBundles ?? {});
 
     return {
       syncedAt: payload.syncedAt ?? null,
@@ -1121,14 +1177,15 @@ function skillsToUpload(resources: CliManifestResource[]): Set<string> {
   return upload;
 }
 
-function largeBundleOf(
-  resource: CliManifest["resources"][number],
-): string | null {
+function mcpBundleOf(resource: CliManifestResource): string | null {
   if (resource.kind !== "mcp") return null;
   const bundle = (resource.config as { bundle?: unknown })?.bundle;
-  if (typeof bundle !== "string") return null;
 
-  return Buffer.byteLength(bundle) > INLINE_MCP_BUNDLE_BYTES ? bundle : null;
+  return typeof bundle === "string" ? bundle : null;
+}
+
+function stageKey(project: string, stage: string): string {
+  return `${project}/${stage}`;
 }
 
 // Declares a skill's files without their bytes: the account holds them, or `filesStorageId` does.

@@ -231,6 +231,16 @@ def isMicrovmGone (call : Json) : Prog Json := do
   return toJson (field error "name" == toJson "ResourceNotFoundException" ||
     contains message "not found" || contains message "not exist")
 
+/-- What `isSandboxGoneError` reads from a message; `ENOTFOUND` is a failed host name lookup. -/
+private def saysGone (message : Json) : Bool :=
+  match message with
+  | .str text =>
+    let lower := text.toLower
+    !contains text "ENOTFOUND" && (contains lower "not found" || contains lower "notfound" ||
+      contains lower "does not exist" || contains lower "no such" ||
+      contains lower "already deleted" || contains lower "already destroyed")
+  | _ => false
+
 /-- `isSandboxGoneError`. -/
 def isSandboxGoneError (call : Json) : Prog Json := do
   let error := Twin.callArg call 0
@@ -239,19 +249,10 @@ def isSandboxGoneError (call : Json) : Prog Json := do
     return toJson true
   let fields ← Prog.effect "parseOr"
     [Json.mkObj [("$opaque", toJson "ZodMiniObject")], error]
-  if !truthy fields then
-    return match error with
-      | .str text =>
-        let lower := text.toLower
-        toJson (contains lower "not found" || contains lower "notfound" ||
-          contains lower "does not exist" || contains lower "no such")
-      | _ => toJson false
+  if !truthy fields then return toJson (saysGone error)
   let status := orElse (orElse (field fields "statusCode") (field fields "status")) (field fields "code")
   if status == toJson (404 : Nat) || status == toJson (410 : Nat) then return toJson true
-  let lower := (match field fields "message" with | .str text => text | _ => "").toLower
-  return toJson (contains lower "not found" || contains lower "notfound" ||
-    contains lower "does not exist" || contains lower "no such" ||
-    contains lower "already deleted" || contains lower "already destroyed")
+  return toJson (saysGone (field fields "message"))
 
 private def vercelAuth (config : Json) : Prog (List (String × Json)) := do
   let auth ← Prog.effect "vercelAuthOptions" [config]
