@@ -111,20 +111,28 @@ export function SandboxLogsPanel({
     () => agentIdsFor(parseQuery(deferredSearch, QUERY_FIELDS), agents),
     [deferredSearch, agents],
   );
-  const { entries, status, history, error, refresh, hasOlder, loadOlder } =
-    useObservabilityStream({
-      stream: "logs",
-      projectSlug: scope.projectSlug,
-      stageSlug: scope.stageSlug,
-      apiKey: scope.apiKey,
-      backfill: PAGE_SIZE,
-      rangeMs: rangeMs(range),
-      window: timeWindow,
-      minLevel: "DEBUG",
-      allSandboxes: true,
-      reading: steady.reading,
-      open: openRef,
-    });
+  const {
+    entries,
+    status,
+    history,
+    error,
+    refresh,
+    hasOlder,
+    olderCut,
+    loadOlder,
+  } = useObservabilityStream({
+    stream: "logs",
+    projectSlug: scope.projectSlug,
+    stageSlug: scope.stageSlug,
+    apiKey: scope.apiKey,
+    backfill: PAGE_SIZE,
+    rangeMs: rangeMs(range),
+    window: timeWindow,
+    minLevel: "DEBUG",
+    allSandboxes: true,
+    reading: steady.reading,
+    open: openRef,
+  });
   const bounds = useMemo(
     () => effectiveWindow(timeWindow, range, now),
     [timeWindow, range, now],
@@ -164,6 +172,7 @@ export function SandboxLogsPanel({
     status: status,
     history: history,
     hasOlder: hasOlder,
+    olderCut: olderCut,
     remaining: remaining,
   });
 
@@ -281,7 +290,7 @@ export function SandboxLogsPanel({
         <LoadMore
           more={end.more}
           canLoad={end.canLoad}
-          failed={end.failed}
+          button={end.button}
           loading={end.loading}
           label={filtered.length === 0 ? "" : "Loading older logs…"}
           onLoad={loadMore}

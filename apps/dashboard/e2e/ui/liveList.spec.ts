@@ -151,6 +151,36 @@ for (const { name, pane, path, row } of LISTS) {
     await expect(rows.first()).toContainText("row 299");
     expect(await scrollTop(list)).toBe(0);
   });
+
+  test(`${name}: rows landing over an open row at the very top are one scroll away, and there once it closes`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 700 });
+    const history = Array.from({ length: 300 }, (_, index) => row(index));
+    const send = await answerObservabilitySocket(page, {
+      logs: history.filter((entry) => "ts" in entry),
+      traces: history.filter((entry) => "spanId" in entry),
+    });
+    await page.goto(path);
+    const list = page.locator(pane).first();
+    const rows = list.locator("[data-row-key]");
+    await expect(rows.first()).toContainText("row 299");
+    // Draws a second page, so the next row to land finds the list as long as it gets.
+    await list.evaluate((box) => box.scrollTo(0, box.scrollHeight));
+    await expect(rows.nth(100)).toBeAttached();
+    await list.evaluate((box) => box.scrollTo(0, 0));
+    await expect(rows.first()).toContainText("row 299");
+    const open = rows.nth(2);
+    await open.getByText("row 297").click();
+    await expectStill(open, async () => {
+      send(row(300));
+      send(row(301));
+      await expect.poll(() => scrollTop(list)).toBeGreaterThan(0);
+    });
+
+    await list.evaluate((box) => box.scrollTo(0, 0));
+    await expect(rows.first()).toContainText("row 301");
+  });
 }
 
 // How far off the first row in view is after a scroll up that should move it by `px`.

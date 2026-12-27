@@ -716,6 +716,7 @@ export function TracingPanel({
     fetchTrace,
     lookup,
     hasOlder,
+    olderCut,
     loadOlder,
   } = useObservabilityStream({
     stream: "traces",
@@ -887,6 +888,7 @@ export function TracingPanel({
     // The socket answers one history question at a time, so older pages wait for a lookup.
     history: lookup?.loading ? "loading" : history,
     hasOlder: hasOlder,
+    olderCut: olderCut,
     remaining: remaining,
   });
 
@@ -3286,7 +3288,7 @@ function TaskListPane({
       <LoadMore
         more={end.more}
         canLoad={end.canLoad}
-        failed={end.failed}
+        button={end.button}
         loading={end.loading}
         label={rows.length === 0 ? "" : "Loading older tasks…"}
         onLoad={onLoadMore}

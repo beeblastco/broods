@@ -164,6 +164,28 @@ test("a full list keeps a task that still waits for the user, with every run it 
 
   expect(keepNewest(listed, 1, [])).toEqual([newest, asks, helper, first]);
   expect(keepNewest(listed, 1, ["asked"])).toEqual(listed);
+
+  // A resumed subagent is a new run and a new task: only its conversation is the same.
+  const asking = {
+    ...run(
+      "child",
+      50,
+      "needs_input",
+      { "parent.trace_id": "parent" },
+      "subtask",
+    ),
+    conversationKey: "child-chat",
+  };
+  const parent = run("parent", 40, "ok", { "task.id": "parent" });
+  const resumed = run("resumed", 80, "ok", { "task.id": "child-2" });
+  expect(keepNewest([newest, asking, parent], 1, [])).toHaveLength(3);
+  expect(
+    keepNewest(
+      [newest, { ...resumed, conversationKey: "child-chat" }, asking, parent],
+      1,
+      [],
+    ),
+  ).toEqual([newest]);
 });
 
 test("a straggler older than the newest row sorts into place", () => {

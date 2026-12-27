@@ -1,13 +1,22 @@
 import { afterAll, afterEach, beforeAll, expect, jest, test } from "bun:test";
 import { PathParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { act, createElement, StrictMode } from "react";
+import {
+  act,
+  createElement,
+  StrictMode,
+  useEffect,
+  useLayoutEffect,
+} from "react";
 import { createRoot } from "react-dom/client";
 import type {
   ObservabilityClientMessage,
   ObservabilitySpanRow,
   ObservabilitySubscribeMessage,
 } from "../../../packages/broods/src/observability-contracts";
-import { useObservabilityStream } from "../app/hooks/useObservabilityStream";
+import {
+  historyEnd,
+  useObservabilityStream,
+} from "../app/hooks/useObservabilityStream";
 
 const NOW = Date.parse("2026-09-15T10:00:00Z");
 const MINUTE = 60_000;
@@ -29,6 +38,8 @@ interface View {
   agentId?: string;
   rangeMs?: number;
   reading?: boolean;
+  /** As `LoadMore` with the end of the list in view: loads what it may without a click. */
+  endInView?: boolean;
 }
 
 const originals = STUBBED.map(
@@ -45,6 +56,8 @@ let held: ObservabilitySpanRow[] = [];
 let hasOlder = false;
 let fetchTrace = (_traceId: string): boolean => false;
 let historyStatus = "";
+let onCommit = (): void => {};
+let endButton: string | undefined;
 let loadOlder = (): void => {};
 let refresh = (): void => {};
 let switchTo = (_view: View): void => {};
@@ -60,6 +73,7 @@ class FakeSocket {
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: ((event: { code: number; reason: string }) => void) | null = null;
   private next = 0;
+  private nextTo: number | undefined;
 
   constructor() {
     sockets.push(this);
@@ -101,8 +115,12 @@ class FakeSocket {
     this.next = cursor <= published.length ? cursor : oldest;
     this.emit({ type: "ready", seq: String(this.next) });
     const until = message.range?.to ?? Date.now();
-    const stored = published.filter(({ at }) => at <= until);
-    this.pump(message, message.backfill ? stored.slice(-message.backfill) : []);
+    const stored = published.filter(
+      ({ at }) => at >= (message.range?.from ?? 0) && at <= until,
+    );
+    const page = message.backfill ? stored.slice(-message.backfill) : [];
+    this.nextTo = page.length < stored.length ? page[0]?.at : undefined;
+    this.pump(message, page);
   }
 
   // The newest stored rows before `range.to`, and where the page after them starts.
@@ -119,7 +137,7 @@ class FakeSocket {
     });
   }
 
-  private emit(frame: object): void {
+  emit(frame: object): void {
     this.onmessage?.({ data: JSON.stringify(frame) });
   }
 
@@ -135,7 +153,7 @@ class FakeSocket {
         stream: "traces",
         range: message.range,
         entries: older ? [older.row] : [],
-        more: older !== undefined,
+        ...(older ? { more: true } : { nextTo: this.nextTo }),
       });
       if (!older) delete message.backfill;
     }
@@ -167,6 +185,7 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+  onCommit = (): void => {};
   unmount();
   jest.useRealTimers();
 });
@@ -217,6 +236,29 @@ test("closing at any moment never loses a row", () => {
     expectEveryRow();
     unmount();
   }
+});
+
+test("frames that land between a commit and its effects lose no row", () => {
+  startStage(0);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  const rows = Array.from({ length: 10 }, (_, id) => spanRow(`h${id}`, id));
+  const frames = rows.map((row) => ({
+    type: "backfill",
+    stream: "traces",
+    range: subscribes.at(-1)?.range,
+    entries: [row],
+    more: true,
+  }));
+  onCommit = (): void => {
+    const frame = frames.shift();
+    if (frame) sockets.at(-1)?.emit(frame);
+  };
+  act(() => onCommit());
+
+  expect(held.map((row) => row.traceId)).toEqual(
+    rows.map((row) => row.traceId),
+  );
 });
 
 test("a connection lost in the middle of history asks for all of it again", () => {
@@ -355,6 +397,64 @@ test("rows pushed out of a full list all come back by scrolling, also past looke
   expectEveryRow();
 });
 
+test("a tab nobody touches never asks for the rows a full list cut, but a click does", () => {
+  startStage(0);
+  publishApart(200);
+  openList({ rangeMs: HOUR, endInView: true });
+  advance(1_000);
+  for (let page = 0; hasOlder && page < 10; page++) advance(PAGE_MS);
+  expectEveryRow();
+  const pages = (): number =>
+    subscribes.filter((message) => message.historyOnly).length;
+  const walked = pages();
+  for (let minute = 0; minute < 10; minute++) {
+    publishApart(300);
+    advance(MINUTE);
+  }
+  expect(pages()).toBe(walked);
+  expect(held.length).toBeLessThanOrEqual(2_200);
+  expect(endButton).toBe("Load older");
+
+  act(() => loadOlder());
+  for (let page = 0; hasOlder && page < 60; page++) advance(PAGE_MS);
+  expect(pages()).toBeGreaterThan(walked + 1);
+  expect(endButton).toBeUndefined();
+  expectEveryRow();
+});
+
+test("a list whose end is in view loads its whole range, also when it is full and rows keep coming", () => {
+  startStage(0);
+  publishApart(150);
+  advance(40 * MINUTE);
+  publishApart(2_100);
+  openList({ rangeMs: HOUR, endInView: true });
+  advance(3_000);
+  for (let page = 0; hasOlder && page < 100; page++) {
+    publish(1);
+    advance(PAGE_MS);
+  }
+  advance(100);
+  expect(endButton).toBeUndefined();
+  expectEveryRow();
+
+  // Full again, it makes room for the rows that came meanwhile and no more.
+  advance(5_000);
+  expect(held.length).toBeGreaterThanOrEqual(150 + 2_100);
+});
+
+test("a page of cut rows never asks for more than 30 days", () => {
+  startStage(0);
+  openList({ rangeMs: 30 * 24 * HOUR });
+  advance(HOUR);
+  publishApart(2_100);
+  advance(1_000);
+  act(() => loadOlder());
+
+  const { from = 0, to = 0 } = subscribes.at(-1)?.range ?? {};
+  expect(subscribes.at(-1)).toHaveProperty("historyOnly", true);
+  expect(to - from).toBe(30 * 24 * HOUR);
+});
+
 test("dropping looked-up runs from before the range offers no older page", () => {
   startStage(0);
   openList({ rangeMs: HOUR });
@@ -392,7 +492,7 @@ function fakeNode(nodeType: number, ownerDocument?: Document): object {
   };
 }
 
-function List({ agentId, rangeMs, reading }: View): null {
+function List({ agentId, endInView, rangeMs, reading }: View): null {
   const list = useObservabilityStream({
     stream: "traces",
     projectSlug: "demo",
@@ -403,7 +503,13 @@ function List({ agentId, rangeMs, reading }: View): null {
     agentId: agentId,
     reading: reading,
   });
+  const end = historyEnd({ ...list, remaining: 0 });
+  useLayoutEffect(() => onCommit());
+  useEffect(() => {
+    if (endInView && end.canLoad) list.loadOlder();
+  });
   held = list.entries;
+  endButton = end.button;
   hasOlder = list.hasOlder;
   historyStatus = list.history;
   fetchTrace = list.fetchTrace;

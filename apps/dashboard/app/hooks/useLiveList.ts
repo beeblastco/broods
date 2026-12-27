@@ -128,6 +128,8 @@ export function useVisibleRows<T>({
     } else if (reading) {
       setDrawn(windowAfter(drawn, previous.rows, rows, keyOf, pageSize));
     }
+  } else if (!reading && drawn.from > 0) {
+    setDrawn({ from: 0, to: pageSize });
   }
 
   // Listens only while it has rows to add: React keeps an update that changes nothing queued, and
@@ -143,6 +145,14 @@ export function useVisibleRows<T>({
         setDrawn((current) => windowNearTop(current, top, pageSize));
       }
     };
+    // Nothing to scroll to yet, as with an open row at the very top: a page above it is.
+    if (box?.scrollTop === 0) {
+      // oxlint-disable-next-line react/set-state-in-effect -- only the DOM knows where it is scrolled
+      setDrawn(({ from, to }) => ({
+        from: Math.max(0, from - pageSize),
+        to: to,
+      }));
+    }
     box?.addEventListener("scroll", showNewer, { passive: true });
 
     return () => box?.removeEventListener("scroll", showNewer);
@@ -186,13 +196,16 @@ export function windowAfter<T>(
   keyOf: (row: T) => string,
   pageSize: number,
 ): RowWindow {
-  const lastIndex = Math.min(to, before.length) - 1;
-  const last = before[lastIndex];
+  const indexes = new Map(
+    before
+      .slice(from, to)
+      .map((row, index): [string, number] => [keyOf(row), from + index]),
+  );
+  // Not the last drawn row itself: a full list may have dropped it.
+  const at = rows.findLastIndex((row) => indexes.has(keyOf(row)));
+  const last = rows[at];
   if (last === undefined) return { from: from, to: to };
-  const key = keyOf(last);
-  const at = rows.findIndex((row) => keyOf(row) === key);
-  if (at === -1) return { from: from, to: to };
-  const landed = at - lastIndex;
+  const landed = at - indexes.get(keyOf(last))!;
   const nextTo = to + landed;
 
   return {

@@ -12,14 +12,15 @@ const END_MARGIN = "0px 0px 200px 0px";
 export function LoadMore({
   more,
   canLoad,
-  failed = false,
+  button,
   loading = false,
   label,
   onLoad,
 }: {
   more: boolean;
   canLoad: boolean;
-  failed?: boolean;
+  /** Its text. Loads on a click, where the end in view must not. */
+  button?: string;
   loading?: boolean;
   label: string;
   onLoad: () => void;
@@ -49,7 +50,7 @@ export function LoadMore({
       ref={watchEnd}
       className="flex h-8 shrink-0 items-center justify-center px-3 text-sm text-muted-foreground"
     >
-      {failed ? (
+      {button ? (
         <Button
           type="button"
           variant="ghost"
@@ -58,7 +59,7 @@ export function LoadMore({
           onClick={onLoad}
           className="cursor-pointer"
         >
-          Retry
+          {button}
         </Button>
       ) : (
         <output>{(canLoad || loading) && label}</output>

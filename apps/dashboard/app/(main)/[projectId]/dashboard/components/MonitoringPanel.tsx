@@ -165,19 +165,27 @@ export function MonitoringPanel({
     [deferredFilter, agents],
   );
 
-  const { entries, status, history, error, refresh, hasOlder, loadOlder } =
-    useObservabilityStream({
-      stream: "logs",
-      projectSlug: projectSlug,
-      stageSlug: stageSlug,
-      apiKey: apiKey,
-      backfill: 50,
-      rangeMs: rangeMs(range),
-      window: timeWindow,
-      minLevel: wantsDebug ? "DEBUG" : "INFO",
-      reading: steady.reading,
-      open: openRef,
-    });
+  const {
+    entries,
+    status,
+    history,
+    error,
+    refresh,
+    hasOlder,
+    olderCut,
+    loadOlder,
+  } = useObservabilityStream({
+    stream: "logs",
+    projectSlug: projectSlug,
+    stageSlug: stageSlug,
+    apiKey: apiKey,
+    backfill: 50,
+    rangeMs: rangeMs(range),
+    window: timeWindow,
+    minLevel: wantsDebug ? "DEBUG" : "INFO",
+    reading: steady.reading,
+    open: openRef,
+  });
 
   const bounds = useMemo(
     () => effectiveWindow(timeWindow, range, now),
@@ -229,6 +237,7 @@ export function MonitoringPanel({
     status: status,
     history: history,
     hasOlder: hasOlder,
+    olderCut: olderCut,
     remaining: remaining,
   });
   const selectedTraceId =
@@ -363,7 +372,7 @@ export function MonitoringPanel({
         <LoadMore
           more={end.more}
           canLoad={end.canLoad}
-          failed={end.failed}
+          button={end.button}
           loading={end.loading}
           label={filtered.length === 0 ? "" : "Loading older logs…"}
           onLoad={loadMore}

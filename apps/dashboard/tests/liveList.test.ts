@@ -35,10 +35,14 @@ test("rows landing above a list being read push out no drawn row, and draw one p
   expect(windowNearTop(drawn, 0, PAGE)).toEqual({ from: 0, to: PAGE });
 });
 
-test("a window stays put when its last row left the list", () => {
+test("a window follows the rows it still draws, and stays put when none is left", () => {
   const drawn: RowWindow = { from: 20, to: 40 };
   const rows = Array.from({ length: 60 }, (_, index) => index);
+  const landed = Array.from({ length: 300 }, (_, index) => index - 300);
 
+  expect(
+    windowAfter(drawn, rows, [...landed, ...rows.slice(0, 30)], String, PAGE),
+  ).toEqual({ from: 340 - 2 * PAGE, to: 340 });
   expect(windowAfter(drawn, rows, rows.slice(45), String, PAGE)).toEqual(drawn);
   expect(windowAfter({ from: 0, to: PAGE }, [], rows, String, PAGE)).toEqual({
     from: 0,

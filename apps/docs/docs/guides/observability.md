@@ -25,7 +25,7 @@ Members and admins can both read logs and traces. See [Security](security.md).
 
 The search, range and selected run are in the page URL, so a link opens the same view.
 
-Both tabs start with the last hour. Choose a longer range when needed; older pages load by themselves as you scroll to the end of the list, skipping empty hours. Search filters the loaded rows; scroll to the end to search further back. New rows join the top of the list by themselves. When you scrolled down or have a row open, the row you read stays where it is and the new ones are above it. A failed older page keeps the rows already loaded and shows **Retry**.
+Both tabs start with the last hour. Choose a longer range when needed; older pages load by themselves as you scroll to the end of the list, skipping empty hours. Search filters the loaded rows; scroll to the end to search further back. New rows join the top of the list by themselves. When you scrolled down or have a row open, the row you read stays where it is and the new ones are above it. A list that got too long drops its oldest rows; **Load older** at its end brings them back. A failed older page keeps the rows already loaded and shows **Retry**.
 
 ## In the terminal
 
