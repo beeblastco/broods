@@ -127,10 +127,12 @@ describe("harness shell process", () => {
 
       await Bun.write(join(root, "stop"), "");
       await expect(process.kill()).rejects.toThrow("sandbox budget exhausted");
-      const saved = Bun.file(join(root, "saved"));
-      for (let look = 0; look < 250 && !(await saved.exists()); look += 1)
+      // A new handle each time: Bun 1.4.2 remembers that a file was missing.
+      const isSaved = (): Promise<boolean> =>
+        Bun.file(join(root, "saved")).exists();
+      for (let look = 0; look < 250 && !(await isSaved()); look += 1)
         await Bun.sleep(20);
-      expect(await saved.exists()).toBe(true);
+      expect(await isSaved()).toBe(true);
       await rm(root, { recursive: true });
     },
   );
