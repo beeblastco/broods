@@ -649,37 +649,30 @@ export async function recheckMachine(
 }
 
 export function isMachineConnected(config: SandboxExecutorConfig): boolean {
-  const plane = config.controlPlane;
-
-  return Boolean(
-    plane?.sandboxConfigId &&
-    connections.has(registryKey(plane.accountId, plane.sandboxConfigId)),
-  );
+  return connectionFor(config) !== undefined;
 }
 
 export function machineDisplay(
   config: SandboxExecutorConfig,
 ): { width: number; height: number } | undefined {
-  const plane = config.controlPlane;
-
-  return plane?.sandboxConfigId
-    ? connections.get(registryKey(plane.accountId, plane.sandboxConfigId))
-        ?.display
-    : undefined;
+  return connectionFor(config)?.display;
 }
 
 export function machineSupportsAction(
   config: SandboxExecutorConfig,
   action: string,
 ): boolean {
+  return connectionFor(config)?.computerActions.has(action) ?? false;
+}
+
+function connectionFor(
+  config: SandboxExecutorConfig,
+): MachineConnection | undefined {
   const plane = config.controlPlane;
 
-  return Boolean(
-    plane?.sandboxConfigId &&
-    connections
-      .get(registryKey(plane.accountId, plane.sandboxConfigId))
-      ?.computerActions.has(action),
-  );
+  return plane?.sandboxConfigId
+    ? connections.get(registryKey(plane.accountId, plane.sandboxConfigId))
+    : undefined;
 }
 
 function computerOffMessage(connection: MachineConnection): string {
@@ -705,9 +698,7 @@ function connectedMachine(config: SandboxExecutorConfig): MachineConnection {
   if (!plane?.sandboxConfigId) {
     throw new Error("machine sandbox needs a sandbox config record");
   }
-  const connection = connections.get(
-    registryKey(plane.accountId, plane.sandboxConfigId),
-  );
+  const connection = connectionFor(config);
   if (!connection) {
     throw new ClientError(
       `machine sandbox "${plane.name}" is not connected. Run \`broods machine ${plane.name}\` on that computer.`,

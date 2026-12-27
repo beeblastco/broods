@@ -177,6 +177,16 @@ private def conflict (message : String) : Prog Json := do
   let error ← Prog.effect "new ClientError" [toJson message, toJson "conflict"]
   throw error
 
+/-- `connectionFor`: the registry entry of the config's sandbox record, if it has one. -/
+private def connectionFor (call : Json) : Prog Json := do
+  let plane := field (Twin.callArg call 0) "controlPlane"
+  let sandboxConfigId := field plane "sandboxConfigId"
+  if !nonEmpty sandboxConfigId then
+    pure Twin.undefinedJson
+  else
+    let key ← Prog.effect "registryKey" [field plane "accountId", sandboxConfigId]
+    pure ((mapGet (connections call) (str key)).getD Twin.undefinedJson)
+
 /-- `connectedMachine`. -/
 private def connectedMachine (call : Json) : Prog Json := do
   let plane := field (Twin.callArg call 0) "controlPlane"
@@ -184,25 +194,19 @@ private def connectedMachine (call : Json) : Prog Json := do
   if !nonEmpty sandboxConfigId then
     Prog.throwError "Error" "machine sandbox needs a sandbox config record"
   else
-    let key ← Prog.effect "registryKey" [field plane "accountId", sandboxConfigId]
-    match mapGet (connections call) (str key) with
-    | some connection =>
-      let _ ← Prog.effect "assertAgentAllowed" [connection, field plane "agentId"]
-      pure connection
-    | none =>
+    let connection ← Prog.effect "connectionFor" [Twin.callArg call 0]
+    if isUndef connection then
       let name := str (field plane "name")
       conflict
         s!"machine sandbox \"{name}\" is not connected. Run `broods machine {name}` on that computer."
+    else
+      let _ ← Prog.effect "assertAgentAllowed" [connection, field plane "agentId"]
+      pure connection
 
 /-- `isMachineConnected`. -/
 private def isMachineConnected (call : Json) : Prog Json := do
-  let plane := field (Twin.callArg call 0) "controlPlane"
-  let sandboxConfigId := field plane "sandboxConfigId"
-  if !nonEmpty sandboxConfigId then
-    pure (toJson false)
-  else
-    let key ← Prog.effect "registryKey" [field plane "accountId", sandboxConfigId]
-    pure (toJson (mapGet (connections call) (str key)).isSome)
+  let connection ← Prog.effect "connectionFor" [Twin.callArg call 0]
+  pure (toJson !isUndef connection)
 
 /-- `machineServingMcp`: the row's own stage first, then the account-level record. -/
 private def machineServingMcp (call : Json) : Prog Json := do
@@ -421,21 +425,17 @@ private def webpSize (call : Json) : Prog Json :=
       else
         pure Twin.undefinedJson
 
-/-- `delay`: the executor runs at once and arms one timer. -/
-private def delay (call : Json) : Prog Json := do
-  Prog.drain (fun _ _ => pure ()) 4
-  let _ ← Prog.effect "setTimeout" [fn "", Twin.callArg call 0]
-  pure Twin.undefinedJson
-
 /-- `shellProcessError`: stderr, else stdout, else a message naming the operation. -/
 private def shellProcessError (call : Json) : Prog Json :=
   let result := Twin.callArg call 1
   let stderr := str (field result "stderr")
   let stdout := str (field result "stdout")
   let code := (intOf (field result "exitCode")).getD 0
+  let subject := Twin.callArg call 2
+  let subject := if subject == Twin.undefinedJson || subject == Json.null then "Sandbox" else str subject
   pure (Prog.errorJson "Error"
     (if stderr != "" then stderr else if stdout != "" then stdout
-     else s!"Sandbox failed to {str (Twin.callArg call 0)} (exit {code})"))
+     else s!"{subject} failed to {str (Twin.callArg call 0)} (exit {code})"))
 
 /-- `runSandboxBackground`. A recorded class instance hides whether it has the method. -/
 private def runSandboxBackground (call : Json) : Prog Json := do
@@ -680,6 +680,7 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/sandbox/s3-mount.ts#assumeScopedMountCredentials"
      assumeScopedMountCredentials,
    Twin.traced "apps/core/src/harness/sandbox/live-status.ts#sandboxNeighbours" sandboxNeighbours,
+   Twin.traced "apps/core/src/harness/sandbox/machine-executor.ts#connectionFor" connectionFor,
    Twin.traced "apps/core/src/harness/sandbox/machine-executor.ts#connectedMachine" connectedMachine,
    Twin.traced "apps/core/src/harness/sandbox/machine-executor.ts#isMachineConnected"
      isMachineConnected,
@@ -696,7 +697,6 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/sandbox/jobs.ts#stopScript" stopScript,
    Twin.traced "apps/core/src/harness/sandbox/jobs.ts#liveJobCountScript" liveJobCountScript,
    Twin.traced "apps/core/src/harness/tools/utils.ts#webpSize" webpSize,
-   Twin.traced "apps/core/src/harness/sandbox/harness-shell-process.ts#delay" delay,
    Twin.traced "apps/core/src/harness/sandbox/harness-shell-process.ts#shellProcessError"
      shellProcessError,
    Twin.traced "apps/core/src/harness/tools/filesystem-utils.ts#runSandboxBackground"
