@@ -88,7 +88,6 @@ type SlackUserNameResolver = (userId: string) => Promise<string | null>;
 
 interface SlackEventEnvelope {
   authorizations?: Array<{ user_id?: string; is_bot?: boolean }>;
-  challenge?: string;
   event?: SlackEvent;
   event_id?: string;
   team_id?: string;
@@ -258,12 +257,15 @@ export async function* toSlackStream(
         break;
       }
 
-      case "tool-input-start": {
+      case "tool-input-start":
+      case "tool-call": {
         const pending = flushReasoning();
         if (pending) yield pending;
         stepHadToolCalls = true;
         const toolName = (event.toolName ?? "tool") as string;
-        const id = stringValue(event.id) ?? toolName;
+        const callId =
+          type === "tool-call" ? stringValue(event.toolCallId) : undefined;
+        const id = callId ?? stringValue(event.id) ?? toolName;
         toolNamesById.set(id, toolName);
         yield {
           type: "task_update",
@@ -278,44 +280,9 @@ export async function* toSlackStream(
         break;
       }
 
-      case "tool-call": {
-        const pending = flushReasoning();
-        if (pending) yield pending;
-        stepHadToolCalls = true;
-        const toolName = (event.toolName ?? "tool") as string;
-        const id =
-          stringValue(event.toolCallId) ?? stringValue(event.id) ?? toolName;
-        toolNamesById.set(id, toolName);
-        yield {
-          type: "task_update",
-          id: taskId("tool", id),
-          title: `Using ${toolName}`,
-          status: "in_progress",
-        };
-        break;
-      }
-
-      case "tool-result": {
-        const id =
-          stringValue(event.toolCallId) ?? stringValue(event.id) ?? "tool";
-        const toolName = (event.toolName ??
-          toolNamesById.get(id) ??
-          "tool") as string;
-        yield {
-          type: "task_update",
-          id: taskId("tool", id),
-          title: `Using ${toolName}`,
-          status: "complete",
-          output: truncateText(
-            formatToolOutput(event.output),
-            SLACK_TASK_TEXT_LIMIT,
-          ),
-        };
-        toolNamesById.delete(id);
-        break;
-      }
-
+      case "tool-result":
       case "tool-error": {
+        const failed = type === "tool-error";
         const id =
           stringValue(event.toolCallId) ?? stringValue(event.id) ?? "tool";
         const toolName = (event.toolName ??
@@ -325,9 +292,9 @@ export async function* toSlackStream(
           type: "task_update",
           id: taskId("tool", id),
           title: `Using ${toolName}`,
-          status: "error",
+          status: failed ? "error" : "complete",
           output: truncateText(
-            formatToolOutput(event.error),
+            formatToolOutput(failed ? event.error : event.output),
             SLACK_TASK_TEXT_LIMIT,
           ),
         };
@@ -529,21 +496,6 @@ async function parseEventCallback(
     return parsed;
   }
   const payload = parsed.payload;
-
-  if (
-    payload.type === "url_verification" &&
-    typeof payload.challenge === "string"
-  ) {
-    return {
-      kind: "response",
-      reason: "url_verification",
-      response: {
-        statusCode: 200,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ challenge: payload.challenge }),
-      },
-    };
-  }
 
   if (
     payload.type !== "event_callback" ||

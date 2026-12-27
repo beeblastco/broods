@@ -1,34 +1,11 @@
 import Spec.Twin
+import Spec.Sandbox.Twins.Prelude
 import Spec.Sandbox.Twins.Tools.Js
 
 namespace Spec.Sandbox.Wavesandbox8a
 
 open Lean Spec
-
-private def undef : Json := Twin.undefinedJson
-
-private def field (value : Json) (name : String) : Json :=
-  (value.getObjVal? name).toOption.getD undef
-
-private def same (a b : Json) : Bool := a.compress == b.compress
-
-private def isUndef (value : Json) : Bool := same value undef
-
-private def isNullish (value : Json) : Bool := isUndef value || same value Json.null
-
-private def truthy (value : Json) : Bool :=
-  match value with
-  | .null | .bool false => false
-  | .str "" => false
-  | .num n => n.mantissa != 0
-  | other => !isUndef other
-
-private def isTrue (value : Json) : Bool := same value (toJson true)
-
-private def orElse (value fallback : Json) : Json :=
-  if isNullish value then fallback else value
-
-private def str (value : Json) : String := value.getStr?.toOption.getD ""
+open Spec.Sandbox.Prelude (field isNullish isTrue isUndef orElse same str truthy undef)
 
 private def asInt (value : Json) : Option Int := value.getInt?.toOption
 
