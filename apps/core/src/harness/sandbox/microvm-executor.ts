@@ -1496,7 +1496,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
           `MicroVM ${microvmId} did not become ready within ${budgetMs}ms (last status ${warming.status})`,
         );
       }
-      await delay(wait);
+      await Bun.sleep(wait);
       wait = Math.min(wait * 2, WARMUP_RETRY_MAX_DELAY_MS);
     }
   }
@@ -1719,7 +1719,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       );
       if (result.exitCode === 0) return;
       if (Date.now() >= deadline) break;
-      await delay(wait);
+      await Bun.sleep(wait);
       wait = Math.min(wait * 2, MOUNT_ASSERT_MAX_DELAY_MS);
     }
 
@@ -1998,7 +1998,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       !isTerminalMicrovmState(info.state) &&
       Date.now() < deadline
     ) {
-      await delay(wait);
+      await Bun.sleep(wait);
       wait = Math.min(wait * 2, WARMUP_RETRY_MAX_DELAY_MS);
       info = await this.#client.send(
         new GetMicrovmCommand({ microvmIdentifier: microvmId }),
@@ -2124,10 +2124,6 @@ async function boundedText(res: Response, path: string): Promise<string> {
   }
 
   return Buffer.concat(chunks).toString("utf8");
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function evictToCap<T extends { expiresAt: number }>(
