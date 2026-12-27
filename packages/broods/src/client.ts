@@ -98,6 +98,7 @@ export interface ChannelReference {
     | "telegram"
     | "gchat"
     | "github"
+    | "gmail"
     | "linear"
     | "notion"
     | "slack"
