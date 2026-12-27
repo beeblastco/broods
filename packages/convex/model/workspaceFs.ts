@@ -1,6 +1,7 @@
 // Buckets, namespaces and limits match core's workdir mount, own buckets included.
 // Node runtime only: import from `"use node"` actions alone.
 
+import type { HeadObjectCommandOutput } from "@aws-sdk/client-s3";
 import { internal } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
 import { assumeScopedS3Credentials, type S3Access } from "./aws";
@@ -10,6 +11,7 @@ import {
   deleteS3Prefix,
   ensureS3DirectoryMarkers,
   findS3Object,
+  forEachS3,
   getS3ObjectUrl,
   headS3Object,
   listS3Prefix,
@@ -184,15 +186,13 @@ export async function renameWorkspacePath(
     );
   const above = foldersOf(destinationKey, target.prefix);
   const sourceAbove = new Set(foldersOf(sourceKey, target.prefix));
-  const [sources, taken, filesAbove, markersAbove] = await Promise.all([
+  // The source already sits below the others, so a file of that name is no new clash.
+  const newAbove = above.filter((key) => !sourceAbove.has(key));
+  const [sources, taken, existing] = await Promise.all([
     objectsAt(target, sourceKey),
     objectsAt(target, destinationKey),
-    // The source already sits below these, so a file of that name is no new clash.
-    existingKeys(
-      target,
-      above.filter((key) => !sourceAbove.has(key)),
-    ),
     existingKeys(target, [
+      ...newAbove,
       ...(target.prefix ? [target.prefix] : []),
       ...above.map((key) => `${key}/`),
     ]),
@@ -227,7 +227,7 @@ export async function renameWorkspacePath(
       `${tooLong.from.key.slice(target.prefix.length)} would get a path over ${MAX_KEY_BYTES} bytes, too long to store, so this move changed nothing`,
     );
   const blocker =
-    filesAbove[0] ??
+    newAbove.find((key) => existing.has(key)) ??
     (await findBlocker(target, moves, taken, destinationKey, sourceAbove));
   if (blocker !== undefined) {
     const maybeCopy = moves.some(
@@ -243,7 +243,7 @@ export async function renameWorkspacePath(
   }
 
   // Each source goes right after its own copy, so running a cut off move again finishes it.
-  const marked = new Set([...taken.keys(), ...markersAbove]);
+  const marked = new Set([...taken.keys(), ...existing]);
   for (const { from, to } of moves) {
     const copy = taken.get(to);
     if (!copy) {
@@ -263,25 +263,7 @@ export async function renameWorkspacePath(
       );
       marked.add(to);
     } else {
-      const now = await Promise.all(
-        [from, copy].map((file) =>
-          findS3Object(target.bucket, file.key, target.access),
-        ),
-      );
-      if (
-        [from, copy].some(
-          (file, at) =>
-            now[at]?.size !== file.size ||
-            // An upload rewrites the empty markers above it, which changes nothing in them.
-            (!isFolderMarker(file) && now[at]?.etag !== file.etag),
-        ) ||
-        // The ETag says nothing about these.
-        (!isFolderMarker(from) && !(await hasSameHeaders(target, from.key, to)))
-      )
-        throw new ClientError(
-          `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
-          "conflict",
-        );
+      await assertUnchanged(target, from, copy);
     }
     await deleteS3Object(target.bucket, from.key, target.access);
   }
@@ -372,16 +354,44 @@ export async function workspaceFileDownloadUrl(
   return await getS3ObjectUrl(target.bucket, key, {}, target.access);
 }
 
+/** The last look before `from` is deleted for its equal `copy`: throws when either one changed. */
+async function assertUnchanged(
+  target: WorkspaceFsTarget,
+  from: S3ObjectInfo,
+  copy: S3ObjectInfo,
+): Promise<void> {
+  const heads: HeadObjectCommandOutput[] = [];
+  // The one to delete comes last, so that nothing runs between its look and its delete.
+  for (const file of [copy, from]) {
+    const head = await headS3Object(target.bucket, file.key, target.access);
+    if (
+      !head ||
+      head.ContentLength !== file.size ||
+      // An upload rewrites the empty markers above it, which changes nothing in them.
+      (!isFolderMarker(file) && head.ETag?.replaceAll('"', "") !== file.etag) ||
+      // The ETag says nothing about the headers.
+      (!isFolderMarker(from) && !hasSameHeaders(heads[0] ?? head, head))
+    )
+      throw new ClientError(
+        `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
+        "conflict",
+      );
+    heads.push(head);
+  }
+}
+
 /** The ones of `keys` that hold an object. */
 async function existingKeys(
   target: WorkspaceFsTarget,
   keys: string[],
-): Promise<string[]> {
-  const found = await Promise.all(
-    keys.map((key) => findS3Object(target.bucket, key, target.access)),
-  );
+): Promise<Set<string>> {
+  const existing = new Set<string>();
+  await forEachS3(keys, async (key): Promise<void> => {
+    if (await findS3Object(target.bucket, key, target.access))
+      existing.add(key);
+  });
 
-  return found.flatMap((object) => (object ? [object.key] : []));
+  return existing;
 }
 
 /** The first taken path a move would overwrite, or need as a folder where a file is, or reverse. */
@@ -440,8 +450,10 @@ async function isSameFile(
   a: S3ObjectInfo,
   b: S3ObjectInfo,
 ): Promise<boolean> {
-  if (a.size === undefined || a.size !== b.size) return false;
-  if (!a.etag || a.etag !== b.etag) {
+  // Without an ETag, `assertUnchanged` could not see an edit of the same length.
+  if (a.size === undefined || a.size !== b.size || !a.etag || !b.etag)
+    return false;
+  if (a.etag !== b.etag) {
     // The ETag alone cannot tell: a file uploaded in parts gets another one when copied.
     if (a.size > MAX_COMPARED_BYTES) return false;
     const [left, right] = await Promise.all(
@@ -449,24 +461,21 @@ async function isSameFile(
     );
     if (Buffer.compare(left!, right!) !== 0) return false;
   }
-
-  return hasSameHeaders(target, a.key, b.key);
-}
-
-async function hasSameHeaders(
-  target: WorkspaceFsTarget,
-  a: string,
-  b: string,
-): Promise<boolean> {
   const [left, right] = await Promise.all(
-    [a, b].map((key) => headS3Object(target.bucket, key, target.access)),
+    [a, b].map(({ key }) => headS3Object(target.bucket, key, target.access)),
   );
 
+  return hasSameHeaders(left, right);
+}
+
+function hasSameHeaders(
+  a: HeadObjectCommandOutput | null | undefined,
+  b: HeadObjectCommandOutput | null | undefined,
+): boolean {
   return (
-    left?.ContentType === right?.ContentType &&
-    left?.ContentEncoding === right?.ContentEncoding &&
-    left?.Metadata?.["file-permissions"] ===
-      right?.Metadata?.["file-permissions"]
+    a?.ContentType === b?.ContentType &&
+    a?.ContentEncoding === b?.ContentEncoding &&
+    a?.Metadata?.["file-permissions"] === b?.Metadata?.["file-permissions"]
   );
 }
 

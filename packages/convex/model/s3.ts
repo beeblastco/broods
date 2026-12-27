@@ -13,6 +13,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { s3Client, type S3Access } from "./aws";
+import { ClientError } from "./clientError";
 
 // The workdir FUSE mount presents these to the sandbox guest as file owner and group.
 const SANDBOX_GID = "990";
@@ -23,6 +24,8 @@ const RETRYABLE_DELETE_CODES = new Set([
   "SlowDown",
 ]);
 const DELETE_ATTEMPTS = 3;
+// Under the SDK's 50 sockets per client and far under S3's 3,500 writes a second per prefix.
+const S3_CONCURRENCY = 16;
 
 export interface S3ObjectInfo {
   key: string;
@@ -155,6 +158,30 @@ export async function findS3Object(
   const [item] = result.Contents ?? [];
 
   return item?.Key === key ? objectInfo(item, key) : null;
+}
+
+/**
+ * Runs a few at a time. After a failure it starts no more, and rejects once none is running, with
+ * the error that is meant for the caller if there is one.
+ */
+export async function forEachS3<T>(
+  items: T[],
+  run: (item: T) => Promise<void>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  let next = 0;
+  const work = async (): Promise<void> => {
+    while (next < items.length && errors.length === 0) {
+      try {
+        await run(items[next++]!);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: S3_CONCURRENCY }, work));
+  if (errors.length > 0)
+    throw errors.find((error) => error instanceof ClientError) ?? errors[0];
 }
 
 export async function getS3ObjectUrl(

@@ -26,6 +26,8 @@ const { bucket, mockSend } = vi.hoisted(() => {
       $metadata: { httpStatusCode: 403 },
     });
   };
+  const etag = (bytes: Uint8Array | undefined): string =>
+    `"etag-${Buffer.from(bytes ?? []).toString("hex")}"`;
   const mockSend = vi.fn(async (command: object): Promise<object> => {
     if (command instanceof ListObjectsV2Command) {
       const { Prefix = "", MaxKeys } = command.input;
@@ -35,7 +37,11 @@ const { bucket, mockSend } = vi.hoisted(() => {
         Contents: keys
           .sort()
           .slice(0, MaxKeys)
-          .map((key) => ({ Key: key, Size: bucket.get(key)?.byteLength })),
+          .map((key) => ({
+            Key: key,
+            Size: bucket.get(key)?.byteLength,
+            ETag: etag(bucket.get(key)),
+          })),
       };
     }
     if (command instanceof CopyObjectCommand) {
@@ -57,6 +63,7 @@ const { bucket, mockSend } = vi.hoisted(() => {
 
       return {
         ContentLength: bytes.byteLength,
+        ETag: etag(bytes),
         Body: { transformToByteArray: async () => bytes },
       };
     }
@@ -78,7 +85,10 @@ vi.mock("../model/aws", () => ({
 
 const REF = { accountId: "account_a", workspaceId: "workspace_a" };
 
+const send = mockSend.getMockImplementation()!;
+
 beforeEach(() => {
+  mockSend.mockImplementation(send);
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
   bucket.clear();
   mockSend.mockClear();
@@ -121,6 +131,42 @@ test("a move in a customer bucket writes no folder above its own prefix", async 
     "team/support/docs/",
     "team/support/docs/a.txt",
   ]);
+});
+
+test("a file stays when its equal copy is gone and a missing key answers 403", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (const path of ["a/x", "a/y", "b/y"])
+    bucket.set(`${root}${path}`, new Uint8Array(1));
+  mockSend.mockImplementation(async (command) => {
+    if (command instanceof CopyObjectCommand) bucket.delete(`${root}b/y`);
+
+    return send(command);
+  });
+
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow("Forbidden");
+
+  expect(bucket.has(`${root}a/y`)).toBe(true);
+});
+
+test("a move to a path of 400 folders looks them up a few at a time", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  bucket.set(`${root}x.txt`, new Uint8Array(1));
+  let running = 0;
+  let peak = 0;
+  mockSend.mockImplementation(async (command) => {
+    running += 1;
+    peak = Math.max(peak, running);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    running -= 1;
+
+    return send(command);
+  });
+
+  await renameWorkspacePath(REF, "x.txt", `${"d/".repeat(400)}x.txt`);
+
+  // 16 for the folders, and two each for the file to move and its new name.
+  expect(peak).toBe(20);
+  expect(bucket.has(`${root}${"d/".repeat(400)}x.txt`)).toBe(true);
 });
 
 test("a missing file is a client error, not a crash", async () => {
@@ -191,7 +237,6 @@ test("a cut off move of a path with an empty folder name can be run again", asyn
   const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
   for (const path of ["a//x.txt", "a//y.txt"])
     bucket.set(`${root}${path}`, new Uint8Array(1));
-  const send = mockSend.getMockImplementation()!;
   mockSend.mockImplementation(async (command) => {
     if (command instanceof DeleteObjectCommand) throw new Error("cut off");
 
