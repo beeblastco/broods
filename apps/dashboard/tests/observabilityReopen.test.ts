@@ -40,8 +40,10 @@ let subscribes: ObservabilitySubscribeMessage[] = [];
 let stageKey = 0;
 let held: ObservabilitySpanRow[] = [];
 let historyStatus = "";
+let newCount = 0;
 let refresh = (): void => {};
 let showNew = (): void => {};
+let switchTo = (_view: View): void => {};
 let unmount = (): void => {};
 
 // Replays as the gateway does: after a cursor it can open, or else the last 30 minutes. One row a
@@ -82,7 +84,8 @@ class FakeSocket {
     const oldest = recent === -1 ? published.length : recent;
     this.next = cursor <= published.length ? cursor : oldest;
     this.emit({ type: "ready", seq: String(this.next) });
-    this.pump(message, message.backfill ? published.slice(0, oldest) : []);
+    const older = published.slice(0, oldest);
+    this.pump(message, message.backfill ? older.slice(-message.backfill) : []);
   }
 
   private emit(frame: object): void {
@@ -270,6 +273,55 @@ test("a reconnect does not forget that the list dropped rows", () => {
   expectEveryRow();
 });
 
+test("visits to a busy stage do not grow the list, and rows shown stay", () => {
+  startStage(250);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  act(() => showNew());
+  const shown = published.map(({ row }) => row.spanId);
+  for (let visit = 0; visit < 10; visit++) {
+    unmount();
+    advance(MINUTE);
+    publish(250);
+    openList({ rangeMs: HOUR });
+    advance(3_000);
+  }
+  const ids = held.map((row) => row.spanId);
+  expect(ids.length).toBeLessThanOrEqual(250 + 2_000);
+  expect(ids).toEqual(expect.arrayContaining(shown));
+
+  // Rows were dropped, so opens load in full until the stage is calm again.
+  expect(subscribes.at(-1)).not.toHaveProperty("afterSeq");
+  unmount();
+  advance(40 * MINUTE);
+  publish(5);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  unmount();
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "2755");
+});
+
+test("rows held back come back held back, and only while they are not listed", () => {
+  startStage(5);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  expect(newCount).toBe(5);
+  unmount();
+  openList({ rangeMs: HOUR });
+  expect(newCount).toBe(5);
+
+  // Shown in another range, they are listed here too.
+  switchTo({ rangeMs: 24 * HOUR });
+  advance(1_000);
+  act(() => showNew());
+  switchTo({ rangeMs: HOUR });
+  advance(1_000);
+  expect(newCount).toBe(0);
+  expectEveryRow();
+});
+
 function advance(ms: number): void {
   act(() => {
     jest.advanceTimersByTime(ms);
@@ -306,6 +358,7 @@ function List({ agentId, rangeMs }: View): null {
   });
   held = [...list.entries, ...list.pending];
   historyStatus = list.history;
+  newCount = list.newCount;
   refresh = list.refresh;
   showNew = list.showNew;
 
@@ -314,19 +367,21 @@ function List({ agentId, rangeMs }: View): null {
 
 function openList(view: View): void {
   const root = createRoot(fakeNode(1, document) as HTMLElement);
-  act(() =>
-    root.render(
-      createElement(
-        StrictMode,
-        null,
+  switchTo = (next): void =>
+    act(() =>
+      root.render(
         createElement(
-          PathParamsContext.Provider,
-          { value: { projectId: `project-${stageKey}` } },
-          createElement(List, view),
+          StrictMode,
+          null,
+          createElement(
+            PathParamsContext.Provider,
+            { value: { projectId: `project-${stageKey}` } },
+            createElement(List, next),
+          ),
         ),
       ),
-    ),
-  );
+    );
+  switchTo(view);
   unmount = (): void => {
     act(() => root.unmount());
     unmount = (): void => {};

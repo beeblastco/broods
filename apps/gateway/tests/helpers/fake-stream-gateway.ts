@@ -68,6 +68,7 @@ function fakeNats(): object {
           }),
           info: async (): Promise<object> => ({
             delivered: { stream_seq: start - 1 },
+            num_pending: liveTraces.length - (start - 1),
           }),
         }),
       },
@@ -75,9 +76,11 @@ function fakeNats(): object {
   };
 }
 
-async function* liveRows(
-  start: number,
-): AsyncGenerator<{ data: Uint8Array; seq: number }> {
+async function* liveRows(start: number): AsyncGenerator<{
+  data: Uint8Array;
+  info: { pending: number };
+  seq: number;
+}> {
   for (const [index, traceId] of liveTraces.entries()) {
     if (index + 1 < start) continue;
     const row: ObservabilitySpanRow = {
@@ -93,6 +96,7 @@ async function* liveRows(
     };
     yield {
       seq: index + 1,
+      info: { pending: liveTraces.length - (index + 1) },
       data: new TextEncoder().encode(JSON.stringify(row)),
     };
   }

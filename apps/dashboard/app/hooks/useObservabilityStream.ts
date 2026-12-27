@@ -170,7 +170,7 @@ export function useObservabilityStream(
 
   const [entries, setEntries] = useState<
     (ObservabilityLogEntry | ObservabilitySpanRow)[]
-  >(() => cachedRows(connKey));
+  >(() => cachedStream(connKey).entries);
   const [status, setStatus] = useState<ObservabilityStreamStatus>("idle");
   const [history, setHistory] = useState<ObservabilityHistoryStatus>("none");
   const [error, setError] = useState<string | null>(null);
@@ -178,10 +178,10 @@ export function useObservabilityStream(
   const [nextTo, setNextTo] = useState<number | undefined>();
   const [pending, setPending] = useState<
     (ObservabilityLogEntry | ObservabilitySpanRow)[]
-  >([]);
+  >(() => cachedStream(connKey).pending);
   // Set with the rows it covers, so one commit caches both.
   const [heldCursor, setHeldCursor] = useState<ResumeCursor | null>(
-    () => STREAM_CACHE.get(connKey)?.cursor ?? null,
+    () => cachedStream(connKey).cursor,
   );
   const entriesRef = useRef(entries);
   const pendingRef = useRef<(ObservabilityLogEntry | ObservabilitySpanRow)[]>(
@@ -202,15 +202,16 @@ export function useObservabilityStream(
     scope: streamScopeKey,
   });
   if (connKey !== previousConnection.key) {
+    const cached = cachedStream(connKey);
     setPreviousConnection({ key: connKey, scope: streamScopeKey });
     setEntries(
       previousConnection.scope === streamScopeKey
-        ? mergeBackfill(cachedRows(connKey), entries)
-        : cachedRows(connKey),
+        ? mergeBackfill(cached.entries, entries)
+        : cached.entries,
     );
-    setHeldCursor(STREAM_CACHE.get(connKey)?.cursor ?? null);
+    setHeldCursor(cached.cursor);
     setNextTo(undefined);
-    setPending([]);
+    setPending(cached.pending);
     setError(null);
   }
 
@@ -220,10 +221,10 @@ export function useObservabilityStream(
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- commit timer, cut before paint
   useLayoutEffect(() => {
     scopeRef.current = connKey;
-    entriesRef.current = cachedRows(connKey);
-    pendingRef.current = [];
-    const cached = STREAM_CACHE.get(connKey)?.cursor;
-    cursorRef.current = cached ? { ...cached } : null;
+    const cached = cachedStream(connKey);
+    entriesRef.current = cached.entries;
+    pendingRef.current = cached.pending;
+    cursorRef.current = cached.cursor && { ...cached.cursor };
 
     return () => {
       if (commitTimerRef.current !== null) clearTimeout(commitTimerRef.current);
@@ -463,7 +464,7 @@ export function useObservabilityStream(
         }
         flushLive();
         const loaded = new Set(
-          msg.entries.map((entry) =>
+          [...entriesRef.current, ...msg.entries].map((entry) =>
             "spanId" in entry ? entry.traceId : entryKey(entry),
           ),
         );
@@ -730,13 +731,15 @@ export function resumeSeqFor(
     : undefined;
 }
 
-// A reopened list shows the rows its last view still held back.
-function cachedRows(
-  key: string,
-): (ObservabilityLogEntry | ObservabilitySpanRow)[] {
+// Rows a view held back stay held back, unless some were dropped: then the full load brings them.
+function cachedStream(key: string): CachedStream {
   const cached = STREAM_CACHE.get(key);
 
-  return cached ? mergeBackfill(cached.entries, cached.pending) : [];
+  return {
+    entries: cached?.entries ?? [],
+    pending: cached?.cursor?.whole ? cached.pending : [],
+    cursor: cached?.cursor ?? null,
+  };
 }
 
 function cacheStream(key: string, cached: CachedStream): void {
