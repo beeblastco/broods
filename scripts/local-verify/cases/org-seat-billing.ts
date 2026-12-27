@@ -189,6 +189,10 @@ export async function orgSeatBilling(context: VerifyContext): Promise<void> {
     });
 
     await context.measure("one owner has their own sandbox hours", async () => {
+      must(
+        asAdmin("org/lifecycle:provision", { orgId: String(secondOrgId) }),
+        "give the active org its account",
+      );
       const hoursFor = (owner: string): unknown => {
         must(
           context.convex([
