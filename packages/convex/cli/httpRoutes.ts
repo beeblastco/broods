@@ -1076,6 +1076,8 @@ async function handleManifestSync(
         ...result,
         ids: { ...result.ids, ...externalIds, crons: cronIds },
       }),
+      // Only the read before a sync answers this.
+      heldMcpBundles: undefined,
       warnings: { ...result.warnings, reservedResources: reservedResources },
       deployment: deployment,
       revision: scope.revision,

@@ -119,7 +119,9 @@ test("other settings of a held server still change", async (): Promise<void> => 
   expect((await put(tt, manifest)).status).toBe(200);
   const [before] = await servers(tt);
 
-  expect((await put(tt, held(manifest, ["write"]))).status).toBe(200);
+  const response = await put(tt, held(manifest, ["write"]));
+  expect(response.status).toBe(200);
+  expect(await response.json()).not.toHaveProperty("heldMcpBundles");
 
   const [after] = await servers(tt);
   expect(after).toEqual({
