@@ -165,6 +165,8 @@ flowchart LR
   Out --> Net
 ```
 
+A sync sends a bundle once. `GET .../manifest`, which `dev` reads first, and `GET .../hand-changes`, which `deploy` reads first, both answer `heldMcpBundles`, the `sha256` per server name of each row on the stage that has a `bundleStorageKey` and a `workersCompatible` verdict, and `BroodsSyncClient` sends a matching server with its `sha256` and no bundle. The config plane judges that claim from the same rows before it claims the stage's revision. When a row does not hold the bundle it answers 409 `mcp_upload_required` with the names in `mcp`, having written nothing, and the CLI sends those bundles once more, with the same revision. It checks again once it holds the stage, so a row that changed in between gets the same 409, after the revision moved: the retry of `deploy`, which sends no revision, lands, and that of `dev` gets `manifest_conflict`, so `dev` reads the stage again and syncs anew. A server without `heldMcpBundles` gets every bundle.
+
 | Limit        | Lambda (`apps/lambda`)                       | Cloudflare (`apps/cloudflare-mcp`)        |
 | ------------ | -------------------------------------------- | ----------------------------------------- |
 | Bundle       | 50 MB (`MAX_MCP_BUNDLE_BYTES`)               | 10 MB                                     |
