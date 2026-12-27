@@ -249,6 +249,7 @@ function addWatch(
     | "offset"
     | "droppingLine"
     | "resting"
+    | "reservedUntil"
   >,
 ): void {
   const now = Date.now();
@@ -524,7 +525,8 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
     canRedact: canRedact,
     offset: row.jobWatch.shippedBytes,
     droppingLine: row.jobWatch.droppingLine === true,
-    resting: row.jobWatch.resting === true,
+    resting: row.jobWatch.restingReservedUntil !== undefined,
+    reservedUntil: row.jobWatch.restingReservedUntil,
   });
 }
 

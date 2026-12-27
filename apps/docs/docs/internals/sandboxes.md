@@ -344,7 +344,7 @@ stateDiagram-v2
 - Each read also reports the CPU time of the job's processes and the size of its output. After 15 minutes with no new output and under 9 s of CPU, the watch rests: every 30 s it asks the provider only whether the machine is up, runs nothing on it and does not renew the reservation, so the provider pauses the machine. A machine that cannot report this is followed as if busy.
 - A resting watch reads again for 2 minutes when a run or a job call moves the reservation, checked every 20 s, or when a paused machine is up again. A MicroVM run on a cached endpoint does not move the reservation, so there it can take 3 minutes longer.
 - A job that ends while its watch rests is settled by its callback. Without egress it is settled once the machine is used again, or failed when the machine is released first.
-- The read position and a 60 s lease live on the row's `jobWatch`. Core saves them every 20 s, a shutdown hands them over, and another pod claims a lapsed lease with `claimJobWatches`. A takeover repeats at most 20 s of lines, under the same `logId`, and a watch that rested keeps resting.
+- The read position and a 60 s lease live on the row's `jobWatch`. Core saves them every 20 s, a shutdown hands them over, and another pod claims a lapsed lease with `claimJobWatches`. A takeover repeats at most 20 s of lines, under the same `logId`, and a watch that rested keeps resting unless the machine was used in between.
 
 ## Lambda MicroVM
 

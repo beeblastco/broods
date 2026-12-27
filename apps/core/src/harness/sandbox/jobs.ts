@@ -93,8 +93,8 @@ export function launchScript(
     `__token="$__CB_TOKEN"; unset __CB_TOKEN`,
     `echo $$ > ${f("pid")}`,
     `cd ${q(workDir)}`,
-    // A subshell: an `exit` in the job must not end the wrapper before it stores the exit code.
-    `(\n${code}\n) > ${f("log")} 2>&1`,
+    // Its own shell: an `exit` or `kill $$` in the job must not end the wrapper.
+    `bash -c ${q(code)} > ${f("log")} 2>&1`,
     `__rc=$?`,
     `echo $__rc > ${f("exit")}`,
     ...(options.callback
@@ -106,7 +106,7 @@ export function launchScript(
 
   return [
     `mkdir -p ${q(jobsDir)}`,
-    `__running=$(ls ${q(jobsDir)}/*.running 2>/dev/null | wc -l)`,
+    `__running=$(${liveJobCountScript(jobsDir)})`,
     `if [ "$__running" -ge ${options.maxConcurrentJobs} ]; then echo "background job limit reached (${options.maxConcurrentJobs} concurrent)" >&2; exit 1; fi`,
     `cat ${q(BOOT_ID_FILE)} > ${f("running")} 2>/dev/null || : > ${f("running")}`,
     `setsid bash -c "$(printf %s ${q(wrapperB64)} | base64 -d)" < /dev/null > /dev/null 2>&1 &`,

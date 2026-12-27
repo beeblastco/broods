@@ -1196,7 +1196,10 @@ describe("runtime persistence", () => {
           owner: owner,
           limit: 10,
         })
-      ).map((row) => [row.jobWatch?.shippedBytes, row.jobWatch?.resting]);
+      ).map((row) => [
+        row.jobWatch?.shippedBytes,
+        row.jobWatch?.restingReservedUntil,
+      ]);
     const checkpoint = (
       owner: string,
       shippedBytes: number,
@@ -1230,8 +1233,14 @@ describe("runtime persistence", () => {
     });
     const [used] = await checkpoint("pod-a", 10, { resting: true });
     expect(used!.reservedUntil!).toBeGreaterThan(renewed!.reservedUntil!);
+    // Used after the last checkpoint: the next pod still gets the expiry seen before that.
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    await t.mutation(internal.runtime.saveSandboxReservation, {
+      ...sandbox,
+      accountId: accountId,
+    });
     await checkpoint("pod-a", 20, { handOver: true, resting: true });
-    expect(await claim("pod-b")).toEqual([[20, true]]);
+    expect(await claim("pod-b")).toEqual([[20, used!.reservedUntil]]);
     // The pod that lost it can neither move the position nor end the watch.
     expect(await checkpoint("pod-a", 5)).toEqual([]);
 

@@ -4315,7 +4315,8 @@ describe("background job scripts", () => {
 
   it.each([
     ["calls exit", "exit 3", "done 3"],
-    ["was killed and never reaped", "kill -9 $$", "done 137"],
+    ["signals itself", "kill -9 $$; sleep 9", "done 137"],
+    ["was killed and never reaped", "kill -9 $PPID", "done 137"],
   ])("reports a job that %s as ended", async (_name, code, status) => {
     const { launchScript, liveJobCountScript, statusScript } =
       await import("../src/harness/sandbox/jobs.ts");

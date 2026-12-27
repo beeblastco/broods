@@ -52,7 +52,7 @@ export interface AsyncToolResultRecord {
   jobWatch?: JobWatchRecord & {
     droppingLine?: boolean;
     isRunClean?: boolean;
-    resting?: boolean;
+    restingReservedUntil?: number;
     shippedBytes: number;
   };
   expiresAt: number;

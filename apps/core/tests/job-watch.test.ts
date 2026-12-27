@@ -549,10 +549,30 @@ test.each([
   expect(settled[0]?.response?.logs).toContain(result);
 });
 
+test("a machine used between two pods is read again at once", async () => {
+  claimable = [claimedRow(6)];
+  claimable[0]!.jobWatch!.restingReservedUntil = 1;
+  reservedUntil = 2;
+  let reads = 0;
+  start(
+    async (request) => {
+      reads += 1;
+
+      return request.machineOnly
+        ? { state: "running", chunk: Buffer.alloc(0) }
+        : runningRead("first\nsecond\n", request, 0.1);
+    },
+    [SECRET],
+  );
+  await until(() => reads > 0);
+  await skip(20_000);
+  await until(() => lines.includes("second"));
+});
+
 test("a job taken over while idle keeps its machine alone until it is used", async () => {
   const asked: ("job" | "machine")[] = [];
   claimable = [claimedRow(6)];
-  claimable[0]!.jobWatch!.resting = true;
+  claimable[0]!.jobWatch!.restingReservedUntil = 1;
   start(
     async (request): Promise<SandboxJobRead> => {
       asked.push(request.machineOnly ? "machine" : "job");
