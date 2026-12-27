@@ -1,4 +1,4 @@
-import Spec.Sandbox.Cutover.Answers
+import Spec.Sandbox.Cutover.Closing
 import Spec.Sandbox.Cutover.Drain
 
 /-!
@@ -128,6 +128,35 @@ theorem cleanup_takes_disk_last (settings : Proc → Settings) (old : List Objec
       rw [gone] at there; cases there
     · rfl
   exact ⟨covers, (Proofs.sweep_gone w id c running net folder covers (Or.inr ⟨there, gone⟩)).2⟩
+
+/-- A conversation that got a message since it ended loses nothing written after that message: a cleanup takes
+its disk only as it was then, however late it is, how often it is sent again, and also when the disk was deleted and
+made again meanwhile. Assumes A7, A8 and A9. -/
+theorem reopened_folder_stays (settings : Proc → Settings) (old : List Object)
+    (named : ∀ p, (settings p).Named) (trace : List Input) (legal : Legal {} (system {} settings old).init trace)
+    (id : Nat) (net : Net) (c : Cleanup) (atMessage : Mark) :
+    let s := (system {} settings old).final trace
+    s.cleanups id = some c → c.account = false → c.reopened = some atMessage → (s.disk c.folder).isSome = true →
+      (step {} s (.sweep id net)).1.disk c.folder = none → s.marks c.folder = atMessage := by
+  intro s running own message there gone
+  have w := Proofs.final_whole named legal
+  have moves : step {} s (.sweep id net) = sweep {} s id c net := by simp only [step, running]
+  rw [moves] at gone
+  exact (Proofs.takes_as_reopened w (Proofs.final_looked named legal) id c running own net there gone _ message).symm
+
+/-- A purge that arrives late or once more takes the disk only in the state its cleanup looked at, so never one
+that was written to or made again since. -/
+theorem repeated_purge_takes_nothing_new (s : State) (folder : Folder) (there : (s.disk folder).isSome = true)
+    (gone : (step {} s (.again folder)).1.disk folder = none) : s.sent folder = some (s.marks folder) :=
+  Proofs.again_as_seen there gone
+
+/-- Every write and every removal gives the disk another state, by a mounted sandbox and by a call. -/
+theorem edits_change_the_mark (s : State) :
+    (∀ f d key remove, s.disk f = some d → d.phase ≠ some .listing →
+      (step {} s (.edit f key remove)).1.marks f ≠ s.marks f) ∧
+    ∀ id net, .wrote id ∈ (step {} s (.answer id net)).2 →
+      ∃ c, s.calls id = some c ∧ (step {} s (.answer id net)).1.marks c.folder ≠ s.marks c.folder :=
+  ⟨fun _ _ key remove there open_ => Proofs.edit_marked there open_ key remove, fun _ _ => Proofs.write_marked⟩
 
 /-- Whatever becomes of a cleanup, no disk but those of its own folders changes, and a crash of core or
 Convex changes no file. Assumes A7, A8 and A9. -/

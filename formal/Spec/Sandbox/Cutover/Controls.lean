@@ -138,12 +138,58 @@ theorem crash_between_keeps_the_disk :
     said {} during trace = [.answered 0 [] [plan] []] ∧ s.cleanups 0 = none ∧ s.bucket = [] ∧
       shows {} during trace 2 = true := by decide
 
-/-- No theorem covers what is written while the end still runs: it goes with the disk. -/
+/-- What a run of the conversation still writes while it ends goes with the disk, which is looked at once more. -/
 theorem written_before_the_end_goes :
     let trace := whole .core .mount 4 ++ ends 3 ++ [.edit [] [.name 7] false] ++ whole .core .list 2
     said {} during trace = [.answered 0 [] [plan] [], .answered 0 [] [plan] [[.name 7]]] ∧
-      said {} during (trace ++ [.sweep 0 .ok] ++ whole .core .mount 4) =
+      said {} during (trace ++ List.replicate 5 (.sweep 0 .ok) ++ whole .core .mount 4) =
         [.answered 0 [] [plan] [], .answered 0 [] [plan] [[.name 7]], .cleaned 0, .answered 0 [] [] []] := by decide
+
+/-- The new files of the shared folder's disk after a run; none without a disk. -/
+def newFiles (R : Rules) (trace : List Input) : Option (List Key) :=
+  ((after R during trace).disk []).map (·.written)
+
+def used : List Input := whole .core .mount 4 ++ [.copy [], .edit [] [.name 7] false]
+
+/-- A message that reopens the conversation, and what its run saves. -/
+def reopen : List Input := [.message [], .edit [] [.name 8] false]
+
+/-- The message comes when the purge is on its way. Without the state it was meant for, it takes the new file. -/
+theorem unnamed_state_loses_a_reopened_file :
+    let trace := used ++ ends 3 ++ reopen ++ [.sweep 0 .ok]
+    newFiles {} trace = some [[.name 8], [.name 7]] ∧ newFiles { namesSeq := false } trace = none := by decide
+
+/-- The message comes before the cleanup looked: only asking after the look finds out. -/
+theorem asked_once_loses_a_reopened_file :
+    let trace := used ++ [.cleanup 0 (some [])] ++ reopen ++ List.replicate 5 (.sweep 0 .ok)
+    newFiles {} trace = some [[.name 8], [.name 7]] ∧ said {} during trace = [.answered 0 [] [plan] [], .cleanupLeft 0] ∧
+      newFiles { asksAgain := false } trace = none := by decide
+
+/-- Another cleanup deletes the disk, and the conversation makes it again with as many writes. -/
+def madeAgain : List Input :=
+  List.replicate 4 (.sweep 1 .ok) ++ [.message []] ++ whole .core .mount 4 ++ [.edit [] [.name 8] false]
+
+theorem unnamed_disk_loses_one_made_again :
+    let trace := used ++ ends 3 ++ [.cleanup 1 (some [])] ++ madeAgain ++ [.sweep 0 .ok]
+    newFiles {} trace = some [[.name 8]] ∧ newFiles { namesDisk := false } trace = none := by decide
+
+/-- A purge that went through arrives once more, after the disk was made again. -/
+theorem unnamed_disk_loses_one_to_a_repeat :
+    let trace := used ++ ends 4 ++ [.message []] ++ whole .core .mount 4 ++ [.edit [] [.name 8] false, .again []]
+    newFiles {} trace = some [[.name 8]] ∧ newFiles { namesDisk := false } trace = none := by decide
+
+/-- A run that writes at every pass keeps the folder, and the next cleanup takes it. -/
+theorem endless_run_is_left_to_the_next :
+    let pass := [Input.edit [] [.name 8] false, .sweep 0 .ok] ++ List.replicate 3 (.sweep 0 .ok)
+    let trace := used ++ ends 3 ++ (List.replicate 3 pass).flatten
+    said {} during trace = [.answered 0 [] [plan] [], .cleanupLeft 0] ∧ (newFiles {} trace).isSome = true ∧
+      newFiles {} (trace ++ ends 3) = none := by decide
+
+/-- A disk that the last run makes while the old files go is deleted too. -/
+theorem disk_made_during_the_end_goes :
+    let trace := ends 3 ++ whole .core .mount 4 ++ [.edit [] [.name 7] false]
+    (newFiles {} trace).isSome = true ∧ newFiles {} (trace ++ List.replicate 5 (.sweep 0 .ok)) = none ∧
+      said {} during (trace ++ List.replicate 5 (.sweep 0 .ok)) = [.answered 0 [] [] [], .cleaned 0] := by decide
 
 /-- A8 is needed for a cleanup too: the old version writes a file again after it. -/
 theorem late_old_write_brings_back : shows {} during (ends 4 ++ [.oldPut ⟨plan, 2⟩]) 3 = true := by decide

@@ -107,6 +107,8 @@ def stepJson : Step → List (String × Json)
     | .deleteSource at_ => [("op", "deleteSource"), ("failsAt", toJson at_)]
     | .deleteLate f => [("op", "deleteLate"), ("folder", toJson (keyText f))]
     | .cleanup id f => [("op", "cleanup"), ("id", toJson id), ("folder", toJson (f.map keyText))]
+    | .message f => [("op", "message"), ("folder", toJson (keyText f))]
+    | .again f => [("op", "again"), ("folder", toJson (keyText f))]
     | .sweep id net => [("op", "sweep"), ("id", toJson id), ("net", toJson (netText net))]
 
 def visible (d : Disk) : List Key := (d.shown ++ d.written).eraseDups
@@ -123,6 +125,7 @@ def effectJson (s : State) : Effect → Json
   | .operatorRefused => Json.mkObj [("kind", "operatorRefused")]
   | .cleaned id => Json.mkObj [("kind", "cleaned"), ("id", toJson id)]
   | .cleanupFailed id => Json.mkObj [("kind", "cleanupFailed"), ("id", toJson id)]
+  | .cleanupLeft id => Json.mkObj [("kind", "cleanupLeft"), ("id", toJson id)]
 
 /-- The request a call waits on, with the bucket it names. -/
 def waitJson : Wait → Json
@@ -134,7 +137,7 @@ def waitJson : Wait → Json
   | .file => toJson ["file"]
 
 def sweepJson : Sweep → Json
-  | .inUse => toJson ["status"]
+  | .mark | .made => toJson ["status"]
   | .look b => toJson ["folders", settingText b]
   | .keys b => toJson ["keys", settingText b]
   | .list _ _ => toJson ["list"]
@@ -236,6 +239,11 @@ def randomStep (seed : Nat) (s : State) : Step :=
   if !sweeping.isEmpty && pick (next d) 5 < 2 then
     .input (.sweep (from_ a sweeping)
       (from_ b [.ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .lost, .late, .away, .away]))
+  -- A conversation that ends is often still written to, or opened again.
+  else if !sweeping.isEmpty && pick (next (next d)) 4 = 0 then match pick a 4 with
+    | 0 => .input (.message ending)
+    | 1 => .input (.again ending)
+    | _ => .input (.edit ending (from_ b (files ending)) (pick c 3 = 0))
   else if choice < 50 then
     if running.isEmpty then begin_ ()
     else .input (.answer (from_ a running)
@@ -313,6 +321,8 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
   let forgotten : Proc → Settings := fun _ => { platform := .right }
   let bare : Proc → Settings := fun p => { both p with keys := p = .core, folders := p = .core }
   let all : List Object := pool.map (⟨·, 1⟩)
+  let write : Step := .input (.edit ending (ending ++ [.name 5]) false)
+  let reopen : List Step := [.input (.message ending), write]
   let done : List Step := folders.eraseDups.map fun f => .input (.copy f)
   [("the whole switch", both, all,
       [.status, .start, .status] ++ done ++ call 0 .convex [.name 1, .hash 3] .mount ++
@@ -374,6 +384,26 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
     ("an end that never hears who writes to its folder", both, all,
       call 0 .core ending .mount ++ [.input (.cleanup 0 (some ending)), .input (.sweep 0 .lost)] ++
         [.input (.cleanup 0 (some ending)), .input (.sweep 0 .late)] ++ call 0 .core ending .mount),
+    ("a message reopens a conversation as its folder goes", both, all,
+      call 0 .core ending .mount ++ cleanup (some ending) 3 ++ reopen ++ sweeps 2 ++ call 0 .core ending .list ++
+        cleanup (some ending) 4 ++ call 0 .core ending .mount),
+    ("a message reopens a conversation before the first look at its folder", both, all,
+      call 0 .core ending .mount ++ [.input (.cleanup 0 (some ending))] ++ reopen ++ sweeps 1 ++
+        call 0 .core ending .list),
+    ("the last run of a conversation still writes as its folder goes", both, all,
+      call 0 .core ending .mount ++ cleanup (some ending) 3 ++ [write] ++ sweeps 5 ++ call 0 .core ending .list),
+    ("the last run of a conversation writes at every look", both, all,
+      call 0 .core ending .mount ++ cleanup (some ending) 3 ++ (List.replicate 3 (write :: sweeps 4)).flatten ++
+        cleanup (some ending) 4),
+    ("the last run of a conversation makes its disk while the old files go", both, all,
+      cleanup (some ending) 3 ++ call 0 .core ending .mount ++ [write] ++ sweeps 5),
+    ("a folder is deleted by another end, and made again with as many writes", both, all,
+      call 0 .core ending .mount ++ [write] ++ cleanup (some ending) 3 ++ [.input (.cleanup 1 (some ending))] ++
+        List.replicate 4 (.input (.sweep 1 .ok)) ++ [.input (.message ending)] ++ call 0 .core ending .mount ++ [write] ++
+        sweeps 2 ++ [.input (.again ending)] ++ call 0 .core ending .list),
+    ("a purge that went through arrives again after the folder was made again", both, all,
+      call 0 .core ending .mount ++ [write] ++ cleanup (some ending) 4 ++ [.input (.message ending)] ++
+        call 0 .core ending .mount ++ [write, .input (.again ending)] ++ call 0 .core ending .list),
     ("core stops in the middle of an end", both, all,
       call 0 .core ending .mount ++ cleanup (some ending) 3 ++ [.input (.restart .core)] ++
         call 0 .core ending .mount ++ cleanup (some ending) 4),

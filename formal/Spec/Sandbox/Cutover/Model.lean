@@ -158,11 +158,19 @@ structure Call where
   wait : Wait := .openStatus
   deriving DecidableEq, Repr
 
-/-- The next request of a cleanup. `inUse` asks whether a message since the end writes to the folder, which
-no input here does, so it goes on: `cleanupChannelPartitions`'s twin has the other answer. `look` is the search for old files of a core without the setting;
-`list` asks for the page after the keys `seen`, and `delete` takes the page it got. -/
+/-- A state of a folder's disk: `identity`, which a disk made again has not, and `head_seq`, which every write
+raises. -/
+structure Mark where
+  born : Nat := 0
+  seq : Nat := 0
+  deriving DecidableEq, Repr
+
+/-- The next request of a cleanup. `mark` reads the state of a conversation's disk, and `made` asks whether
+one is there after all. `look` is the search for old files of a core without the setting; `list` asks for the page
+after the keys `seen`, and `delete` takes the page it got. -/
 inductive Sweep where
-  | inUse
+  | mark
+  | made
   | look (bucket : Setting)
   | keys (bucket : Setting)
   | list (bucket : Setting) (seen : List Key)
@@ -179,6 +187,12 @@ structure Cleanup where
   account : Bool := false
   bucket : Setting := .unset
   tries : Nat := 0
+  /-- How often a conversation's folder is still tried again when a run of before the end changes it. -/
+  passes : Nat := 0
+  /-- The disk as this pass found it; none when there was no disk. -/
+  seen : Option Mark := none
+  /-- A ghost: the disk's state at the first message since the conversation ended. -/
+  reopened : Option Mark := none
   next : Sweep := .disks
   deriving DecidableEq, Repr
 
@@ -198,6 +212,9 @@ structure State where
   cleanups : Nat → Option Cleanup := fun _ => none
   moved : Folder → List Key := fun _ => []
   ended : Folder → Bool := fun _ => false
+  marks : Folder → Mark := fun _ => {}
+  /-- The state that the last purge of a conversation's folder named. It may arrive again at any time. -/
+  sent : Folder → Option Mark := fun _ => none
 
 /-- How a request went: `late` landed but its answer did not, `away` is the file server without the bucket, or S3
 that deletes only the first object of a page. -/
@@ -231,6 +248,10 @@ inductive Input where
   | deleteLate (folder : Folder)
   /-- A conversation ends, or with none the account is deleted: core begins a cleanup. -/
   | cleanup (id : Nat) (folder : Option Folder)
+  /-- A message comes in the conversation of the folder; what its run does are inputs of their own. -/
+  | message (folder : Folder)
+  /-- The last purge that a cleanup sent for the folder arrives once more. -/
+  | again (folder : Folder)
   /-- The request of a cleanup is answered. -/
   | sweep (id : Nat) (net : Net)
   deriving DecidableEq, Repr
@@ -246,6 +267,8 @@ inductive Effect where
   | operatorRefused
   | cleaned (id : Nat)
   | cleanupFailed (id : Nat)
+  /-- The folder is used again, or a run of before the end still writes to it. -/
+  | cleanupLeft (id : Nat)
   deriving DecidableEq, Repr
 
 /-- The rules a control breaks one at a time; the code is all of them. -/
@@ -268,6 +291,12 @@ structure Rules where
   looksAtEnd : Bool := true
   /-- `assertNoOldFiles` also looks when `LEGACY_WORKSPACE_BUCKET` names another bucket. -/
   checksName : Bool := true
+  /-- A cleanup asks for a new message after it read the disk's state, not only when it begins. -/
+  asksAgain : Bool := true
+  /-- It names the state it read, and the file server deletes only that one. -/
+  namesSeq : Bool := true
+  /-- It names the disk too, as one made again counts from 0. -/
+  namesDisk : Bool := true
   deriving DecidableEq, Repr
 
 def set {α β : Type} [DecidableEq α] (f : α → β) (a : α) (b : β) : α → β :=
@@ -304,7 +333,12 @@ def State.putDisk (s : State) (folder : Folder) (d : Disk) : State :=
 /-- The file server deletes a disk now, or moves it to its trash. -/
 def State.drop (s : State) (folder : Folder) (toTrash : Bool) : State :=
   { s with disk := set s.disk folder none, made := s.made.erase folder, moved := set s.moved folder [],
-           trash := set s.trash folder (toTrash && (s.trash folder || (s.disk folder).isSome)) }
+           trash := set s.trash folder (toTrash && (s.trash folder || (s.disk folder).isSome))
+           marks := set s.marks folder { born := (s.marks folder).born + 1 } }
+
+/-- The disk took a write or a removal. -/
+def State.changed (s : State) (folder : Folder) : State :=
+  { s with marks := set s.marks folder { s.marks folder with seq := (s.marks folder).seq + 1 } }
 
 def State.waitFor (s : State) (id : Nat) (c : Call) (w : Wait) : State × List Effect :=
   ({ s with calls := set s.calls id (some { c with wait := w }) }, [])
@@ -429,8 +463,8 @@ def fileAnswer (R : Rules) (s : State) (id : Nat) (c : Call) (again : Bool) : St
     if d.phase = some .listing then s.finish id (.refused id)
     else match op with
       | .write key =>
-        (s.putDisk c.folder { d with written := key :: d.written, removed := d.removed.filter (· != key) }).finish
-          id (.wrote id)
+        ((s.putDisk c.folder { d with written := key :: d.written, removed := d.removed.filter (· != key) }).changed
+          c.folder).finish id (.wrote id)
       | _ => s.finish id (.answered id c.folder d.shown d.edited)
 
 /-- One request of call `id` is answered, and the call runs to its next one. -/
@@ -513,6 +547,9 @@ def dropSources (R : Rules) (s : State) (count : Nat) : List (Folder × Disk) �
 /-- How often a cleanup tries to delete the old objects. -/
 def cleanupTries : Nat := 3
 
+/-- `CLOSE_PASSES`: how often it looks at a conversation's folder. -/
+def closePasses : Nat := 3
+
 def State.sweeps (s : State) (id : Nat) (c : Cleanup) (next : Sweep) : State × List Effect :=
   ({ s with cleanups := set s.cleanups id (some { c with next := next }) }, [])
 
@@ -523,8 +560,21 @@ def State.close (s : State) (id : Nat) (e : Effect) : State × List Effect :=
 def sweepDisks (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
   s.sweeps id c (if c.account then .disks else .drop [c.folder])
 
+/-- Another look at a conversation's folder, or its end: the next cleanup takes it. -/
+def sweepAgain (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
+  if c.passes = 0 then s.close id (.cleanupLeft id) else s.sweeps id { c with passes := c.passes - 1 } .mark
+
+/-- Whether the file server takes the purge of a disk that is there. -/
+def Cleanup.fits (R : Rules) (c : Cleanup) (now : Mark) : Bool :=
+  c.account || match c.seen with
+    | some seen => (!R.namesSeq || seen.seq == now.seq) && (!R.namesDisk || seen.born == now.born)
+    | none => !R.objectsFirst
+
 def objectsGone (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
-  if R.objectsFirst then sweepDisks s id c else s.close id (.cleaned id)
+  if !R.objectsFirst then s.close id (.cleaned id)
+  else if c.account || c.seen.isSome then
+    sweepDisks { s with sent := if c.account then s.sent else set s.sent c.folder c.seen } id c
+  else s.sweeps id c .made
 
 def objectsStay (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
   if R.objectsFirst && !R.keepsDisk then sweepDisks s id c else s.close id (.cleanupFailed id)
@@ -551,11 +601,11 @@ def sweepObjects (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × Lis
 def objectsFailed (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
   if c.tries = 0 then objectsStay R s id c else sweepKeys R s id { c with tries := c.tries - 1 }
 
-/-- A cleanup up to its first request: only the folder of a conversation may be in use again. -/
+/-- A cleanup up to its first request: only the folder of a conversation may be used again. -/
 def cleanupStart (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
   if !R.objectsFirst then sweepDisks s id c
   else if c.account then sweepObjects R s id c
-  else s.sweeps id c .inUse
+  else s.sweeps id c .mark
 
 /-- The disks left to delete, or the end of that part. -/
 def sweepDrops (R : Rules) (s : State) (id : Nat) (c : Cleanup) : List Folder → State × List Effect
@@ -579,6 +629,8 @@ def sweep (R : Rules) (s : State) (id : Nat) (c : Cleanup) (net : Net) : State �
     if net = .lost || net = .late then s.close id (.cleanupFailed id) else sweepDrops R s id c s.made
   | .drop folders =>
     if net = .lost then s.close id (.cleanupFailed id)
+    else if (s.disk (folders.headD [])).isSome && !c.fits R (s.marks (folders.headD [])) then
+      if net = .late then s.close id (.cleanupFailed id) else sweepAgain s id c
     else
       let s := s.drop (folders.headD []) c.account
       if net = .late then s.close id (.cleanupFailed id) else sweepDrops R s id c folders.tail
@@ -598,8 +650,15 @@ def sweep (R : Rules) (s : State) (id : Nat) (c : Cleanup) (net : Net) : State �
     else s.sweeps id c (.list (if bucket = c.bucket then bucket else .unset) [])
   | .list bucket seen =>
     if net = .lost || net = .late then objectsFailed R s id c else nextPage R s id c bucket seen
-  | .inUse =>
-    if net = .lost || net = .late then s.close id (.cleanupFailed id) else sweepObjects R s id c
+  | .mark =>
+    if net = .lost || net = .late then s.close id (.cleanupFailed id)
+    else if R.asksAgain && c.reopened.isSome then s.close id (.cleanupLeft id)
+    else sweepObjects R s id
+      { c with seen := (s.disk c.folder).map fun _ => s.marks c.folder, tries := cleanupTries - 1 }
+  | .made =>
+    if net = .lost || net = .late then s.close id (.cleanupFailed id)
+    else if (s.disk c.folder).isSome then sweepAgain s id c
+    else s.close id (.cleaned id)
 
 /-- `verify` and `deleteSource` up to the reports: none when a disk cannot be verified yet. -/
 def reports (s : State) : Option (List Bool) :=
@@ -623,9 +682,9 @@ def step (R : Rules) (s : State) : Input → State × List Effect
     match s.disk folder with
     | some d =>
       if d.phase = some .listing then (s, [])
-      else (s.putDisk folder (if remove then
+      else ((s.putDisk folder (if remove then
           { d with removed := key :: d.removed, written := d.written.filter (· != key) }
-        else { d with written := key :: d.written, removed := d.removed.filter (· != key) }), [])
+        else { d with written := key :: d.written, removed := d.removed.filter (· != key) })).changed folder, [])
     | none => (s, [])
   | .copy folder =>
     match s.disk folder with
@@ -662,11 +721,22 @@ def step (R : Rules) (s : State) : Input → State × List Effect
   | .cleanup id folder =>
     if (s.cleanups id).isSome then (s, [])
     else
-      let c : Cleanup := { folder := folder.getD [], account := folder.isNone, tries := cleanupTries - 1 }
+      let c : Cleanup :=
+        { folder := folder.getD [], account := folder.isNone, tries := cleanupTries - 1, passes := closePasses - 1 }
       let s := { s with ended := match folder with
         | some f => set s.ended f true
         | none => fun _ => true }
       cleanupStart R s id c
+  | .message folder =>
+    ({ s with cleanups := fun id => (s.cleanups id).map fun c =>
+        if !c.account && c.folder == folder && c.reopened.isNone then { c with reopened := some (s.marks folder) }
+        else c }, [])
+  | .again folder =>
+    match s.sent folder with
+    | some seen =>
+      if s.ended folder && (s.disk folder).isSome && Cleanup.fits R { folder := folder, seen := some seen } (s.marks folder)
+      then (s.drop folder false, []) else (s, [])
+    | none => (s, [])
   | .sweep id net =>
     match s.cleanups id with
     | some c => sweep R s id c net

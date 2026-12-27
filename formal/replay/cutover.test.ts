@@ -23,7 +23,7 @@ import type * as LegacyImport from "../../packages/convex/workspace/legacyImport
 import type * as CoreImport from "../../apps/core/src/shared/legacy-import.ts";
 import type * as Accounts from "../../apps/core/src/accounts/cleanup.ts";
 import type * as Integrations from "../../apps/core/src/harness/integrations.ts";
-import { Cleanups, KEPT } from "./cutover-cleanup.ts";
+import { Cleanups, LEFT } from "./cutover-cleanup.ts";
 import {
   FILE_SYSTEM,
   bucketName,
@@ -158,17 +158,17 @@ for (const n of [1, 2, 4, 5])
     `#${n}`,
     await normalizeFilesystemNamespace(n === 1 ? AGENT_OF_1 : `other${n}`),
   );
-const cleanups = new Cleanups(ACCOUNT, WORKSPACE);
+const closer = new Cleanups(ACCOUNT, WORKSPACE);
 // Here, as the first load of all that core needs takes longer than a test may.
 await import(SOURCE.integrations);
 await import(SOURCE.accounts);
-HASHES.set("#3", cleanups.folder().split("/")[1]!);
+HASHES.set("#3", closer.folder().split("/")[1]!);
 
 const before = { env: { ...process.env }, fetch: globalThis.fetch };
 Object.assign(process.env, env);
 let world = new World(NAMESPACE);
-// Whether core logged that it left a conversation's disk.
-let kept = false;
+// How the cleanup of a conversation ended that core logged as not through.
+let left: string | undefined;
 let onFetch = (url: string, init?: RequestInit): Promise<Response> =>
   world.fetch(url, init);
 globalThis.fetch = ((url: string, init?: RequestInit) =>
@@ -188,7 +188,8 @@ const spies = [
   spyOn(console, "error").mockImplementation((): void => {}),
   // Where core's log lines go.
   spyOn(process.stdout, "write").mockImplementation(((line: unknown) => {
-    kept ||= String(line).includes(KEPT);
+    for (const [message, kind] of Object.entries(LEFT))
+      if (String(line).includes(message)) left = kind;
 
     return true;
   }) as never),
@@ -197,7 +198,7 @@ const spies = [
 ];
 afterAll((): void => {
   for (const spy of spies) spy.mockRestore();
-  cleanups.end();
+  closer.end();
   globalThis.fetch = before.fetch;
   for (const name of Object.keys(process.env))
     if (!(name in before.env)) delete process.env[name];
@@ -302,6 +303,14 @@ async function apply(
     }
     case "cleanup":
       return cleanups.has(step.id) ? [] : await clean(step, procs, cleanups);
+    case "message":
+      closer.messages += 1;
+
+      return [];
+    case "again":
+      await world.repeatPurge(disk);
+
+      return [];
     case "sweep": {
       const cleanup = cleanups.get(step.id);
 
@@ -499,10 +508,10 @@ async function clean(
   const { accounts, integrations } = procs.core;
   const run = async (): Promise<Record<string, unknown>> => {
     await (step.folder === null
-      ? cleanups.account(accounts!)
-      : cleanups.conversation(integrations!));
+      ? closer.account(accounts!)
+      : closer.conversation(integrations!));
 
-    return { kind: kept ? "cleanupFailed" : "cleaned", id: step.id };
+    return { kind: left ?? "cleaned", id: step.id };
   };
 
   return await drive(cleanup, procs, running, (): void => {
@@ -522,7 +531,7 @@ async function drive(
   go: () => void,
 ): Promise<Record<string, unknown>[]> {
   enter(procs[call.runs]);
-  kept = false;
+  left = undefined;
   world.turn = call;
   const arrived = new Promise<undefined>((resolve): void => {
     call.arrived = (): void => resolve(undefined);

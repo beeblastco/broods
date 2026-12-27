@@ -15,6 +15,9 @@ export interface DiskView {
 
 interface Disk {
   label: string;
+  /** Tells it from every other disk of its id, and counts what was written to it. */
+  identity: string;
+  seq: number;
   phase: "none" | "listing" | "copying" | "complete";
   source: Bucket;
   /** Where it imports from, and what it was told to leave out. */
@@ -57,6 +60,8 @@ export class World {
   readonly disks = new Map<string, Disk>();
   /** Disk id to the folder it held. */
   readonly trash = new Map<string, string>();
+  /** The last purge of each disk that names the state it is for, sent or answered. */
+  readonly #purges = new Map<string, URL>();
   turn: Call | undefined;
   /** Which delete of old objects is lost, counted from here on. */
   failsAt: number | null = null;
@@ -77,6 +82,7 @@ export class World {
   edit(id: string, path: string, remove: boolean): void {
     const disk = this.disks.get(id);
     if (!disk || disk.phase === "listing") return;
+    disk.seq += 1;
     disk.edited.add(path);
     if (remove) disk.files.delete(path);
     else disk.files.set(path, null);
@@ -89,6 +95,7 @@ export class World {
     if (url.pathname.endsWith("/revoke")) return Response.json({});
     const [, , , id = "", ...rest] = url.pathname.split("/");
     const route = rest.join("/");
+    if (url.searchParams.has("if_seq")) this.#purges.set(id, url);
     const body =
       typeof init.body === "string" && route !== "file"
         ? (JSON.parse(init.body) as DiskBody)
@@ -98,6 +105,12 @@ export class World {
       id === "" ? ["disks"] : this.#kind(method, route, body.import),
       (net): Response => this.#fileSystem(method, id, route, url, body, net),
     );
+  }
+
+  /** The network hands the last purge of a disk over once more. */
+  async repeatPurge(id: string): Promise<void> {
+    const url = this.#purges.get(id);
+    if (url) this.#fileSystem("DELETE", id, "", url, {}, "ok");
   }
 
   /**
@@ -232,6 +245,18 @@ export class World {
     if (method === "DELETE" && purge) this.trash.delete(id);
     const disk = this.disks.get(id);
     if (!disk) return refuse(404, "no such disk");
+    const { searchParams: query } = url;
+    if (query.has("if_seq") !== query.has("if_identity"))
+      return refuse(400, "if_seq and if_identity go together");
+    if (
+      query.has("if_seq") &&
+      (query.get("if_seq") !== String(disk.seq) ||
+        query.get("if_identity") !== disk.identity)
+    )
+      return Response.json(
+        { error: "the disk changed", code: "changed", head_seq: disk.seq },
+        { status: 409 },
+      );
     switch (`${method} ${route}`) {
       case "GET ":
         return Response.json(status(disk));
@@ -416,6 +441,8 @@ function emptyDisk(
 ): Disk {
   return {
     label: label,
+    identity: crypto.randomUUID(),
+    seq: 0,
     phase: phase,
     source: source,
     store: from?.store ?? "",
@@ -452,6 +479,8 @@ function status(disk: Disk): object {
   const copied = [...disk.items.values()].filter((item) => item.copied).length;
 
   return {
+    head_seq: disk.seq,
+    identity: disk.identity,
     bytes: 0,
     inodes: disk.files.size + 1,
     in_store: true,

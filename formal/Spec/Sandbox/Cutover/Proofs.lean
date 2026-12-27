@@ -436,6 +436,9 @@ theorem remove_edited {d : Disk} (key : Key) : ∀ k ∈ d.edited,
   intro k hk
   by_cases e : k = key <;> simp_all [Disk.edited]
 
+theorem changed_inv {s : State} (h : Inv s) (f : Folder) : Inv (s.changed f) :=
+  ⟨⟨h.1.named, h.1.noOld, h.1.moved, h.1.full, h.1.source, h.1.opened, h.1.items⟩, h.2⟩
+
 theorem fileAnswer_inv {s : State} (h : Inv s) (id : Nat) (c : Call) (again : Bool) :
     Inv (fileAnswer {} s id c again).1 := by
   unfold fileAnswer
@@ -449,7 +452,7 @@ theorem fileAnswer_inv {s : State} (h : Inv s) (id : Nat) (c : Call) (again : Bo
     split
     · exact finish_inv h id _
     · split
-      · refine finish_inv (putDisk_inv h _ _ ?_) id _
+      · refine finish_inv (changed_inv (putDisk_inv h _ _ ?_) _) id _
         exact .of_old h hd Iff.rfl rfl rfl (write_edited _)
       · exact finish_inv h id _
 
