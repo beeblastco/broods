@@ -142,7 +142,7 @@ const OBS_REVOKED_CLOSE = {
   code: 4401,
   reason: "Unauthorized; the stage session was revoked",
 };
-// Rows are missing or the live feed ended: the client redials and loads the list again.
+// Rows are missing or the live feed ended: the client redials, and resumes if it had a full list.
 const OBS_INCOMPLETE_CLOSE = { code: 1011, reason: "Traces incomplete" };
 const OBS_REVALIDATE_MS = 60_000;
 const obsState = new WeakMap<
