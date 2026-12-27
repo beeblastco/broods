@@ -674,7 +674,7 @@ private def drainPolls (socket : Json) (deadline : Float) : Nat → Prog Json
 private def sendWithRoom (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0
   let now ← Prog.effect "Date.now"
-  let _ ← drainPolls socket (n now + n (Twin.callArg call 4)) 1024
+  let _ ← drainPolls socket (n now + n (Twin.callArg call 4)) 8192
   if truth (← Prog.effect "isReplaced") then return toJson false
   Prog.effect "sendObs" [socket, Twin.callArg call 1]
 

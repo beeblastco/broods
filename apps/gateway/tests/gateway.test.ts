@@ -3028,11 +3028,12 @@ test.each([
   },
   {
     name: "closes after running tasks that take over 2 minutes to send ahead",
-    rows: ["a", "b", "c"].map((id) => ({
+    rows: ["a", "b", "c"].map((id, index) => ({
       traceId: id,
       spanId: id,
       kind: "task" as const,
       status: "running" as const,
+      startTimeMs: index,
     })),
     drainMs: { a: 50_000, b: 50_000, c: 50_000, closer: 0 },
     outcome: ["c", "b", "a", "a", "b", "c", "closer"],
@@ -3277,12 +3278,15 @@ test.each([
   },
 );
 
-test("the newest running tasks go first, up to about 1 MB", async () => {
+test("the running tasks that started last go first, up to about 1 MB", async () => {
+  // 7 has no factor in common with 30, so no two tasks start together.
+  const startedAt = (index: number): number => 1_000 + ((index * 7) % 30);
   const tasks = Array.from({ length: 30 }, (_, index) => ({
     traceId: `r${index}`,
     kind: "task" as const,
     spanId: `r${index}`,
     status: "running" as const,
+    startTimeMs: startedAt(index),
     name: "x".repeat(64_000),
   }));
   const client = tracesClient({});
@@ -3290,8 +3294,11 @@ test("the newest running tasks go first, up to about 1 MB", async () => {
   await waitForCondition(() => client.seen.includes("closer"));
 
   const ids = tasks.map(({ traceId }) => traceId);
+  const lastStartedFirst = tasks
+    .toSorted((a, b) => b.startTimeMs - a.startTimeMs)
+    .map(({ traceId }) => traceId);
   expect(client.seen.filter((what) => ids.includes(String(what)))).toEqual([
-    ...ids.toReversed().slice(0, 17),
+    ...lastStartedFirst.slice(0, 17),
     ...ids,
   ]);
 });
@@ -3349,11 +3356,15 @@ test("a queued replay that takes long to read is held for 2 seconds at most", as
 });
 
 test("a replay is held up to about 16 MB, and a task that starts after that waits its turn", async () => {
-  const running = (id: string): Partial<ObservabilitySpanRow> => ({
+  const running = (
+    id: string,
+    startTimeMs: number,
+  ): Partial<ObservabilitySpanRow> => ({
     traceId: id,
     kind: "task",
     spanId: id,
     status: "running",
+    startTimeMs: startTimeMs,
   });
   const large = Array.from({ length: 4 }, (_, index) => ({
     traceId: `large${index}`,
@@ -3362,14 +3373,25 @@ test("a replay is held up to about 16 MB, and a task that starts after that wait
   }));
   const client = tracesClient({});
   await client.subscribe(
-    liveTraceStream([running("early"), ...large, running("late")]).nats,
+    liveTraceStream([
+      running("early", 1),
+      ...large.slice(0, 3),
+      running("below", 2),
+      large[3]!,
+      running("late", 3),
+    ]).nats,
   );
   await waitForCondition(() => client.seen.includes("closer"));
 
   expect(client.seen.filter((what) => what !== "trace")).toEqual([
+    "below",
     "early",
     "early",
-    ...large.map(({ traceId }) => traceId),
+    "large0",
+    "large1",
+    "large2",
+    "below",
+    "large3",
     "late",
     "closer",
   ]);

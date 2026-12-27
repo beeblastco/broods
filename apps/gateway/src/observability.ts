@@ -1286,7 +1286,7 @@ async function* runningTasksFirst(
   const timer = setTimeout(timeUp.resolve, OBS_REPLAY_HOLD_MS);
   const held: JsMsg[] = [];
   let heldBytes = 0;
-  const running = new Map<string, Pick<JsMsg, "data">>();
+  const running = new Map<string, { data: Uint8Array; startedAt: number }>();
   let next = source.next();
   // The clock too, because rows that are already queued never give the timer a turn.
   while (
@@ -1303,7 +1303,8 @@ async function* runningTasksFirst(
     next = source.next();
     const row = parseJson(decoder.decode(data)) as ObservabilitySpanRow | null;
     if (!row || !isRootSpanKind(row.kind)) continue;
-    if (row.status === "running") running.set(row.spanId, { data: data });
+    if (row.status === "running")
+      running.set(row.spanId, { data: data, startedAt: row.startTimeMs });
     else running.delete(row.spanId);
   }
   // An open promise keeps every row that was raced against it in memory.
@@ -1312,10 +1313,14 @@ async function* runningTasksFirst(
   // Awaited only after the held rows: a feed that fails before then would end the process.
   next.catch((): void => {});
   let ahead = 0;
-  for (const row of [...running.values()].reverse()) {
+  // A task that started long ago and reports sandbox CPU has the newest row, not the newest start.
+  const newestFirst = [...running.values()].sort(
+    (a, b) => b.startedAt - a.startedAt,
+  );
+  for (const { data } of newestFirst) {
     if (ahead >= OBS_AHEAD_MAX_BYTES) break;
-    ahead += row.data.length;
-    yield row;
+    ahead += data.length;
+    yield { data: data };
   }
   running.clear();
   list.announced.resolve();
