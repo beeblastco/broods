@@ -5842,6 +5842,7 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           attempt?: number;
+          disk?: string;
           workspaceId: Id<"workspaceConfigs">;
         },
         null
@@ -9317,6 +9318,12 @@ export declare const internal: {
         ownerGeneration: number;
       },
       boolean
+    >;
+    latestConversationMessage: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; conversationKey: string },
+      number
     >;
     maintain: FunctionReference<
       "mutation",

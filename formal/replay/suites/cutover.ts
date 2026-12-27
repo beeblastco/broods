@@ -147,27 +147,59 @@ export const suite: Suite = {
     {
       name: "an ended conversation loses its disk before its old files",
       file: INTEGRATIONS,
-      find: "    if (!record.config.storage?.bucket)\n      try {",
+      find: "    if (!storage?.bucket) deleted += await deleteLegacyFiles(namespace);\n",
       replace:
-        "    await (await workspaceDisk(record.config.storage, namespace)).destroy({ purge: true });\n    if (!record.config.storage?.bucket)\n      try {",
+        "    await disk.destroy({ purge: true });\n    if (!storage?.bucket) deleted += await deleteLegacyFiles(namespace);\n",
     },
     {
       name: "an ended conversation loses its disk though old files are left",
       file: INTEGRATIONS,
-      find: "        continue;\n      }\n    // A plain disk's files",
-      replace: "      }\n    // A plain disk's files",
+      find: "deleted += await deleteLegacyFiles(namespace);\n",
+      replace:
+        "deleted += await deleteLegacyFiles(namespace).catch((): number => 0);\n",
     },
     {
       name: "an ended conversation's disk goes to the trash",
       file: INTEGRATIONS,
-      find: "await disk.destroy({ purge: true, before: closedAt });",
-      replace: "await disk.destroy({ before: closedAt });",
+      find: "          purge: true,\n          before: closedAt,\n",
+      replace: "          before: closedAt,\n",
     },
     {
-      name: "an ended conversation's folder goes without a look at who writes to it",
+      name: "an ended conversation's folder goes in whatever state it is",
       file: INTEGRATIONS,
-      find: "if (await disk.isWrittenSince(closedAt)) {",
-      replace: "if (closedAt < 0) {",
+      find: "          since: mark,\n",
+      replace: "",
+    },
+    {
+      name: "a purge names no disk, only how often it changed",
+      file: FILE_SYSTEM,
+      find: "`if_identity=${options.since.identity}`",
+      replace: "`if_identity=${(await this.mark())?.identity}`",
+    },
+    {
+      name: "nobody asks for a new message after the look",
+      file: INTEGRATIONS,
+      find: "    if (await isReopened())\n",
+      replace: "    if (pass < 0 && (await isReopened()))\n",
+    },
+    {
+      name: "a message is looked for before the disk's state is read",
+      file: INTEGRATIONS,
+      find: "    const mark = await disk.mark();\n    if (await isReopened())",
+      replace:
+        "    const again = await isReopened();\n    const mark = await disk.mark();\n    if (again)",
+    },
+    {
+      name: "a changed folder is not looked at again",
+      file: INTEGRATIONS,
+      find: "const CLOSE_PASSES = 3;",
+      replace: "const CLOSE_PASSES = 1;",
+    },
+    {
+      name: "a disk made while the old files go is left",
+      file: INTEGRATIONS,
+      find: ": !(await disk.mark());",
+      replace: ": (await disk.mark(), true);",
     },
     {
       name: "a deleted account loses its disks before its old files",

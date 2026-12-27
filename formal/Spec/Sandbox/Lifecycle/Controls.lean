@@ -124,4 +124,54 @@ theorem upload_during_a_delete_is_refused :
     let s := (system {} {}).final (used ++ [.upload 0 2, .trash 5, .pass 0, .list 0, .claim 0, .deliver 4, .deliver 3])
     s.confirmed = [(0, 1)] ∧ (s.slots 0).map (·.files) = some [1] := by decide
 
+/-- The sandboxes that passes ended. -/
+def stopped (R : Rules) (trace : List Input) : List Nat :=
+  ((system R {}).effects trace).filterMap fun | .stopped m => some m.id | _ => none
+
+/-- Sandbox 1 of a workspace that is deleted, restored and gets sandbox 2, with these steps of the pass in between. -/
+def replaced (during : List Input) : List Input :=
+  used ++ [.reserve 1, .trash 5, .pass 0] ++ during ++
+    [.restore 1, .list 1, .deliver 2, .publish 1, .release, .reserve 2]
+
+theorem sandbox_of_a_delete_ends : stopped {} (used ++ [.reserve 1, .trash 5, .pass 0, .look 0, .stop 0]) = [1] := by decide
+
+theorem pass_after_a_restore_ends_none : stopped {} (replaced [] ++ [.look 0, .stop 0]) = [] := by decide
+
+/-- A pass that comes after the restore and does not ask ends the new sandbox. -/
+theorem unasked_pass_ends_new_sandbox : stopped { asksFirst := false } (replaced [] ++ [.look 0, .stop 0]) = [2] := by decide
+
+theorem found_sandbox_was_replaced : stopped {} (replaced [.look 0] ++ [.stop 0]) = [] := by decide
+
+/-- One that asked before the restore ends what has the key now, unless it names what it found. -/
+theorem unnamed_end_takes_new_sandbox : stopped { namesMachine := false } (replaced [.look 0] ++ [.stop 0]) = [2] := by decide
+
+/-- A pass waits for the sandbox to end before it lists the disks. -/
+theorem disks_wait_for_the_sandbox :
+    ((system {} {}).final (used ++ [.reserve 1, .trash 5, .pass 0, .look 0, .list 0, .claim 0])).net.length = 2 := by decide
+
+/-- How disk 0 saves after a workspace asked for fast saves, then for safe ones, and a run that still holds the
+first setting made the disk. -/
+def behind (R : Rules) : Option Bool :=
+  (((system R {}).final [.choose true, .choose false, .upload 0 1, .deliver 0]).slots 0).map (·.early)
+
+theorem run_behind_makes_a_safe_disk : behind {} = some false := by decide
+
+theorem run_behind_makes_a_fast_disk : behind { makesSafe := false } = some true := by decide
+
+/-- How disk 0 saves for a mount made after the workspace asked for safe saves again, with that change still on
+its way to the disk. -/
+def mounted (R : Rules) : Option Bool :=
+  (((system R {}).final (used ++ [.choose true, .apply 0, .deliver 2, .choose false, .apply 0, .mint ⟨0, 8, 5⟩])).slots
+    0).map (·.early)
+
+theorem mount_waits_for_a_safe_disk : mounted {} = some false := by decide
+
+theorem hasty_mount_saves_early : mounted { waitsForSafe := false } = some true := by decide
+
+/-- The setting of the workspace reaches its disks, both ways. -/
+theorem saves_reach_the_disk :
+    ((((system {} {}).final (used ++ [.choose true, .apply 0, .deliver 2])).slots 0).map (·.early) = some true) ∧
+      (((system {} {}).final (used ++ [.choose true, .apply 0, .deliver 2, .choose false, .apply 0, .deliver 3])).slots 0).map
+        (·.early) = some false := by decide
+
 end Spec.Sandbox.Lifecycle.Controls

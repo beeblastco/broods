@@ -124,6 +124,8 @@ import {
   scopedDirectConversationKey,
   scopedDirectEventId,
 } from "../shared/runtime-keys.ts";
+import { runtime } from "../shared/convex/runtime.ts";
+import type { WorkspaceStorageConfig } from "../shared/domain/workspace-config.ts";
 import { deleteLegacyFiles } from "../shared/legacy-import.ts";
 import {
   accountReservationKeys,
@@ -196,6 +198,10 @@ const CHANNEL_CREDENTIAL_CANDIDATE_LIMIT = 25;
 const CHANNEL_AGENT_LIST_TTL_MS = 10_000;
 const CHANNEL_AGENT_LIST_RELOAD_AFTER_MS = 1_000;
 const CHANNEL_AGENT_LIST_CACHE_LIMIT = 256;
+// How often a closed conversation's folder is tried while a run of before the close still writes.
+const CLOSE_PASSES = 3;
+// A day longer than GitHub lets a webhook be delivered again.
+const CLOSE_CLAIM_SECONDS = 4 * 24 * 60 * 60;
 export const READ_ONLY_SESSION_MESSAGE =
   "This stage session can only read: your role does not allow runs:write";
 const RUN_PATH = "/v1/runs";
@@ -1480,9 +1486,11 @@ async function receiveChannelWebhook(
         Promise.resolve().then(() =>
           cleanupChannelPartitions({
             accountId: account.accountId,
+            agentId: agent.agentId,
             agentConfig: agent.config,
             channelName: parsed.channelName,
             conversationKey: parsed.conversationKey,
+            eventId: parsed.eventId,
           }),
         ),
       );
@@ -1768,11 +1776,12 @@ async function acceptChannelTurn(
 
 async function cleanupChannelPartitions(options: {
   accountId: string;
+  agentId: string;
   agentConfig: AgentConfig;
   channelName: string;
   conversationKey: string;
+  eventId: string;
 }): Promise<void> {
-  const closedAt = Date.now();
   const partition = channelPartitionOf(
     options.agentConfig,
     options.channelName,
@@ -1781,6 +1790,26 @@ async function cleanupChannelPartitions(options: {
     return;
   }
 
+  // Delivered again, a close would take a message that reopened the conversation for an older one.
+  const isFirst = await runtime.mutate("claimEvent", {
+    accountId: options.accountId,
+    key: `close:${options.agentId}:${options.eventId}`,
+    ttlSeconds: CLOSE_CLAIM_SECONDS,
+  });
+  if (!isFirst) return;
+  const conversationKey = channelScopeKeyFromConversation(
+    options.conversationKey,
+    "conversation",
+  );
+  const latestMessage = (): Promise<number> =>
+    runtime.query("latestConversationMessage", {
+      accountId: options.accountId,
+      conversationKey: conversationKey,
+    });
+  const lastBefore = await latestMessage();
+  const closedAt = Date.now();
+  const isReopened = async (): Promise<boolean> =>
+    (await latestMessage()) > lastBefore;
   const storage = getStorage();
   let deleted = 0;
   let reservedSandboxesReleased = 0;
@@ -1807,48 +1836,36 @@ async function cleanupChannelPartitions(options: {
         channelScopeKey: channelScopeKeyFromConversation(
           options.conversationKey,
         ),
-        conversationKey: channelScopeKeyFromConversation(
-          options.conversationKey,
-          "conversation",
-        ),
+        conversationKey: conversationKey,
         partition: partition,
       },
     );
-    const disk = await workspaceDisk(record.config.storage, namespace);
-    // A message that came after the close has the folder again.
-    if (await disk.isWrittenSince(closedAt)) {
-      logWarn("Channel cleanup left a conversation's folder in use again", {
-        accountId: options.accountId,
-        workspaceId: ref.workspaceId,
-        namespace: namespace,
+    const folder = {
+      accountId: options.accountId,
+      workspaceId: ref.workspaceId,
+      namespace: namespace,
+    };
+    try {
+      const outcome = await deleteClosedFolder(
+        options.accountId,
+        namespace,
+        record.config.storage,
+        closedAt,
+        isReopened,
+      );
+      deleted += outcome.deleted;
+      reservedSandboxesReleased += outcome.released;
+      if (outcome.kept)
+        logWarn("Channel cleanup left a conversation's folder", {
+          ...folder,
+          reason: outcome.kept,
+        });
+    } catch (error) {
+      logError("Channel cleanup could not delete a conversation's folder", {
+        ...folder,
+        error: toErrorMessage(error),
       });
-      continue;
     }
-    reservedSandboxesReleased += await releaseReservedSandboxes(
-      options.accountId,
-      await accountReservationKeys(options.accountId, namespace),
-    );
-    if (!record.config.storage?.bucket)
-      try {
-        deleted += await deleteLegacyFiles(namespace);
-      } catch (error) {
-        logError(
-          "Channel cleanup released a conversation's sandboxes but kept its disk: its files from before the file system are not all deleted",
-          {
-            accountId: options.accountId,
-            workspaceId: ref.workspaceId,
-            namespace: namespace,
-            error: toErrorMessage(error),
-          },
-        );
-        continue;
-      }
-    // A plain disk's files are objects in the customer's bucket: delete them, then the disk. A
-    // purge, as a conversation that opens again gets an empty disk and not one in the trash.
-    if (record.config.storage?.bucket)
-      for (const entry of await disk.entries())
-        deleted += await disk.remove(entry.path);
-    await disk.destroy({ purge: true, before: closedAt });
   }
 
   logInfo("Channel workspace scoped cleanup completed", {
@@ -1858,6 +1875,44 @@ async function cleanupChannelPartitions(options: {
     deleted: deleted,
     reservedSandboxesReleased: reservedSandboxesReleased,
   });
+}
+
+// Reads the disk's state first and then asks for a new message: one that comes later writes past
+// that state, and the file server refuses the purge. A run of before the close may write past it
+// too, so it is tried again. An own bucket's files are the customer's objects and go with the disk.
+async function deleteClosedFolder(
+  accountId: string,
+  namespace: string,
+  storage: WorkspaceStorageConfig | undefined,
+  closedAt: number,
+  isReopened: () => Promise<boolean>,
+): Promise<{ deleted: number; released: number; kept?: string }> {
+  const disk = await workspaceDisk(storage, namespace);
+  let deleted = 0;
+  let released = 0;
+  for (let pass = 0; pass < CLOSE_PASSES; pass++) {
+    const mark = await disk.mark();
+    if (await isReopened())
+      return { deleted: deleted, released: released, kept: "it is used again" };
+    released += await releaseReservedSandboxes(
+      accountId,
+      await accountReservationKeys(accountId, namespace),
+    );
+    // Before the disk: while one is left, a new disk would show it again.
+    if (!storage?.bucket) deleted += await deleteLegacyFiles(namespace);
+    // A purge, as a conversation that opens again gets an empty disk and not one in the trash.
+    const isGone = mark
+      ? await disk.destroy({
+          purge: true,
+          before: closedAt,
+          since: mark,
+          files: Boolean(storage?.bucket),
+        })
+      : !(await disk.mark());
+    if (isGone) return { deleted: deleted, released: released };
+  }
+
+  return { deleted: deleted, released: released, kept: "it still changes" };
 }
 
 export function attachMetadataToLatestUserIngress(

@@ -1,11 +1,4 @@
-import {
-  afterEach,
-  describe,
-  expect,
-  mock,
-  setSystemTime,
-  test,
-} from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
 import { createHmac } from "node:crypto";
 
 interface SentCommand {
@@ -58,9 +51,19 @@ await mock.module(CLIENT_PATH, () => ({
 
 // The account reserved no machine, so none is released.
 const query = mock(async (name: string): Promise<unknown> =>
-  name === "listFolderReservationKeys" ? [] : null,
+  name === "listFolderReservationKeys"
+    ? []
+    : name === "latestConversationMessage"
+      ? (messages.shift() ?? 1)
+      : null,
 );
-const mutate = mock(async (): Promise<unknown> => false);
+// What the conversation's latest message is, one answer after the other; 1 from then on.
+let messages: number[] = [];
+let isDelivered = false;
+const mutate = mock(
+  async (name: string): Promise<unknown> =>
+    name === "claimEvent" && !isDelivered,
+);
 const RUNTIME_PATH = import.meta
   .resolve("../../../../apps/core/src/shared/convex/runtime.ts");
 const realRuntime = await import(RUNTIME_PATH);
@@ -95,11 +98,12 @@ sent.length = 0;
 
 afterEach((): void => {
   sent.length = 0;
+  messages = [];
+  isDelivered = false;
   query.mockClear();
   mutate.mockClear();
   adminMutation.mockClear();
   setStorageForTests(null);
-  setSystemTime();
 });
 
 function agentConfig(partition: unknown): Record<string, unknown> {
@@ -206,8 +210,28 @@ async function closeIssue(
   return { status: response.status, body: await response.text() };
 }
 
+/** A file server on which the conversation wrote a file; `onDelete` runs before each delete. */
+function startWithFolder(onDelete?: (id: string) => void): {
+  fileSystem: ReturnType<typeof startFakeFileSystem>;
+  disks: () => string[][];
+} {
+  const fileSystem = startFakeFileSystem();
+  fileSystem.before = (method, path): undefined => {
+    const id = path.split("/")[3]?.split("?")[0] ?? "";
+    if (method === "GET" && !fileSystem.disks.has(id))
+      fileSystem.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
+    if (method === "DELETE") onDelete?.(id);
+  };
+
+  return {
+    fileSystem: fileSystem,
+    disks: () =>
+      [...fileSystem.disks.values()].map((files) => [...files.keys()]),
+  };
+}
+
 describe("channel partition cleanup", (): void => {
-  test("a closed issue deletes the files of a disk in the customer's bucket before the disk", async (): Promise<void> => {
+  test("a closed issue has the file server delete the files of a disk in the customer's bucket", async (): Promise<void> => {
     install([], {
       provider: "s3",
       bucket: "customer-files",
@@ -215,22 +239,17 @@ describe("channel partition cleanup", (): void => {
       auth: { type: "anonymous" },
     });
     const fileSystem = startFakeFileSystem();
-    fileSystem.before = (_method, path): undefined => {
-      const files = fileSystem.disks.get(
-        path.split("/")[3]?.split("?")[0] ?? "",
-      );
-      if (path.includes("/files?"))
-        files?.set("notes/a.txt", new Uint8Array(1));
+    const purges: (string | null)[] = [];
+    fileSystem.before = (method, path): Response | undefined => {
+      if (method !== "DELETE") return undefined;
+      purges.push(new URL(path, "http://disk").searchParams.get("files"));
+
+      return Response.json({ status: "purging" }, { status: 202 });
     };
     try {
       await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
 
-      const calls = fileSystem.requests.map((request) =>
-        request.replace(/fs-[0-9a-f]+(-[0-9a-f]+)?/, "disk"),
-      );
-      const file = calls.indexOf("DELETE /v1/disks/disk/file");
-      expect(file).toBeGreaterThan(calls.indexOf("GET /v1/disks/disk/files"));
-      expect(calls.indexOf("DELETE /v1/disks/disk")).toBeGreaterThan(file);
+      expect(purges).toEqual(["1"]);
     } finally {
       fileSystem.stop();
     }
@@ -244,10 +263,10 @@ describe("channel partition cleanup", (): void => {
     fileSystem.before = (method, path): undefined => {
       const id = path.split("/")[3]?.split("?")[0];
       if (
-        method === "POST" &&
+        method === "GET" &&
         id &&
-        path.endsWith("/revoke") &&
-        !fileSystem.disks.has(id)
+        !fileSystem.disks.has(id) &&
+        !fileSystem.trash.has(id)
       )
         fileSystem.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
     };
@@ -268,7 +287,6 @@ describe("channel partition cleanup", (): void => {
       const [disk = ""] = disks;
       expect(disk.startsWith(`${base}-`)).toBe(true);
       expect(fileSystem.requests).toEqual([
-        `POST /v1/disks/${disk}/revoke`,
         `GET /v1/disks/${disk}`,
         `POST /v1/disks/${disk}/revoke`,
         `DELETE /v1/disks/${disk}`,
@@ -282,7 +300,7 @@ describe("channel partition cleanup", (): void => {
         accountId: "acct_test",
         namespace: expect.stringContaining(`${base}/issue/fs-`),
       });
-      expect(mutate).not.toHaveBeenCalled();
+      expect(mutate.mock.calls.map(([name]) => name)).toEqual(["claimEvent"]);
     } finally {
       fileSystem.stop();
       for (const name of [
@@ -295,33 +313,66 @@ describe("channel partition cleanup", (): void => {
     }
   });
 
-  test("a closed issue keeps a folder that a new message is using again", async (): Promise<void> => {
+  test("a closed issue keeps a folder that a new message has again", async (): Promise<void> => {
     install([]);
-    const fileSystem = startFakeFileSystem();
-    const closedAt = Date.now();
-    setSystemTime(closedAt);
-    fileSystem.before = (method, path): undefined => {
-      const id = path.split("/")[3]?.split("?")[0] ?? "";
-      if (method !== "POST" || fileSystem.disks.has(id)) {
-        setSystemTime(Date.now() + 20_000);
-
-        return;
-      }
-      fileSystem.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
-      fileSystem.settings.set(id, {
-        snapshots: new Map(),
-        revokedSubs: [],
-        writerFrom: closedAt,
-      });
-    };
+    messages = [1, 2];
+    const { fileSystem, disks } = startWithFolder();
     try {
       await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
 
-      expect([...fileSystem.disks.values()].map((files) => files.size)).toEqual(
-        [1],
+      expect(disks()).toEqual([["notes/a.txt"]]);
+      expect(
+        fileSystem.requests.map((request) => request.split(" ")[0]),
+      ).toEqual(["GET"]);
+      expect(query).not.toHaveBeenCalledWith(
+        "listFolderReservationKeys",
+        expect.anything(),
       );
-      expect(query).not.toHaveBeenCalled();
-      expect(mutate).not.toHaveBeenCalled();
+    } finally {
+      fileSystem.stop();
+    }
+  });
+
+  test("a close delivered again looks at no folder", async (): Promise<void> => {
+    const lookups: string[] = [];
+    install(lookups);
+    isDelivered = true;
+
+    await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
+
+    expect(lookups).toEqual([]);
+  });
+
+  test("a folder that still changes after every pass stays", async (): Promise<void> => {
+    install([]);
+    let writes = 0;
+    const { fileSystem, disks } = startWithFolder((id): void => {
+      fileSystem.disks.get(id)?.set("last.md", new Uint8Array(++writes));
+    });
+    try {
+      await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
+
+      expect(writes).toBe(3);
+      expect(disks()).toEqual([["notes/a.txt", "last.md"]]);
+    } finally {
+      fileSystem.stop();
+    }
+  });
+
+  test("a file server that refuses the look leaves the folder", async (): Promise<void> => {
+    install([]);
+    const fileSystem = startFakeFileSystem();
+    fileSystem.before = (): Response =>
+      Response.json({ error: "down" }, { status: 500 });
+    try {
+      const result = await closeIssue(
+        agentConfig({ by: "conversation", alias: "issue" }),
+      );
+
+      expect(result.status).toBe(200);
+      expect(fileSystem.requests.some((one) => one.startsWith("DELETE"))).toBe(
+        false,
+      );
     } finally {
       fileSystem.stop();
     }
@@ -337,8 +388,11 @@ describe("channel partition cleanup", (): void => {
 
     expect(result.status).toBe(200);
     expect(lookups).toEqual(["ws_conversation", "ws_shared", "ws_missing"]);
-    expect(query).not.toHaveBeenCalled();
-    expect(mutate).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalledWith(
+      "listFolderReservationKeys",
+      expect.anything(),
+    );
+    expect(mutate.mock.calls.map(([name]) => name)).toEqual(["claimEvent"]);
   });
 
   test("a shared partition cleans nothing", async (): Promise<void> => {

@@ -1098,9 +1098,14 @@ private def terminateSandbox (call : Json) : Prog Json := do
   let account := field context "accountId"
   let key := field context "reservationKey"
   let provider := field context "provider"
-  let _ ← audited context "context.executor.release"
-  let _ ← Prog.effect "deleteSandboxInstance" [provider, key, account]
-  let _ ← Prog.effect "queueMirrorRemove" [account, key]
+  let named := match field (field context "body") "externalId" with
+    | .str id => .str id
+    | _ => Twin.undefinedJson
+  let ref := field context "ref"
+  let _ ← callThrough context "context.executor.release"
+    (if truth named then ref.mergeObj (Json.mkObj [("expectedExternalId", named)]) else ref)
+  let _ ← Prog.effect "deleteSandboxInstance" [provider, key, account, named]
+  let _ ← Prog.effect "queueMirrorRemove" [account, key, named]
   auditThen context "ok" [("status", .str "terminating")]
   Prog.effect "jsonResponse" [toJson (200 : Nat), obj [("status", .str "terminated")]]
 

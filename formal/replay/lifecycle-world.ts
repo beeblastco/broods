@@ -4,17 +4,29 @@ import {
 } from "../../apps/core/tests/helpers/fake-file-system.ts";
 
 export interface Message {
-  kind: "delete" | "undelete" | "create" | "put" | "branch" | "endSession";
+  kind:
+    | "delete"
+    | "undelete"
+    | "create"
+    | "put"
+    | "branch"
+    | "endSession"
+    | "saves";
   disk: number;
   fence?: number;
   purge?: boolean;
   before?: number;
   file?: number;
   sub?: number;
+  early?: boolean;
 }
 
 /** A call under way: the request it waits on, what the server said to it, and how it goes on. */
 export interface Call {
+  /** Its code, until it begins. */
+  begin?: () => Promise<unknown>;
+  /** The sandbox it asks core to end, by its key and, where it names one, its machine. */
+  ends?: { reservationKey: string; externalId?: string };
   /** Asks the server for the names of the disks, which changes nothing. */
   list?: () => Promise<Response>;
   answer?: Response;
@@ -28,6 +40,7 @@ export interface Call {
   isAttempt?: boolean;
 }
 
+export const CORE = "http://core.test";
 export const FILE_SYSTEM = "http://file-system.test";
 // One step of the model's clock is a second here, as Convex gives each mutation a ms of its own.
 const EPOCH = 1_800_000_000_000;
@@ -63,10 +76,17 @@ export class LifecycleWorld {
   async fetch(url: string, init?: RequestInit): Promise<Response> {
     const request = new Request(url, init);
     const { turn: call } = this;
+    if (call && url.startsWith(CORE)) {
+      call.ends = (await request.json()) as Call["ends"];
+
+      return await this.#hear(call);
+    }
     const message = call && (await this.#message(request));
-    // A fork's create only sets the limits of the branch that is there.
+    // What a fork's branch gets before it is live: its limits, and how it saves.
     const isDirect =
-      call?.isAttempt && message !== undefined && isCreate(message);
+      call?.isAttempt &&
+      typeof message === "object" &&
+      (message.kind === "create" || message.kind === "saves");
     if (!call || !message || isDirect) return await this.server.handle(request);
     // A delete ends its tokens first, which the model leaves out; nothing waits for it.
     if (message === "ignored") return Response.json({});
@@ -87,14 +107,8 @@ export class LifecycleWorld {
       });
       if (!hears) return Response.json({ id: this.disks[message.disk] });
     }
-    const heard = new Promise<Response | Error>((resolve) => {
-      call.goOn = resolve;
-    });
-    call.arrived?.();
-    const answer = await heard;
-    if (answer instanceof Error) throw answer;
 
-    return answer;
+    return await this.#hear(call);
   }
 
   /** What the disk is, in the model's words. */
@@ -107,6 +121,7 @@ export class LifecycleWorld {
       fence = 0,
       tokensFrom = 0,
       revokedSubs = [],
+      ack,
     } = this.server.settings.get(id) ?? {};
 
     return {
@@ -119,7 +134,19 @@ export class LifecycleWorld {
       ended: [...new Set(revokedSubs)]
         .map((session) => this.sessions.get(session)!)
         .sort(ascending),
+      early: ack === "local",
     };
+  }
+
+  async #hear(call: Call): Promise<Response> {
+    const heard = new Promise<Response | Error>((resolve) => {
+      call.goOn = resolve;
+    });
+    call.arrived?.();
+    const answer = await heard;
+    if (answer instanceof Error) throw answer;
+
+    return answer;
   }
 
   async #message(
@@ -140,6 +167,11 @@ export class LifecycleWorld {
         };
       case "PUT ":
         return { kind: "create", disk: disk };
+      case "PATCH ": {
+        const { ack } = (await request.clone().json()) as { ack: string };
+
+        return { kind: "saves", disk: disk, early: ack === "local" };
+      }
       case "PUT file":
         return {
           kind: "put",
@@ -182,8 +214,4 @@ export function realTime(time: number): number {
 /** The first time of the model at or after it; any before its time 0 is 0. */
 export function modelTime(unixMs: number): number {
   return Math.max(0, Math.ceil((unixMs - EPOCH) / TICK_MS));
-}
-
-function isCreate(message: Message | string): boolean {
-  return typeof message === "object" && message.kind === "create";
 }

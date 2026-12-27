@@ -197,19 +197,24 @@ export const removePaths = internalAction({
 });
 
 /**
- * Puts the workspace's `storage.saves`, as it is now, in force on every disk it has. The next try
- * is scheduled first, and called off only once every disk took what the workspace still asks for.
+ * Puts the workspace's `storage.saves`, as it is now, in force on `disk`, or on every disk it has.
+ * The next try is scheduled first, and called off only once every disk took what the workspace
+ * still asks for.
  */
 export const applySaves = internalAction({
-  args: { ...ownWorkspace, attempt: v.optional(v.number()) },
+  args: {
+    ...ownWorkspace,
+    attempt: v.optional(v.number()),
+    disk: v.optional(v.string()),
+  },
   returns: v.null(),
-  handler: async (ctx, { attempt = 1, ...ref }): Promise<null> => {
+  handler: async (ctx, { attempt = 1, disk, ...ref }): Promise<null> => {
     const next =
       attempt < PURGE_PASSES
         ? await ctx.scheduler.runAfter(
             PURGE_FIRST_RETRY_MS * 2 ** (attempt - 1),
             internal.aws.workspaceFiles.applySaves,
-            { ...ref, attempt: attempt + 1 },
+            { ...ref, disk: disk, attempt: attempt + 1 },
           )
         : undefined;
     const asked = async (): Promise<WorkspaceSaves | null> => {
@@ -230,7 +235,9 @@ export const applySaves = internalAction({
         ref.workspaceId,
       );
       const server = fileSystemServer();
-      const { disks } = await listFileSystemDisks(server, namespace);
+      const disks = disk
+        ? [disk]
+        : (await listFileSystemDisks(server, namespace)).disks;
       for (const id of workspaceDiskIds(namespace, disks))
         await new FileSystemDisk(server, id).setSaves(saves);
     }
@@ -278,20 +285,28 @@ export const restore = internalAction({
   },
 });
 
-// Every pass looks again, as a run admitted before the delete may still make a disk; it ends early
-// once a later call has the workspace. A purge has no last pass while its row is there. The daily
-// sweep catches a disk that outlasts every pass.
+// Every pass looks again, as a run admitted before the delete may still make a disk; it ends early,
+// and ends no sandbox, once a later call has the workspace. A purge has no last pass while its row
+// is there. The daily sweep catches a disk that outlasts every pass.
 export const purgeDeleted = internalAction({
   args: { ...disksOfDelete, attempt: v.optional(v.number()) },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const { attempt = 1, ...of } = args;
+    const { purge: _purge, ...claim } = of;
     const isLast = attempt >= PURGE_PASSES;
     let goesOn = true;
     try {
       const namespace = await workspaceNamespace(of.accountId, of.workspaceId);
-      await terminateReservedInstances(ctx, of.accountId, (instance) =>
-        reservedBy(instance, { namespace: namespace }),
+      await terminateReservedInstances(
+        ctx,
+        of.accountId,
+        (instance) => reservedBy(instance, { namespace: namespace }),
+        () =>
+          ctx.runMutation(internal.workspace.configs.claimDelete, {
+            ...claim,
+            disks: 0,
+          }),
       ).catch((error: unknown): void => {
         // Writes that could not be saved are waited for, but not for good.
         if (!of.purge && !isLast) throw error;

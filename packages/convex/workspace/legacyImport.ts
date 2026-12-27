@@ -9,7 +9,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internalAction, type ActionCtx } from "../_generated/server";
 import { decryptAgentConfig } from "../config/routes/agents";
 import { accountCipherForAction } from "../config/routes/shared";
-import { diskLimits } from "../model/diskLimits";
+import { diskSettings } from "../model/diskSettings";
 import { platformBucketKeys } from "../model/aws";
 import {
   assertNoOldFiles,
@@ -306,7 +306,11 @@ async function createDisk(
   const disk = await fileSystemDisk(
     folder === undefined ? namespace : `${namespace}/${folder}`,
     undefined,
-    { limits: diskLimits(ctx, accountId), saves: config?.storage?.saves },
+    diskSettings(
+      ctx,
+      { accountId: accountId, workspaceId: workspaceId },
+      config?.storage,
+    ),
   );
   await disk.create();
 }

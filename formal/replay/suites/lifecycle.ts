@@ -6,6 +6,7 @@ const CONFIGS = "packages/convex/workspace/configs.ts";
 const FILE_SYSTEM = "packages/convex/model/fileSystem.ts";
 const TOKENS = "packages/convex/workspace/mountTokens.ts";
 const CORE_TOKENS = "apps/core/src/workspace-mount-tokens.ts";
+const ROUTES = "packages/convex/config/routes/shared.ts";
 const MOUNT = "apps/core/src/harness/sandbox/file-system-mount.ts";
 
 /** A workspace that is deleted, purged, restored or forked while requests are under way. */
@@ -118,6 +119,30 @@ export const suite: Suite = {
       find: "  try {\n    await (\n      await fileSystemDisk(",
       replace:
         "  await adminMutation(internal.workspace.mountTokens.revoke, {\n    ...keys,\n    tokenId: tokenId,\n    actor: auditActorOf(auth),\n  });\n  try {\n    await (\n      await fileSystemDisk(",
+    },
+    {
+      name: "a caller with an old setting makes a new disk fast itself",
+      file: FILE_SYSTEM,
+      find: 'ack: "store",',
+      replace: "ack: ackOf(saves?.asked),",
+    },
+    {
+      name: "a mount takes a disk that still saves early as it is",
+      file: FILE_SYSTEM,
+      find: "if (saves && ack && ack !== ackOf(saves.asked))",
+      replace: "if (saves && !ack)",
+    },
+    {
+      name: "a pass ends the sandboxes though a later call has the workspace",
+      file: ROUTES,
+      find: "  if (onlyIf && !(await onlyIf())) return;\n",
+      replace: "",
+    },
+    {
+      name: "a pass ends whatever sandbox has the key by then",
+      file: ROUTES,
+      find: "...(onlyIf ? { externalId: instance.externalId } : {}),",
+      replace: "",
     },
   ],
 };

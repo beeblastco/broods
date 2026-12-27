@@ -4,8 +4,9 @@ import Spec.Statements
 One workspace that is deleted, purged, restored and forked while requests are under way. The row is
 Convex's, the disks are the file server's, and every request between them is a message that arrives late,
 twice or never; one that was sent stays on its way for good. A crash is a call that takes no further step.
-Mirrors `workspace/configs.ts`, `config/routes/workspaces.ts`, `forkWorkspace`, the two that delete and
-restore a workspace's disks, and core's mount tokens.
+The workspace has one sandbox at a time, under one key. Mirrors `workspace/configs.ts`,
+`config/routes/workspaces.ts`, `forkWorkspace`, `purgeDeleted`, `restore` and `applySaves` in
+`aws/workspaceFiles.ts`, and core's mount tokens.
 -/
 
 namespace Spec.Sandbox.Lifecycle
@@ -44,6 +45,8 @@ structure Slot where
   files : List File := []
   from_ : Nat := 0
   ended : List Nat := []
+  /-- It answers a save before the bucket has it. -/
+  early : Bool := false
   deriving DecidableEq, Repr
 
 /-- A request on its way to the file server. -/
@@ -54,6 +57,7 @@ inductive Msg where
   | put (d : DiskId) (f : File)
   | branch
   | endSession (t : Token)
+  | saves (d : DiskId) (early : Bool)
   deriving DecidableEq, Repr
 
 /-- A running call: a pass that deletes the disks, or an attempt (a restore or a fork) to go live.
@@ -61,6 +65,12 @@ inductive Msg where
 inductive Call where
   | pass (fence : Nat) (purge : Bool) (listed : Option (List DiskId))
   | attempt (fence : Nat) (before : Nat) (listed : Option (List DiskId))
+  deriving DecidableEq, Repr
+
+/-- A sandbox of the workspace, and the fence the row had when it was reserved. -/
+structure Machine where
+  id : Nat
+  since : Nat
   deriving DecidableEq, Repr
 
 /-- The guards. Each is on in the code, and a control turns one off. -/
@@ -85,6 +95,14 @@ structure Rules where
   sparesRestores : Bool := true
   /-- The list calls a token revoked only when the file server ended its session. -/
   serverFirst : Bool := true
+  /-- A pass asks Convex for its row before it ends the sandbox it found. -/
+  asksFirst : Bool := true
+  /-- It names the sandbox it found, so one that took its key since is left alone. -/
+  namesMachine : Bool := true
+  /-- A run makes a disk that is safe, whatever setting it still holds. -/
+  makesSafe : Bool := true
+  /-- Core hands out a mount of a safe workspace only once its disk is safe. -/
+  waitsForSafe : Bool := true
 
 structure World where
   /-- Objects from before the file server, which a new disk takes in. -/
@@ -109,6 +127,11 @@ structure State where
   confirmed : List (DiskId × File) := []
   /-- The user purged the workspace, or its 7 days in the trash ran out. -/
   asked : Bool := false
+  /-- The workspace asks for fast saves. -/
+  fast : Bool := false
+  machine : Option Machine := none
+  /-- What a pass that looked for the sandbox has still to end. -/
+  ending : Nat → Option (Option Machine) := fun _ => none
 
 inductive Input where
   /-- A plain delete, at this time of Convex's clock. -/
@@ -136,6 +159,15 @@ inductive Input where
   | mark (t : Token)
   /-- Someone opens a connection with the token. -/
   | connect (t : Token)
+  | choose (fast : Bool)
+  /-- The config plane tells a disk what the workspace asks for now. -/
+  | apply (d : DiskId)
+  | reserve (m : Nat)
+  /-- The sandbox ends by itself, or its user ends it. -/
+  | release
+  /-- A pass looks for the sandbox of the workspace, and `stop` has core end what it found. -/
+  | look (id : Nat)
+  | stop (id : Nat)
   /-- The nth message ever sent arrives, for the first time or again. -/
   | deliver (n : Nat)
   deriving DecidableEq, Repr
@@ -144,6 +176,7 @@ inductive Effect where
   | confirmed (d : DiskId) (f : File)
   | shown (d : DiskId) (files : List File)
   | opened (t : Token)
+  | stopped (m : Machine)
   deriving DecidableEq, Repr
 
 def State.phase (s : State) : Option Phase := s.row.map (·.phase)
@@ -192,7 +225,8 @@ def arrive (R : Rules) (w : World) (s : State) : Msg → State × List Effect
         ({ s.set d (some slot) with acks := (d, fence) :: s.acks }, [])
   | .create d =>
     match s.slots d with
-    | none => (s.set d (some { files := w.old d }), [])
+    -- Without the guard it is made by the fast setting of a run that is behind.
+    | none => (s.set d (some { files := w.old d, early := !R.makesSafe }), [])
     | some _ => (s, [])
   | .put d f =>
     match s.slots d with
@@ -211,6 +245,10 @@ def arrive (R : Rules) (w : World) (s : State) : Msg → State × List Effect
     | some slot =>
       if slot.trashed then (s, [])
       else ({ s.set t.disk (some { slot with ended := t.sub :: slot.ended }) with endedAcks := t :: s.endedAcks }, [])
+    | none => (s, [])
+  | .saves d early =>
+    match s.slots d with
+    | some slot => if slot.trashed then (s, []) else (s.set d (some { slot with early := early }), [])
     | none => (s, [])
 
 /-- The disks a call works on: a pass that only trashes leaves out those in the trash already. The ids
@@ -250,7 +288,8 @@ def step (R : Rules) (w : World) (s : State) : Input → State × List Effect
     match s.calls id, s.row with
     | none, some row =>
       if (row.phase = .trash ∨ row.phase = .purging) ∧ row.trying = false then
-        (s.call id (some (.pass row.fence (row.phase = .purging) none)), [])
+        ({ s.call id (some (.pass row.fence (row.phase = .purging) none)) with
+            ending := fun id' => if id' = id then none else s.ending id' }, [])
       else (s, [])
     | _, _ => (s, [])
   | .restore id =>
@@ -265,7 +304,9 @@ def step (R : Rules) (w : World) (s : State) : Input → State × List Effect
     match s.calls id with
     | some (.pass fence purge none) =>
       let ids := there s purge true
-      if R.looksAgain then (s.call id (some (.pass fence purge (some ids))), [])
+      -- The sandbox ends and saves before the disks go.
+      if s.ending id ≠ some none ∧ (s.machine ≠ none ∨ s.ending id ≠ none) then (s, [])
+      else if R.looksAgain then (s.call id (some (.pass fence purge (some ids))), [])
       else ({ s.call id none with net := s.net ++ ids.map (.delete · fence purge) }, [])
     | some (.attempt fence before none) =>
       let ids := there s true R.reachesLive
@@ -317,7 +358,10 @@ def step (R : Rules) (w : World) (s : State) : Input → State × List Effect
   | .mint t =>
     match s.phase, s.slots t.disk with
     | some .live, some slot =>
-      if slot.from_ ≤ t.stamp ∧ slot.trashed = false then ({ s with tokens := t :: s.tokens }, []) else (s, [])
+      if slot.from_ ≤ t.stamp ∧ slot.trashed = false then
+        let early := slot.early && (s.fast || !R.waitsForSafe)
+        ({ s.set t.disk (some { slot with early := early }) with tokens := t :: s.tokens }, [])
+      else (s, [])
     | _, _ => (s, [])
   | .revoke t => if s.tokens.contains t then ({ s with net := s.net ++ [.endSession t] }, []) else (s, [])
   | .mark t =>
@@ -329,6 +373,27 @@ def step (R : Rules) (w : World) (s : State) : Input → State × List Effect
     | some slot =>
       if slot.trashed = false ∧ slot.from_ ≤ t.stamp ∧ t.sub ∉ slot.ended then (s, [.opened t]) else (s, [])
     | none => (s, [])
+  | .choose fast => if s.phase = some .live then ({ s with fast := fast }, []) else (s, [])
+  | .apply d => if s.phase = some .live then ({ s with net := s.net ++ [.saves d s.fast] }, []) else (s, [])
+  | .reserve m =>
+    match s.row, s.machine with
+    | some row, none => if row.phase = .live then ({ s with machine := some ⟨m, row.fence⟩ }, []) else (s, [])
+    | _, _ => (s, [])
+  | .release => ({ s with machine := none }, [])
+  | .look id =>
+    match s.calls id, s.ending id with
+    | some (.pass fence _ none), none =>
+      let found := if R.asksFirst ∧ ¬ s.row.all (·.fence = fence) then none else s.machine
+      ({ s with ending := fun id' => if id' = id then some found else s.ending id' }, [])
+    | _, _ => (s, [])
+  | .stop id =>
+    match s.calls id, s.ending id with
+    | some (.pass _ _ none), some (some found) =>
+      let s' := { s with ending := fun id' => if id' = id then some none else s.ending id' }
+      match s.machine with
+      | some m => if m = found ∨ R.namesMachine = false then ({ s' with machine := none }, [.stopped m]) else (s', [])
+      | none => (s', [])
+    | _, _ => (s, [])
   | .deliver n =>
     match s.net[n]? with
     | some m => arrive R w s m

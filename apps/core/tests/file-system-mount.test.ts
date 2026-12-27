@@ -55,6 +55,8 @@ const realFetch = globalThis.fetch;
 
 let calls: { method: string; path: string; body: string }[] = [];
 let missing: Set<string> = new Set();
+// When a save counts on a disk that is there; one just made has what its PUT said.
+let acks: Map<string, string> = new Map();
 // `METHOD path` answered once with this status, as a restarted file server answers a plain disk.
 let failOnce: Map<string, number> = new Map();
 let failBody = "";
@@ -64,6 +66,7 @@ let tokensFrom: number | undefined;
 beforeEach(() => {
   calls = [];
   missing = new Set();
+  acks = new Map();
   failOnce = new Map();
   failBody = '{"error":"bucket: credentials are missing"}';
   keysState = "valid";
@@ -93,6 +96,7 @@ beforeEach(() => {
       {
         bytes: 0,
         tokens_from: tokensFrom,
+        ack: acks.get(path),
         plain: { credentials: keysState, exclude_patterns: [PRIVATE_FOLDERS] },
       },
       { status: missing.has(path) ? 404 : 200 },
@@ -168,16 +172,6 @@ describe("file-system mount", () => {
 
     expect(calls.map((call) => JSON.parse(call.body))).toEqual([
       { limits: { bytes: 1000000, inodes: 500 }, ack: "store" },
-      { ack: "store" },
-    ]);
-  });
-
-  test("tells the disk before each mount that saves may count early, once the workspace says fast", async () => {
-    await fileSystemMountTarget({ provider: "s3", saves: "fast" }, "fs-fast");
-    await fileSystemMountTarget({ provider: "s3" }, "fs-fast");
-
-    expect(calls.map((call) => JSON.parse(call.body))).toEqual([
-      { ack: "local" },
       { ack: "store" },
     ]);
   });
@@ -445,19 +439,11 @@ test("static own-bucket keys are read again every hour, by a use or by the sweep
 
 test("a revoke the file server does not answer is handed to Convex, which tries it again", async () => {
   const namespace = `fs-${"a".repeat(40)}`;
-  const answer = globalThis.fetch;
   const mutations: unknown[] = [];
   process.env.CONVEX_URL = "https://convex.test";
   process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
   resetConvexClientForTests();
-  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
-    if (!String(url).startsWith("https://convex.test"))
-      return await answer(String(url), init);
-    const { path, args } = JSON.parse(init?.body as string);
-    mutations.push([path, args[0]]);
-
-    return Response.json({ status: "success", value: null });
-  }) as typeof fetch;
+  answerConvex((path, args) => mutations.push([path, args]));
   try {
     await revokeSandboxTokens(namespace, "sbx-1");
     expect(mutations).toEqual([]);
@@ -470,6 +456,77 @@ test("a revoke the file server does not answer is handed to Convex, which tries 
         { sub: "sbx-1", namespace: namespace },
       ],
     ]);
+  } finally {
+    delete process.env.CONVEX_URL;
+    delete process.env.CONVEX_DEPLOY_KEY;
+    resetConvexClientForTests();
+  }
+});
+
+test("a mount of a safe workspace waits until its disk no longer answers saves early", async () => {
+  const owner = { accountId: "acct_1", workspaceId: "ws_1" };
+  const disk = "/v1/disks/fs-early?mode=511";
+  const mount = async (): Promise<string | undefined> => {
+    await fileSystemMountTarget({ provider: "s3", owner: owner }, "fs-early");
+
+    return acks.get(disk);
+  };
+  process.env.CONVEX_URL = "https://convex.test";
+  process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
+  resetConvexClientForTests();
+  acks.set(disk, "local");
+  let isDown = false;
+  answerConvex(async (path): Promise<void> => {
+    if (path !== "aws/workspaceFiles:applySaves") return;
+    await Bun.sleep(20);
+    if (isDown) throw new Error("convex is down");
+    acks.set(disk, "store");
+  });
+  try {
+    expect(await mount()).toBe("store");
+
+    acks.set(disk, "local");
+    isDown = true;
+    await expect(mount()).rejects.toThrow("could not be made safe");
+  } finally {
+    delete process.env.CONVEX_URL;
+    delete process.env.CONVEX_DEPLOY_KEY;
+    resetConvexClientForTests();
+  }
+});
+
+test("a run sets no disk's saves itself: it asks the config plane, and only about a disk that does otherwise", async () => {
+  const owner = { accountId: "acct_1", workspaceId: "ws_1" };
+  const fast = { provider: "s3" as const, saves: "fast" as const };
+  const actions: unknown[] = [];
+  const queried: string[] = [];
+  process.env.CONVEX_URL = "https://convex.test";
+  process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
+  resetConvexClientForTests();
+  answerConvex((path, args) =>
+    path === "aws/workspaceFiles:applySaves"
+      ? actions.push(args)
+      : queried.push(path),
+  );
+  try {
+    acks.set("/v1/disks/fs-fast?mode=511", "local");
+    await fileSystemMountTarget({ ...fast, owner: owner }, "fs-fast");
+    acks.set("/v1/disks/fs-safe?mode=511", "store");
+    await fileSystemMountTarget({ provider: "s3", owner: owner }, "fs-safe");
+    expect(actions).toEqual([]);
+
+    await fileSystemMountTarget({ ...fast, owner: owner }, "fs-safe");
+    await fileSystemMountTarget({ provider: "s3", owner: owner }, "fs-fast");
+    await Bun.sleep(0);
+    expect(actions).toEqual([
+      { ...owner, disk: "fs-safe" },
+      { ...owner, disk: "fs-fast" },
+    ]);
+    expect(
+      calls
+        .filter((call) => call.method === "PUT")
+        .map((call) => JSON.parse(call.body).ack),
+    ).toEqual(["store", "store", "store", "store"]);
   } finally {
     delete process.env.CONVEX_URL;
     delete process.env.CONVEX_DEPLOY_KEY;
@@ -602,3 +659,16 @@ describe("plain disk keys the file server lost", () => {
     );
   });
 });
+
+/** Answers Convex calls with null and hands them to `take`; the rest goes to the file server. */
+function answerConvex(take: (path: string, args: unknown) => unknown): void {
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    if (!String(url).startsWith("https://convex.test"))
+      return await answer(String(url), init);
+    const { path, args } = JSON.parse(init?.body as string);
+    await take(path, args[0]);
+
+    return Response.json({ status: "success", value: null });
+  }) as typeof fetch;
+}

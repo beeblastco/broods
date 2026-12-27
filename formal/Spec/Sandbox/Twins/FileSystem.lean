@@ -297,15 +297,15 @@ def settled (call : Json) : Prog Json := do
   let reason := if isUndef message then str (field (field response "$response") "statusText") else str message
   Prog.throwError "Error" s!"File server {action} failed ({code}): {reason}"
 
-/-- `isFenced`: whether a refusal says that a later delete or restore overtook the call. -/
-def isFenced (_call : Json) : Prog Json := do
+/-- `isOvertaken`: whether a refusal says that a later delete, restore or write overtook the call. -/
+def isOvertaken (_call : Json) : Prog Json := do
   match ← Prog.attempt "refusal.json" with
-  | .ok body => return .bool (same (field body "code") (.str "fenced"))
+  | .ok body => return .bool (["fenced", "changed"].any fun code => same (field body "code") (.str code))
   | .threw _ _ => return .bool false
   | .pending => Prog.unsupported "a refusal whose body never came"
 
-/-- `FileSystemDisk.destroy`: its tokens are revoked first, best effort; a disk already gone, or one a
-restore gave a higher fence, is not an error. -/
+/-- `FileSystemDisk.destroy`: its tokens are revoked first, best effort. True once the disk is gone; false,
+with nothing done, when a restore gave it a higher fence or it is no longer at the mark `since`. -/
 def destroy (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let clock : Prog Int := do
@@ -313,41 +313,35 @@ def destroy (call : Json) : Prog Json := do
       | Prog.unsupported "a clock that is not an integer"
     return now
   let given := field options "before"
+  let since := field options "since"
   let before ← if isUndef given || given == .null then (fun now => toJson (now + 1)) <$> clock
     else pure given
   let _ ← Prog.attempt "this.revoke" [before]
   let query := "&".intercalate ((if truthy (field options "purge") then ["purge=1"] else []) ++
-    (if isUndef (field options "fence") then [] else [s!"fence={(field options "fence").compress}"]))
+    (if isUndef (field options "fence") then [] else [s!"fence={(field options "fence").compress}"]) ++
+    (if truthy since then [s!"if_seq={(field since "seq").compress}", s!"if_identity={str (field since "identity")}"]
+      else []) ++
+    (if truthy (field options "files") then ["files=1"] else []))
   let started ← clock
   -- At least one try every `DESTROY_RETRY_MS` inside `WRITER_GRACE_MS`, so this bound is loose.
   for _ in List.range (writerGraceMs / destroyRetryMs + 2) do
     let response ← callDisk (Twin.self call) "DELETE" (if query.isEmpty then "" else "?" ++ query)
-    if status response == 404 then return undef
+    if status response == 404 then return .bool true
     let expired ← if status response != 409 then pure true else do
-      if truthy (← Prog.effect "isFenced" [← Prog.effect "response.clone"]) then return undef
+      if truthy (← Prog.effect "isOvertaken" [← Prog.effect "response.clone"]) then return .bool false
       pure (decide ((← clock) ≥ started + writerGraceMs))
     if expired then
       settledEffect response "delete disk"
-      return undef
+      return .bool true
     let _ ← Prog.effect "response.body?.cancel"
     let _ ← Prog.effect "new Promise" [Json.mkObj [("$fn", .str "")]]
   Prog.unsupported "a disk still held past the retries this bound allows"
 
-/-- `FileSystemDisk.isWrittenSince`: whether a mount is left once every token from before `since` is ended and
-their mounts had the grace to go. -/
-def isWrittenSince (call : Json) : Prog Json := do
-  let clock : Prog Int := do
-    let some now := (← Prog.effect "Date.now").getInt?.toOption
-      | Prog.unsupported "a clock that is not an integer"
-    return now
-  let _ ← Prog.effect "this.revoke" [Twin.callArg call 0]
-  let started ← clock
-  -- At least one look every `DESTROY_RETRY_MS` inside `WRITER_GRACE_MS`, so this bound is loose.
-  for _ in List.range (writerGraceMs / destroyRetryMs + 2) do
-    if !truthy (field (← Prog.effect "this.summary") "writers") then return .bool false
-    if (← clock) ≥ started + writerGraceMs then return .bool true
-    let _ ← Prog.effect "new Promise" [Json.mkObj [("$fn", .str "")]]
-  Prog.unsupported "a disk still written past the looks this bound allows"
+/-- `FileSystemDisk.mark`: how often the disk changed and which disk it is; null when there is none. -/
+def mark (call : Json) : Prog Json := do
+  let status ← diskStatus (Twin.self call)
+  if !truthy status then return .null
+  return Json.mkObj [("seq", field status "head_seq"), ("identity", field status "identity")]
 
 /-- `new Date(mtime_ns / 1e6).toISOString()`: the time value truncates to whole milliseconds. -/
 private def isoOfNanos (nanos : Json) : Option String :=
@@ -622,18 +616,19 @@ def ackOf (call : Json) : Prog Json :=
   return .str (if Twin.callArg call 0 == .str "fast" then "local" else "store")
 
 /-- `FileSystemDisk.create`: makes the disk with its root open to every sandbox user, the folder of its
-namespace as label, its settings and its files from before the file system. An answer whose
-import is not fit to open fails the call. Answers the first token time the disk takes. -/
+namespace as label, its limits and its files from before the file system. A new one is safe. A
+disk that answers saves otherwise than the caller's copy of the workspace says is left to
+`saves.apply`, which must come through where the disk answers them early. An answer whose import is not fit to open fails the
+call. Answers the first token time the disk takes. -/
 def create (call : Json) : Prog Json := do
   let ns := Twin.field (Twin.self call) "#namespace"
   let label ← if truthy ns then Prog.effect "isolatedFolder" [ns] else pure undef
   let settings := Twin.field (Twin.self call) "#settings"
   let limits ← if truthy (field settings "limits") then Prog.effect "askLimits" else pure undef
   let legacy ← legacyImport call
-  let ack ← Prog.effect "ackOf" [field settings "saves"]
   let body := (if truthy label then [("label", label)] else []) ++
     (if truthy limits then [("limits", limits)] else []) ++
-    [("ack", ack)] ++
+    [("ack", .str "store")] ++
     (if truthy legacy then [("import", legacy)] else [])
   let response ← callDisk (Twin.self call) "PUT" s!"?mode={diskRootMode}" jsonHeaders
     (some (.str (stringifyIn body)))
@@ -642,6 +637,17 @@ def create (call : Json) : Prog Json := do
     (if truthy legacy then some "import" else none)
   if truthy (field answer "import") then
     let _ ← Prog.effect "assertOpen" [field answer "import"]
+  let saves := field settings "saves"
+  let ack := field answer "ack"
+  if truthy saves && truthy ack then
+    if ack != (← Prog.effect "ackOf" [field saves "asked"]) then
+      let early := ack == .str "local"
+      let applied ← Prog.attempt "saves.apply" [Twin.field (Twin.self call) "id", .bool early]
+      if let .threw _ _ := applied then
+        if early then
+          return ← Prog.fail (← Prog.effect "new ClientError"
+            [.str "The workspace's disk could not be made safe, so a save would count before it is in the bucket. Retry in a few seconds",
+             .str "service_unavailable"])
   let first := field answer "tokens_from"
   return if isUndef first || first == .null then toJson (0 : Nat) else first
 
@@ -805,7 +811,7 @@ def undeleteFileSystemWorkspace (call : Json) : Prog Json := do
     if status response == 404 then
       refuse "Files of the workspace are gone from the trash, so it cannot be restored: create a new workspace"
     if status response == 409 then
-      if truthy (← Prog.effect "isFenced" [← Prog.effect "response.clone"]) then
+      if truthy (← Prog.effect "isOvertaken" [← Prog.effect "response.clone"]) then
         refuse "The workspace was deleted or restored again meanwhile"
     settledEffect response "undelete disk"
   return undef
@@ -1157,11 +1163,11 @@ def twins : List Spec.Twin :=
    Twin.traced (model "reach") reach,
    Twin.traced (model "settled") settled,
    Twin.traced (model "FileSystemDisk.destroy") destroy,
-   Twin.traced (model "isFenced") isFenced,
+   Twin.traced (model "isOvertaken") isOvertaken,
    Twin.traced (model "FileSystemDisk.tokensFrom") tokensFrom,
    Twin.traced (model "FileSystemDisk.revocation") revocation,
    Twin.traced (model "FileSystemDisk.entries") entries,
-   Twin.traced (model "FileSystemDisk.isWrittenSince") isWrittenSince,
+   Twin.traced (model "FileSystemDisk.mark") mark,
    Twin.traced (model "FileSystemDisk.list") list,
    Twin.traced (model "listedFile") listedFile,
    Twin.traced (model "FileSystemDisk.open") openFile,

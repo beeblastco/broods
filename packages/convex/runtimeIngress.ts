@@ -622,6 +622,41 @@ export const getConversationTarget = internalQuery({
   },
 });
 
+/**
+ * When the conversation `conversationKey`, whichever agent has it, last took a message, or 0. The
+ * late result of a run that was under way is none.
+ */
+export const latestConversationMessage = internalQuery({
+  args: { accountId: v.id("accounts"), conversationKey: v.string() },
+  returns: v.number(),
+  handler: async (ctx, args): Promise<number> => {
+    let latest = 0;
+    const agents = await ctx.db
+      .query("agents")
+      .withIndex("by_accountId_and_name", (q) =>
+        q.eq("accountId", args.accountId),
+      )
+      .collect();
+    for (const agent of agents) {
+      const key = `acct:${args.accountId}:agent:${agent._id}:${args.conversationKey}`;
+      if (!(await getCoordinator(ctx, key))) continue;
+      for (const { value: status } of ingressStatusValidator.members)
+        for await (const row of ctx.db
+          .query("runtimeIngressEnvelopes")
+          .withIndex("by_conversationKey_and_status_and_sequence", (q) =>
+            q.eq("conversationKey", key).eq("status", status),
+          )
+          .order("desc")) {
+          if (row.resultEventId || row.toolResultId) continue;
+          latest = Math.max(latest, row._creationTime);
+          break;
+        }
+    }
+
+    return latest;
+  },
+});
+
 export const getStatus = internalQuery({
   args: {
     accountId: v.id("accounts"),

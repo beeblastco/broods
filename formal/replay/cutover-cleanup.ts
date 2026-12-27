@@ -10,8 +10,11 @@ import {
 } from "../../apps/core/src/shared/workspaces.ts";
 import { coreRequest } from "../../apps/core/tests/helpers/http.ts";
 
-/** What core logs when it leaves a conversation's disk, as nobody else hears of it. */
-export const KEPT = "but kept its disk";
+/** What core logs when a conversation's folder stays, as nobody else hears of it. */
+export const LEFT = {
+  "Channel cleanup could not delete a conversation's folder": "cleanupFailed",
+  "Channel cleanup left a conversation's folder": "cleanupLeft",
+};
 
 const SECRET = "issue-secret";
 const ALIAS = "visitors";
@@ -20,6 +23,8 @@ const ALIAS = "visitors";
 export class Cleanups {
   readonly #account: string;
   readonly #workspace: string;
+  /** How many messages the conversation got since it ended. */
+  messages = 0;
 
   constructor(account: string, workspace: string) {
     this.#account = account;
@@ -42,16 +47,18 @@ export class Cleanups {
       },
     } as never);
     spyOn(runtime, "query").mockImplementation((async (name: string) =>
-      name === "listFolderReservationKeys"
-        ? []
-        : { page: [], cursor: null, isDone: true }) as never);
+      name === "latestConversationMessage"
+        ? this.messages
+        : name === "listFolderReservationKeys"
+          ? []
+          : { page: [], cursor: null, isDone: true }) as never);
     const mutate = runtime.mutate.bind(runtime);
     spyOn(runtime, "mutate").mockImplementation((async (
       ...call: Parameters<typeof mutate>
     ) =>
       call[0] === "deleteAccountRuntimeData"
         ? { totalDeleted: 0 }
-        : await mutate(...call)) as never);
+        : call[0] === "claimEvent" || (await mutate(...call))) as never);
   }
 
   /** Gives core its own storage back, for the next test file of the process. */

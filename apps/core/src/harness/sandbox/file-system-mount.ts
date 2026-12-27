@@ -11,6 +11,7 @@ import {
   fileSystemServer,
   isolatedFolder,
   workspaceDiskBase,
+  type FileSystemDiskSettings,
 } from "@broods/convex/model/fileSystem";
 import { ClientError } from "@broods/convex/model/clientError";
 import { RETIRED_DISK_STORAGE } from "@broods/convex/model/sandboxProviders";
@@ -20,7 +21,11 @@ import {
   workspaceStoreIdentity,
   type WorkspaceBucketKeys,
 } from "@broods/convex/model/workspaceRules";
-import { adminMutation, internal } from "../../shared/convex/client.ts";
+import {
+  adminAction,
+  adminMutation,
+  internal,
+} from "../../shared/convex/client.ts";
 import { getStorage } from "../../shared/storage.ts";
 import type { WorkspaceStorageConfig } from "../../shared/domain/workspace-config.ts";
 import { optionalEnv } from "../../shared/env.ts";
@@ -354,7 +359,11 @@ export async function workspaceDisk(
         workspaceDiskLimits(
           attribution?.accountId ?? storage?.owner?.accountId,
         ),
-      saves: storage?.saves,
+      ...(storage?.owner
+        ? {
+            saves: { asked: storage.saves, apply: applySaves(storage.owner) },
+          }
+        : {}),
     });
   const disk = await fileSystemDisk(namespace, async (self): Promise<void> => {
     const entry = plainDisks.get(plainDiskKey(self.id, storage));
@@ -400,6 +409,30 @@ export function refreshPlainDisks(): void {
     }
     void refreshPlainDisk(key, entry).catch((): void => {});
   }
+}
+
+// Not waited for, a disk that should be fast is only slower until it lands.
+function applySaves(
+  owner: NonNullable<WorkspaceStorageConfig["owner"]>,
+): NonNullable<FileSystemDiskSettings["saves"]>["apply"] {
+  return async (disk, isWaited): Promise<void> => {
+    const applied = adminAction(internal.aws.workspaceFiles.applySaves, {
+      ...owner,
+      disk: disk,
+    });
+    if (isWaited) {
+      await applied;
+
+      return;
+    }
+    void applied.catch((error: unknown): void => {
+      logWarn("The saves setting of a disk is not set yet", {
+        ...owner,
+        disk: disk,
+        error: toErrorMessage(error),
+      });
+    });
+  };
 }
 
 // Answers when the keys run out, or null when `create` is off and the disk is gone. An AWS role

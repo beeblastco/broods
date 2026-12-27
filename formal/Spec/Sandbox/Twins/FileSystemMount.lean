@@ -362,8 +362,14 @@ def workspaceDisk (call : Json) : Prog Json := do
     return ← Prog.fail (← Prog.effect "new ClientError"
       [.str s!"config.storage.provider {Wavesandbox4a.retiredDiskStorage}"])
   if !truthy (field storage "bucket") then
+    let owner := field storage "owner"
+    let saves ← if truthy owner then do
+        let apply ← Prog.effect "applySaves" [owner]
+        let asked := field storage "saves"
+        pure [("saves", Json.mkObj ((if isUndef asked then [] else [("asked", asked)]) ++ [("apply", apply)]))]
+      else pure []
     return ← Prog.effect "fileSystemDisk" [ns, undef, Json.mkObj ([("limits", Json.mkObj [("$fn", .str "limits")])] ++
-      if isUndef (field storage "saves") then [] else [("saves", field storage "saves")])]
+      saves)]
   let disk ← Prog.effect "fileSystemDisk" [ns, Json.mkObj [("$fn", .str "")]]
   let id := Twin.field disk "id"
   let key ← Prog.effect "plainDiskKey" [id, storage]
@@ -407,6 +413,21 @@ def workspaceDisk (call : Json) : Prog Json := do
   match keys with
   | .threw error _ => Prog.fail error
   | _ => return disk
+
+/-- `applySaves`: what asks the config plane to look at when a disk's saves count. -/
+def applySaves (_call : Json) : Prog Json :=
+  return Json.mkObj [("$fn", .str "")]
+
+/-- What `applySaves` hands out: waited for when the caller says so, else a failure is only logged. -/
+def applySavesOf (call : Json) : Prog Json := do
+  let owner := Twin.moduleValue call "owner"
+  let ask : List Json := [Json.mkObj [("$convexFunction", .str "aws/workspaceFiles:applySaves")],
+     Json.mkObj [("accountId", field owner "accountId"), ("workspaceId", field owner "workspaceId"),
+       ("disk", Twin.callArg call 0)]]
+  if truthy (Twin.callArg call 1) then
+    let _ ← Prog.effect "adminAction" ask
+  else Prog.spawn "adminAction" ask
+  return undef
 
 /-- `plainDiskKey`: a plain disk's id and the store its keys are for. -/
 def plainDiskKey (call : Json) : Prog Json := do
@@ -688,6 +709,8 @@ def twins : List Spec.Twin :=
    Twin.traced (source "tokenIssueTime") tokenIssueTime,
    Twin.traced (source "fileSystemMountTarget") fileSystemMountTarget,
    Twin.traced (source "workspaceDisk") workspaceDisk,
+   Twin.traced (source "applySaves") applySaves,
+   Twin.traced (source "applySaves/return") applySavesOf,
    Twin.traced (source "plainDiskKey") plainDiskKey,
    Twin.traced (source "attachKeys") attachKeys,
    Twin.traced (source "revokeSandboxTokens") revokeSandboxTokens,

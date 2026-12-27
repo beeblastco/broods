@@ -23,7 +23,8 @@ def SweepOk (s : State) (c : Cleanup) : Prop :=
   | .disks => clear ∧ c.account = true
   | .drop folders => clear ∧ folders ≠ [] ∧ (∀ f ∈ folders, c.covers f = true) ∧
       ∀ f d, c.covers f = true → s.disk f = some d → f ∈ folders ∨ d.items = []
-  | .inUse => True
+  | .mark => True
+  | .made => clear ∧ c.account = false
 
 /-- Whose cleanup it is. -/
 def Owns (s : State) (c : Cleanup) : Prop :=
@@ -92,6 +93,7 @@ theorem SweepOk.later {s t : State} {c : Cleanup} (own : Owns s c) (h : SweepOk 
       · have := h.1 o ho
         rw [covered_inside own covers t] at this; cases this
   · trivial
+  · exact ⟨fun o ho => h.1 o (l.bucket o ho), h.2⟩
 
 theorem Owns.later {s t : State} {c : Cleanup} (own : Owns s c) (l : Later s t) : Owns t c :=
   ⟨fun f h => l.ended f (own.1 f h), own.2⟩
@@ -126,10 +128,23 @@ theorem close_whole {s : State} (w : Whole s) (id : Nat) (e : Effect) : Whole (s
 
 theorem objectsGone_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (own : Owns s c)
     (clear : ∀ o ∈ s.bucket, inside c.folder o.key = false) : Whole (objectsGone {} s id c).1 := by
-  refine sweeps_whole w id c _ own ?_
-  cases a : c.account
-  · refine ⟨clear, by simp, ?_, ?_⟩ <;> simp_all [Cleanup.covers]
-  · exact ⟨clear, rfl⟩
+  simp only [objectsGone, Bool.not_true, Bool.false_eq_true, ite_false]
+  split
+  · have w' : Whole { s with sent := if c.account then s.sent else set s.sent c.folder c.seen } :=
+      w.quiet ⟨⟨w.inv.1.named, w.inv.1.noOld, w.inv.1.moved, w.inv.1.full, w.inv.1.source, w.inv.1.opened,
+        w.inv.1.items⟩, w.inv.2⟩ (.of_same rfl rfl rfl rfl rfl)
+    refine sweeps_whole w' id c _ own ?_
+    cases a : c.account
+    · refine ⟨clear, by simp, ?_, ?_⟩ <;> simp_all [Cleanup.covers]
+    · exact ⟨clear, rfl⟩
+  · exact sweeps_whole w id c .made own ⟨clear, by simp_all⟩
+
+theorem sweepAgain_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (own : Owns s c) :
+    Whole (sweepAgain s id c).1 := by
+  unfold sweepAgain
+  split
+  · exact close_whole w id _
+  · exact sweeps_whole w id _ _ own trivial
 
 theorem sweepKeys_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (own : Owns s c)
     (bucket : Named s c.bucket) : Whole (sweepKeys {} s id c).1 := by
@@ -199,7 +214,7 @@ theorem drop_rest {s : State} {c : Cleanup} {f : Folder} {rest : List Folder}
 /-- After one delete request of a cleanup. -/
 theorem taken_whole {s : State} (w : Whole s) (bucket : List Object) (sub : ∀ o ∈ bucket, o ∈ s.bucket) :
     Whole { s with bucket := bucket } :=
-  w.later (shrink_inv w.inv _ sub) ⟨sub, fun _ => id, id, (Later.refl s).items⟩ fun _ _ => id
+  w.later (shrink_inv w.inv _ sub) ⟨sub, fun _ => id, id, (Later.refl s).items, fun _ => .refl _⟩ fun _ _ => id
 
 theorem drop_whole {s : State} (w : Whole s) (f : Folder) (toTrash : Bool) (ended : s.ended f = true) :
     Whole (s.drop f toTrash) :=
@@ -222,7 +237,11 @@ theorem sweep_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.c
     obtain ⟨clear, some_, covers, rest⟩ := ok
     split
     · exact close_whole w id _
-    · match folders, some_ with
+    · split
+      · split
+        · exact close_whole w id _
+        · exact sweepAgain_whole w id c own
+      match folders, some_ with
       | f :: left, _ =>
         have w' := drop_whole w f c.account (own.1 f (covers f List.mem_cons_self))
         dsimp only [List.headD_cons, List.tail_cons]
@@ -246,7 +265,7 @@ theorem sweep_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.c
           rw [named.resolve_left wrong] at ho; cases ho
       have w' : Whole { s with bucket := left } := taken_whole w left fun o ho => (kept o ho).1
       have bucket' : Named { s with bucket := left } c.bucket := bucket.later ⟨fun o ho => (kept o ho).1,
-        fun _ a => a, fun a => a, (Later.refl s).items⟩
+        fun _ a => a, fun a => a, (Later.refl s).items, fun _ => .refl _⟩
       split
       · exact objectsFailed_whole w' id c own bucket'
       · rename_i answered
@@ -260,7 +279,7 @@ theorem sweep_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.c
           · rfl
         split
         · refine sweeps_whole w' id c _ own ⟨⟨bucket', fun o ho i => ?_⟩, Or.inr (named.later ⟨fun o ho => (kept o ho).1,
-            fun _ a => a, fun a => a, (Later.refl s).items⟩)⟩
+            fun _ a => a, fun a => a, (Later.refl s).items, fun _ => .refl _⟩)⟩
           simp only [List.mem_append, not_or]
           exact ⟨unseen o (kept o ho).1 i, (kept o ho).2⟩
         · rename_i end_
@@ -323,26 +342,50 @@ theorem sweep_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.c
             exact all o ho i
   · split
     · exact close_whole w id _
-    · exact sweepObjects_whole w id c own
+    · split
+      · exact close_whole w id _
+      · exact sweepObjects_whole w id _ own
+  · split
+    · exact close_whole w id _
+    · split
+      · exact sweepAgain_whole w id c own
+      · exact close_whole w id _
 
-/-- A cleanup that goes on to its next request touches nothing, and ends only as failed. -/
+/-- How a cleanup ends that did not go through. -/
+def Undone (id : Nat) (e : Effect) : Prop := e = .cleanupFailed id ∨ e = .cleanupLeft id
+
+/-- A cleanup that goes on to its next request touches nothing, and ends only without going through. -/
 def Holds (s : State) (id : Nat) (r : State × List Effect) : Prop :=
-  r.1.disk = s.disk ∧ r.1.bucket = s.bucket ∧ (∀ e ∈ r.2, e = .cleanupFailed id) ∧ Later s r.1
+  r.1.disk = s.disk ∧ r.1.bucket = s.bucket ∧ (∀ e ∈ r.2, Undone id e) ∧ Later s r.1
 
 /-- A step that touches neither the bucket nor a disk or an end. -/
 theorem Later.of_same {s t : State} (disk : t.disk = s.disk) (made : t.made = s.made) (bucket : t.bucket = s.bucket)
-    (ended : t.ended = s.ended) : Later s t := by
-  refine ⟨by rw [bucket]; exact fun _ => id, by rw [ended]; exact fun _ => id, by rw [disk, made]; exact id, ?_⟩
-  rw [disk]; exact (Later.refl s).items
+    (ended : t.ended = s.ended) (marks : ∀ f, UpTo (s.marks f) (t.marks f) := by exact fun _ => .refl _) :
+    Later s t := by
+  refine ⟨by rw [bucket]; exact fun _ => id, by rw [ended]; exact fun _ => id, by rw [disk, made]; exact id, ?_, ?_⟩
+  · rw [disk]; exact (Later.refl s).items
+  · exact marks
 
 theorem sweeps_holds (s : State) (id : Nat) (c : Cleanup) (next : Sweep) : Holds s id (s.sweeps id c next) :=
   ⟨rfl, rfl, fun _ h => (List.not_mem_nil h).elim, .of_same rfl rfl rfl rfl⟩
 
 theorem failed_holds (s : State) (id : Nat) : Holds s id (s.close id (.cleanupFailed id)) :=
-  ⟨rfl, rfl, fun _ h => List.mem_singleton.1 h, .of_same rfl rfl rfl rfl⟩
+  ⟨rfl, rfl, fun _ h => Or.inl (List.mem_singleton.1 h), .of_same rfl rfl rfl rfl⟩
 
-theorem objectsGone_holds (s : State) (id : Nat) (c : Cleanup) : Holds s id (objectsGone {} s id c) :=
-  sweeps_holds s id c _
+theorem left_holds (s : State) (id : Nat) : Holds s id (s.close id (.cleanupLeft id)) :=
+  ⟨rfl, rfl, fun _ h => Or.inr (List.mem_singleton.1 h), .of_same rfl rfl rfl rfl⟩
+
+theorem objectsGone_holds (s : State) (id : Nat) (c : Cleanup) : Holds s id (objectsGone {} s id c) := by
+  simp only [objectsGone, Bool.not_true, Bool.false_eq_true, ite_false]
+  split
+  · exact ⟨rfl, rfl, fun _ h => (List.not_mem_nil h).elim, .of_same rfl rfl rfl rfl⟩
+  · exact sweeps_holds s id c _
+
+theorem sweepAgain_holds (s : State) (id : Nat) (c : Cleanup) : Holds s id (sweepAgain s id c) := by
+  unfold sweepAgain
+  split
+  · exact left_holds s id
+  · exact sweeps_holds s id _ _
 
 theorem sweepKeys_holds (s : State) (id : Nat) (c : Cleanup) : Holds s id (sweepKeys {} s id c) := by
   unfold sweepKeys
@@ -383,14 +426,14 @@ theorem objectsFailed_holds (s : State) (id : Nat) (c : Cleanup) : Holds s id (o
   · exact failed_holds s id
   · exact sweepKeys_holds s id _
 
-/-- A request that is not about a disk leaves them all, does not end the cleanup well, and takes at most
-the objects of its page. -/
+/-- A request that is not about whether a disk goes leaves them all, does not end the cleanup well, and takes
+at most the objects of its page. -/
 theorem sweep_holds (s : State) (id : Nat) (c : Cleanup) (net : Net) (disks : c.next ≠ .disks)
-    (drop : ∀ folders, c.next ≠ .drop folders) :
-    (sweep {} s id c net).1.disk = s.disk ∧ (∀ e ∈ (sweep {} s id c net).2, e = .cleanupFailed id) ∧
+    (drop : ∀ folders, c.next ≠ .drop folders) (made : c.next ≠ .made) :
+    (sweep {} s id c net).1.disk = s.disk ∧ (∀ e ∈ (sweep {} s id c net).2, Undone id e) ∧
       ∀ o ∈ s.bucket, o ∈ (sweep {} s id c net).1.bucket ∨
         ∃ b page seen more, c.next = .delete b page seen more ∧ o.key ∈ page := by
-  have still : ∀ {r}, Holds s id r → r.1.disk = s.disk ∧ (∀ e ∈ r.2, e = .cleanupFailed id) ∧
+  have still : ∀ {r}, Holds s id r → r.1.disk = s.disk ∧ (∀ e ∈ r.2, Undone id e) ∧
       ∀ o ∈ s.bucket, o ∈ r.1.bucket ∨ ∃ b page seen more, c.next = .delete b page seen more ∧ o.key ∈ page :=
     fun h => ⟨h.1, h.2.2.1, fun o ho => Or.inl (by rw [h.2.1]; exact ho)⟩
   unfold sweep
@@ -416,7 +459,7 @@ theorem sweep_holds (s : State) (id : Nat) (c : Cleanup) (net : Net) (disks : c.
           · exact Or.inl (List.mem_filter.2 ⟨ho, by simpa using k⟩)
         · exact Or.inl ho
       have over : ∀ {r}, Holds { s with bucket := bucket } id r → r.1.disk = s.disk ∧
-          (∀ e ∈ r.2, e = .cleanupFailed id) ∧ ∀ o ∈ s.bucket, o ∈ r.1.bucket ∨
+          (∀ e ∈ r.2, Undone id e) ∧ ∀ o ∈ s.bucket, o ∈ r.1.bucket ∨
             ∃ b page seen more, c.next = .delete b page seen more ∧ o.key ∈ page := fun h =>
         ⟨h.1, h.2.2.1, fun o ho => (kept o ho).imp (by rw [h.2.1]; exact fun a => a) fun k => ⟨_, _, _, _, hn, k⟩⟩
       split
@@ -439,7 +482,10 @@ theorem sweep_holds (s : State) (id : Nat) (c : Cleanup) (net : Net) (disks : c.
       | exact still (sweeps_holds s id c _)
   · split
     · exact still (failed_holds s id)
-    · exact still (sweepObjects_holds s id c)
+    · split
+      · exact still (left_holds s id)
+      · exact still (sweepObjects_holds s id _)
+  · rename_i h; exact absurd h made
 
 theorem sweepDrops_later (s : State) (id : Nat) (c : Cleanup) (left : List Folder) :
     Later s (sweepDrops {} s id c left).1 := by
@@ -450,7 +496,7 @@ theorem sweepDrops_later (s : State) (id : Nat) (c : Cleanup) (left : List Folde
 
 theorem sweep_later (s : State) (id : Nat) (c : Cleanup) (net : Net) : Later s (sweep {} s id c net).1 := by
   have taken : ∀ bucket : List Object, (∀ o ∈ bucket, o ∈ s.bucket) → Later s { s with bucket := bucket } :=
-    fun _ sub => ⟨sub, fun _ a => a, fun a => a, (Later.refl s).items⟩
+    fun _ sub => ⟨sub, fun _ a => a, fun a => a, (Later.refl s).items, fun _ => .refl _⟩
   unfold sweep
   split
   · split
@@ -458,7 +504,11 @@ theorem sweep_later (s : State) (id : Nat) (c : Cleanup) (net : Net) : Later s (
     · exact sweepDrops_later s id c _
   · split
     · exact (failed_holds s id).2.2.2
-    · dsimp only
+    · split
+      · split
+        · exact (failed_holds s id).2.2.2
+        · exact (sweepAgain_holds s id c).2.2.2
+      dsimp only
       split
       · exact (drop_later s _ _).trans (failed_holds _ id).2.2.2
       · exact (drop_later s _ _).trans (sweepDrops_later _ id c _)
@@ -494,7 +544,14 @@ theorem sweep_later (s : State) (id : Nat) (c : Cleanup) (net : Net) : Later s (
       | exact (sweeps_holds s id c _).2.2.2
   · split
     · exact (failed_holds s id).2.2.2
-    · exact (sweepObjects_holds s id c).2.2.2
+    · split
+      · exact (left_holds s id).2.2.2
+      · exact (sweepObjects_holds s id _).2.2.2
+  · split
+    · exact (failed_holds s id).2.2.2
+    · split
+      · exact (sweepAgain_holds s id c).2.2.2
+      · exact .of_same rfl rfl rfl rfl
 
 /-- What a cleanup did for a folder once it says so, or once the folder's disk went. -/
 theorem sweep_gone {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.cleanups id = some c) (net : Net)
@@ -509,6 +566,12 @@ theorem sweep_gone {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.cl
     · rfl
     · have := clear o ho
       rw [covered_inside own covers t] at this; cases this
+  have still : ∀ {r}, Holds s id r → Effect.cleaned id ∈ r.2 ∨ ((s.disk f).isSome = true ∧ r.1.disk f = none) →
+      Gone r.1 f := by
+    intro r h done
+    rcases done with e | ⟨there, none_⟩
+    · rcases h.2.2.1 _ e with e | e <;> cases e
+    · rw [h.1] at none_; rw [none_] at there; cases there
   unfold SweepOk at ok
   by_cases a : c.next = .disks
   · simp only [a] at ok
@@ -534,35 +597,49 @@ theorem sweep_gone {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.cl
       refine ⟨?_, clear⟩
       match folders, some_ with
       | g :: left, _ =>
-        simp only [sweep, b, List.headD_cons, List.tail_cons] at done ⊢
+        simp only [sweep, b] at done ⊢
         have after := drop_rest rest
-        split at done
-        · simp [State.close] at done
-          rw [done.2] at done; simp at done
-        · rename_i landed
-          simp only [landed, ite_false]
-          have goes : (s.drop g c.account).disk f = none ∨ left = [] → Gone (s.drop g c.account) f := by
-            intro why
-            refine ⟨none_taken clear, fun d hd => ?_⟩
-            rcases why with n | n
-            · rw [n] at hd; cases hd
-            · exact (after f d covers hd).resolve_left (by rw [n]; exact List.not_mem_nil)
-          split at done
-          · rename_i late
-            simp only [late, ite_true]
-            simp only [State.close, List.mem_singleton, reduceCtorEq, false_or] at done
-            exact goes (Or.inl done.2)
-          · rename_i answered
-            simp only [answered, ite_false]
-            unfold sweepDrops at done ⊢
-            split at done
-            · exact goes (Or.inr rfl)
-            · simp only [State.sweeps, List.not_mem_nil, false_or] at done
+        have goes : (s.drop g c.account).disk f = none ∨ left = [] → Gone (s.drop g c.account) f := by
+          intro why
+          refine ⟨none_taken clear, fun d hd => ?_⟩
+          rcases why with n | n
+          · rw [n] at hd; cases hd
+          · exact (after f d covers hd).resolve_left (by rw [n]; exact List.not_mem_nil)
+        generalize hr : (ite (net = .lost) _ _ : State × List Effect) = r at done ⊢
+        split at hr
+        · subst hr; exact still (failed_holds s id) done
+        · split at hr
+          -- The purge was refused, or its answer lost: nothing goes, and the cleanup is not through.
+          · split at hr <;> subst hr
+            · exact still (failed_holds s id) done
+            · exact still (sweepAgain_holds s id c) done
+          · split at hr
+            · subst hr
+              simp only [State.close, List.mem_singleton, reduceCtorEq, false_or] at done
               exact goes (Or.inl done.2)
-    · have holds := sweep_holds s id c net a fun folders e => b ⟨folders, e⟩
-      rcases done with e | ⟨there, none_⟩
-      · cases holds.2.1 _ e
-      · rw [holds.1] at none_; rw [none_] at there; cases there
+            · unfold sweepDrops at hr
+              split at hr <;> subst hr
+              · exact goes (Or.inr ‹_›)
+              · simp only [State.sweeps, List.not_mem_nil, false_or] at done
+                exact goes (Or.inl done.2)
+    · by_cases m : c.next = .made
+      · simp only [m] at ok
+        obtain ⟨ok, own_⟩ := ok
+        refine ⟨?_, ok⟩
+        have mine : f = c.folder := by simpa [Cleanup.covers, own_] using covers
+        subst mine
+        revert done
+        simp only [sweep, m]
+        split
+        · exact still (failed_holds s id)
+        · split
+          · exact still (sweepAgain_holds s id c)
+          · rename_i absent
+            exact fun _ => ⟨none_taken ok, fun d (hd : s.disk c.folder = some d) => by simp [hd] at absent⟩
+      · have holds := sweep_holds s id c net a (fun folders e => b ⟨folders, e⟩) m
+        rcases done with e | ⟨there, none_⟩
+        · rcases holds.2.1 _ e with e | e <;> cases e
+        · rw [holds.1] at none_; rw [none_] at there; cases there
 
 /-- What one answer to a cleanup does at most: it takes objects under its own prefix and touches no
 disk, or takes one disk it covers and no object. -/
@@ -598,11 +675,20 @@ theorem sweep_bounds {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.
           | exact ⟨rfl, Or.inl rfl⟩
           | exact ⟨rfl, Or.inr rfl⟩
           | exact ⟨(sweepObjects_holds _ id c).2.1, Or.inr (sweepObjects_holds _ id c).1⟩
+          | exact ⟨(sweepAgain_holds s id c).2.1, Or.inl (sweepAgain_holds s id c).1⟩
       refine ⟨same this.1, fun f no => ?_⟩
       rcases this.2 with e | e
       · rw [e]
       · rw [e]; exact set_other _ _ (head f no)
-    · have holds := sweep_holds s id c net a fun folders e => b ⟨folders, e⟩
+    · by_cases m : c.next = .made
+      · have : (sweep {} s id c net).1.bucket = s.bucket ∧ (sweep {} s id c net).1.disk = s.disk := by
+          simp only [sweep, m]
+          repeat' split
+          all_goals first
+            | exact ⟨rfl, rfl⟩
+            | exact ⟨(sweepAgain_holds s id c).2.1, (sweepAgain_holds s id c).1⟩
+        exact ⟨same this.1, fun f _ => by rw [this.2]⟩
+      have holds := sweep_holds s id c net a (fun folders e => b ⟨folders, e⟩) m
       refine ⟨fun o ho gone => ?_, fun f _ => by rw [holds.1]⟩
       obtain ⟨_, page, _, _, hn, k⟩ := (holds.2.2 o ho).resolve_left gone
       simp only [hn] at ok
@@ -639,7 +725,7 @@ theorem step_both {s : State} (w : Whole s) (i : Input) (fits : Fits s i) :
       · simp only [step, set_other _ _ e] at hu; exact h.1.opened q hu f hf
   | restart p =>
     refine w.next ⟨⟨h.1.named, ?_, h.1.moved, h.1.full, h.1.source, ?_, h.1.items⟩, ?_⟩
-      ⟨fun _ => id, fun _ => id, id, (Later.refl s).items⟩ ?_
+      ⟨fun _ => id, fun _ => id, id, (Later.refl s).items, fun _ => .refl _⟩ ?_
     · intro q hq
       by_cases e : q = p
       · subst e; simp [step, set_same] at hq
@@ -672,8 +758,12 @@ theorem step_both {s : State} (w : Whole s) (i : Input) (fits : Fits s i) :
       split
       · exact w.stays
       · split
-        · exact w.calm (putDisk_inv h _ _ (.of_old h hd Iff.rfl rfl rfl (remove_edited _))) (.change hd _ rfl)
-        · exact w.calm (putDisk_inv h _ _ (.of_old h hd Iff.rfl rfl rfl (write_edited _))) (.change hd _ rfl)
+        · refine w.calm (changed_inv (putDisk_inv h _ _ ?_) _) (Quiet.trans ?_ (changed_quiet _ _))
+          · exact .of_old h hd Iff.rfl rfl rfl (remove_edited _)
+          · exact .change hd _ rfl
+        · refine w.calm (changed_inv (putDisk_inv h _ _ ?_) _) (Quiet.trans ?_ (changed_quiet _ _))
+          · exact .of_old h hd Iff.rfl rfl rfl (write_edited _)
+          · exact .change hd _ rfl
     · exact w.stays
   | copy folder =>
     simp only [step]
@@ -739,7 +829,7 @@ theorem step_both {s : State} (w : Whole s) (i : Input) (fits : Fits s i) :
           by_cases e : f = g
           · subst e; exact set_same _ _ _
           · simp only [set_other _ _ e]; exact hf
-      obtain ⟨w', l⟩ := w.next (ended_inv h _ more) ⟨fun _ a => a, more, fun a => a, (Later.refl s).items⟩
+      obtain ⟨w', l⟩ := w.next (ended_inv h _ more) ⟨fun _ a => a, more, fun a => a, (Later.refl s).items, fun _ => .refl _⟩
         fun _ _ a => a
       refine ⟨cleanupStart_whole w' id _ ⟨fun f covers => ?_, fun a => ?_⟩, l.trans (cleanupStart_holds _ id _).2.2.2⟩
       · cases folder with
@@ -748,6 +838,20 @@ theorem step_both {s : State} (w : Whole s) (i : Input) (fits : Fits s i) :
       · cases folder with
         | none => rfl
         | some g => simp at a
+  | message folder =>
+    refine ⟨⟨cleanups_inv h _, w.made, fun id c hc => ?_⟩, .of_same rfl rfl rfl rfl⟩
+    obtain ⟨old, ho, e⟩ := Option.map_eq_some_iff.1 hc
+    have := w.sweeps id old ho
+    split at e <;> subst e <;> exact this
+  | again folder =>
+    simp only [step]
+    split
+    · split
+      · rename_i taken
+        simp only [Bool.and_eq_true] at taken
+        exact w.next (drop_inv h folder false (Or.inl taken.1.1)) (drop_later s folder false) fun _ _ => id
+      · exact w.stays
+    · exact w.stays
   | sweep id net =>
     simp only [step]
     split

@@ -13,6 +13,8 @@ const SUFFIX_HEX_LENGTH = 20;
 // s more.
 const WRITER_GRACE_MS = 15_000;
 const DESTROY_RETRY_MS = 500;
+const STILL_FAST =
+  "The workspace's disk could not be made safe, so a save would count before it is in the bucket. Retry in a few seconds";
 const WAIT_SECONDS = {
   // Over the file server's own 45 s wait for a mount to share its lease, with time to send 64 MiB.
   answer: 90,
@@ -212,6 +214,16 @@ export interface FileSystemDestroyOptions {
   fence?: number;
   /** Ends the disk's tokens issued before this (Unix ms) first, so a mount frees it. */
   before?: number;
+  /** With `purge`: only while the disk is as it was at this `mark`, so nothing newer is lost. */
+  since?: FileSystemDiskMark;
+  /** With `since`, for an own bucket: the files the disk shows go from the bucket too. */
+  files?: boolean;
+}
+
+/** One state of one disk: a change raises `seq`, and a disk made again has another `identity`. */
+export interface FileSystemDiskMark {
+  seq: number;
+  identity: string;
 }
 
 /** A file's bytes and the version a conditional write names. */
@@ -260,6 +272,9 @@ interface FileSystemAppended {
 }
 
 interface FileSystemDiskStatus {
+  ack?: "store" | "local";
+  head_seq: number;
+  identity: string;
   bytes: number;
   inodes: number;
   in_store: boolean;
@@ -343,8 +358,15 @@ export type FileSystemLimits = () => Promise<FileSystemDiskLimits | undefined>;
 /** What a managed disk has in force from the next `create` on. */
 export interface FileSystemDiskSettings {
   limits?: FileSystemLimits;
-  /** When it answers a save; `safe` when unset. */
-  saves?: WorkspaceSaves;
+  /**
+   * When a save counts as the caller has it, and what asks the config plane to look at a disk that
+   * does otherwise. Only the config plane says it to a disk: a run's copy can be an old one.
+   */
+  saves?: {
+    asked: WorkspaceSaves | undefined;
+    /** `isWaited`: answers once the disk does as the workspace says, and fails when it cannot. */
+    apply: (disk: string, isWaited: boolean) => Promise<unknown>;
+  };
 }
 
 /** One disk, reached over the admin API. Paths are relative to its root, no leading slash. */
@@ -408,21 +430,32 @@ export class FileSystemDisk {
   /**
    * Moves the disk to the file server's trash, undoable for 7 days; `purge` deletes it now. No
    * other disk shows an isolated own-bucket folder after either: what is left of it stays in the
-   * bucket. Does nothing once a restore came after it.
+   * bucket. False, with nothing done, once a restore came after it or it changed since `since`.
    */
-  async destroy(options: FileSystemDestroyOptions = {}): Promise<void> {
+  async destroy(options: FileSystemDestroyOptions = {}): Promise<boolean> {
     await this.revoke(options.before ?? Date.now() + 1).catch((): void => {});
     const query = [
       ...(options.purge ? ["purge=1"] : []),
       ...(options.fence === undefined ? [] : [`fence=${options.fence}`]),
+      ...(options.since
+        ? [
+            `if_seq=${options.since.seq}`,
+            `if_identity=${options.since.identity}`,
+          ]
+        : []),
+      ...(options.files ? ["files=1"] : []),
     ].join("&");
     const deadline = Date.now() + WRITER_GRACE_MS;
     for (;;) {
       const response = await this.#call("DELETE", query && `?${query}`);
-      if (response.status === 404) return;
-      if (response.status === 409 && (await isFenced(response.clone()))) return;
-      if (response.status !== 409 || Date.now() >= deadline)
-        return await settled(response, "delete disk");
+      if (response.status === 404) return true;
+      if (response.status === 409 && (await isOvertaken(response.clone())))
+        return false;
+      if (response.status !== 409 || Date.now() >= deadline) {
+        await settled(response, "delete disk");
+
+        return true;
+      }
       await response.body?.cancel();
       await new Promise((resolve): void => {
         setTimeout(resolve, DESTROY_RETRY_MS);
@@ -481,21 +514,11 @@ export class FileSystemDisk {
     return response;
   }
 
-  /**
-   * Whether a mount that got its token at `since` (Unix ms) or later still writes to the disk. Ends
-   * the older tokens first and waits for their mounts to go.
-   */
-  async isWrittenSince(since: number): Promise<boolean> {
-    await this.revoke(since);
-    const deadline = Date.now() + WRITER_GRACE_MS;
-    while ((await this.summary())?.writers) {
-      if (Date.now() >= deadline) return true;
-      await new Promise((resolve): void => {
-        setTimeout(resolve, DESTROY_RETRY_MS);
-      });
-    }
+  /** The disk as it is now, for a purge of nothing newer; null when there is none. */
+  async mark(): Promise<FileSystemDiskMark | null> {
+    const status = await this.#status();
 
-    return false;
+    return status && { seq: status.head_seq, identity: status.identity };
   }
 
   /** Null when there is no file. Past `maxBytes` it throws, by the header or by what came. */
@@ -622,8 +645,9 @@ export class FileSystemDisk {
   }
 
   /**
-   * Makes the disk, or answers the one there is, with its folder as label and its settings. Sent
-   * again, they replace what the disk had. Answers the lowest `iat_ms` a token of it may have.
+   * Makes the disk, or answers the one there is, with its folder as label and its limits, which
+   * replace what it had. A new one is safe: its saves count once they are in the bucket. Answers
+   * the lowest `iat_ms` a token of it may have.
    */
   async create(): Promise<number> {
     const label = this.#namespace && isolatedFolder(this.#namespace);
@@ -633,7 +657,7 @@ export class FileSystemDisk {
     const body = {
       ...(label ? { label: label } : {}),
       ...(limits ? { limits: limits } : {}),
-      ack: ackOf(saves),
+      ack: "store",
       ...(legacy ? { import: legacy } : {}),
     };
     const made = await this.#call("PUT", `?mode=${DISK_ROOT_MODE}`, {
@@ -641,11 +665,19 @@ export class FileSystemDisk {
       headers: JSON_HEADERS,
     });
     await settled(made, "create disk");
-    const { import: from, tokens_from: tokensFrom } = await this.#hidden(
-      made,
-      legacy ? "import" : undefined,
-    );
+    const {
+      ack,
+      import: from,
+      tokens_from: tokensFrom,
+    } = await this.#hidden(made, legacy ? "import" : undefined);
     if (from) assertOpen(from);
+    // Waited for where the disk is still fast, or a save would count early. Else it is only slower.
+    const isEarly = ack === "local";
+    if (saves && ack && ack !== ackOf(saves.asked))
+      await saves.apply(this.id, isEarly).catch((error: unknown): void => {
+        console.warn(`the saves setting of ${this.id} is not set yet`, error);
+        if (isEarly) throw new ClientError(STILL_FAST, "service_unavailable");
+      });
 
     return tokensFrom ?? 0;
   }
@@ -1414,7 +1446,7 @@ export async function undeleteFileSystemWorkspace(
         "Files of the workspace are gone from the trash, so it cannot be restored: create a new workspace",
         "conflict",
       );
-    if (response.status === 409 && (await isFenced(response.clone())))
+    if (response.status === 409 && (await isOvertaken(response.clone())))
       throw new ClientError(
         "The workspace was deleted or restored again meanwhile",
         "conflict",
@@ -1706,13 +1738,14 @@ function ackOf(saves: WorkspaceSaves | undefined): "store" | "local" {
   return saves === "fast" ? "local" : "store";
 }
 
-// The file server's refusal of a delete or a restore that a later one overtook.
-async function isFenced(refusal: Response): Promise<boolean> {
+// The file server's refusal of a delete or a restore that a later one overtook, or of a purge that
+// a write did.
+async function isOvertaken(refusal: Response): Promise<boolean> {
   const body = (await refusal.json().catch(() => null)) as {
     code?: string;
   } | null;
 
-  return body?.code === "fenced";
+  return body?.code === "fenced" || body?.code === "changed";
 }
 
 // `fetch` with a deadline on the answer, so a server that takes a call and hangs holds no turn.

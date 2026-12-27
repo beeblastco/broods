@@ -71,6 +71,43 @@ test("a delete that reaches the disk after a restore and an upload does nothing"
   expect((await call(t, "GET", path)).status).toBe(200);
 });
 
+test.each([
+  ["before the pass looked", "GET", "/v1/disks?"],
+  ["between its look at the disks and their delete", "DELETE", "/v1/disks/"],
+])(
+  "a delete's late pass ends no sandbox of a workspace restored %s",
+  async (_when, method, url) => {
+    const ended = sandboxes();
+    fileSystem.before = (): Response => new Response(null, { status: 500 });
+    await call(t, "DELETE", path);
+    await reserve("old");
+    const late = hold(method, url);
+    await passes(HOUR / 60);
+    await late.reached;
+    expect(ended()).toEqual(["old"]);
+
+    expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+    await reserve("new");
+    late.release();
+    await passes(3 * HOUR);
+
+    expect(ended()).toEqual(["old"]);
+  },
+);
+
+test("a restore that comes while a pass asks for the sandboxes keeps the new one", async () => {
+  const ended = sandboxes();
+  fileSystem.before = (): Response => new Response(null, { status: 500 });
+  await call(t, "DELETE", path);
+  fileSystem.before = undefined;
+  expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+  await reserve("new");
+  await passes(3 * HOUR);
+
+  expect(ended()).toEqual([]);
+  expect(files(seeded.disk)).toEqual(["kept.txt"]);
+});
+
 test("a purge under way cannot be restored, and nothing is written to it", async () => {
   const late = hold("DELETE", `/v1/disks/${seeded.disk}`);
   const purging = call(t, "DELETE", `${path}?purge=1`);
@@ -388,10 +425,64 @@ async function passes(milliseconds: number): Promise<void> {
   }
 }
 
+/** Reserves a sandbox of the workspace; core's rows are gone once it ended them. */
+async function reserve(externalId: string): Promise<void> {
+  const { accountId, projectId, stageId, disk } = seeded;
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    const sandboxConfigId = await ctx.db.insert("sandboxConfigs", {
+      accountId: accountId,
+      projectId: projectId,
+      stageId: stageId,
+      name: externalId,
+      managedBy: "api",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert("sandboxInstances", {
+      accountId: accountId,
+      provider: "lambda",
+      reservationKey: `${disk}@${sandboxConfigId}`,
+      sandboxConfigId: sandboxConfigId,
+      externalId: externalId,
+      name: externalId,
+      status: "running",
+      specs: { vcpu: 1, memoryMb: 1024, storageGb: 1 },
+      createdAt: now,
+      lastUsedAt: now,
+    });
+  });
+}
+
 async function row(
   id: Id<"workspaceConfigs">,
 ): Promise<Doc<"workspaceConfigs"> | null> {
   return await t.run((ctx) => ctx.db.get(id));
+}
+
+/** Puts core behind its URL; answers the machines it was told to end. */
+function sandboxes(): () => string[] {
+  const core = "https://core.test";
+  const ended: string[] = [];
+  vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", core);
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (!url.startsWith(core))
+      return await fileSystem.handle(new Request(url, init));
+    const { reservationKey } = JSON.parse(init?.body as string) as {
+      reservationKey: string;
+    };
+    await t.run(async (ctx) => {
+      for (const one of await ctx.db.query("sandboxInstances").collect())
+        if (one.reservationKey === reservationKey) {
+          ended.push(one.externalId);
+          await ctx.db.delete(one._id);
+        }
+    });
+
+    return Response.json({ status: "terminated" });
+  });
+
+  return (): string[] => ended;
 }
 
 /** Long enough for every call under way to end or to wait for a held request. */

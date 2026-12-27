@@ -658,6 +658,20 @@ Spec.Sandbox.Cutover.delete_source_verified
               s.disk f = some d → d.imports = true → Spec.Sandbox.Cutover.Disk.verified s.bucket d = true) ∧
         ∃ f d, s.disk f = some d ∧ ∃ item, item ∈ d.items ∧ item.copied = true ∧ item.key = o.key
 
+Spec.Sandbox.Cutover.edits_change_the_mark
+  ∀ (s : Spec.Sandbox.Cutover.State),
+  (∀ (f : Spec.Sandbox.Cutover.Folder) (d : Spec.Sandbox.Cutover.Disk) (key : Spec.Sandbox.Cutover.Key) (remove : Bool),
+      s.disk f = some d →
+        d.phase ≠ some Spec.Sandbox.Cutover.Phase.listing →
+          (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.edit f key remove)).fst.marks f ≠ s.marks f) ∧
+    ∀ (id : Nat) (net : Spec.Sandbox.Cutover.Net),
+      Spec.Sandbox.Cutover.Effect.wrote id ∈
+          (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.answer id net)).snd →
+        ∃ c,
+          s.calls id = some c ∧
+            (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.answer id net)).fst.marks c.folder ≠
+              s.marks c.folder
+
 Spec.Sandbox.Cutover.ended_files_stay_gone
   ∀ (settings : Spec.Sandbox.Cutover.Proc → Spec.Sandbox.Cutover.Settings) (old : List Spec.Sandbox.Cutover.Object),
   (∀ (p : Spec.Sandbox.Cutover.Proc), (settings p).Named) →
@@ -766,6 +780,27 @@ Spec.Sandbox.Cutover.only_named_deletes
                         s.cleanups id = some c ∧ Spec.Sandbox.Cutover.inside c.folder o.key = true) ∨
                     (∃ p, i = Spec.Sandbox.Cutover.Input.oldPut p) ∨ ∃ key, i = Spec.Sandbox.Cutover.Input.oldDelete key
 
+Spec.Sandbox.Cutover.reopened_folder_stays
+  ∀ (settings : Spec.Sandbox.Cutover.Proc → Spec.Sandbox.Cutover.Settings) (old : List Spec.Sandbox.Cutover.Object),
+  (∀ (p : Spec.Sandbox.Cutover.Proc), (settings p).Named) →
+    ∀ (trace : List Spec.Sandbox.Cutover.Input),
+      Spec.Sandbox.Cutover.Legal { } (Spec.Sandbox.Cutover.system { } settings old).init trace →
+        ∀ (id : Nat) (net : Spec.Sandbox.Cutover.Net) (c : Spec.Sandbox.Cutover.Cleanup)
+          (atMessage : Spec.Sandbox.Cutover.Mark),
+          have s := (Spec.Sandbox.Cutover.system { } settings old).final trace;
+          s.cleanups id = some c →
+            c.account = false →
+              c.reopened = some atMessage →
+                (s.disk c.folder).isSome = true →
+                  (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.sweep id net)).fst.disk c.folder = none →
+                    s.marks c.folder = atMessage
+
+Spec.Sandbox.Cutover.repeated_purge_takes_nothing_new
+  ∀ (s : Spec.Sandbox.Cutover.State) (folder : Spec.Sandbox.Cutover.Folder),
+  (s.disk folder).isSome = true →
+    (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.again folder)).fst.disk folder = none →
+      s.sent folder = some (s.marks folder)
+
 Spec.Sandbox.Cutover.shown_on_own_disk
   ∀ (settings : Spec.Sandbox.Cutover.Proc → Spec.Sandbox.Cutover.Settings) (old : List Spec.Sandbox.Cutover.Object),
   (∀ (p : Spec.Sandbox.Cutover.Proc), (settings p).Named) →
@@ -792,6 +827,13 @@ Spec.Sandbox.Cutover.unsaved_work_waits
                   why = Spec.Sandbox.Cutover.Drain.Why.gaveUp since ∧
                     since + Spec.Sandbox.Cutover.Drain.giveUpMs ≤
                       ((Spec.Sandbox.Cutover.Drain.system { }).final trace).now)
+
+Spec.Sandbox.Lifecycle.config_tells_what_is_asked
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (s : Spec.Sandbox.Lifecycle.State) (i : Spec.Sandbox.Lifecycle.Input)
+  (d : Spec.Sandbox.Lifecycle.DiskId) (fast : Bool),
+  Spec.Sandbox.Lifecycle.Msg.saves d fast ∈ (Spec.Sandbox.Lifecycle.step { } w s i).fst.net →
+    Spec.Sandbox.Lifecycle.Msg.saves d fast ∈ s.net ∨
+      i = Spec.Sandbox.Lifecycle.Input.apply d ∧ fast = s.fast ∧ s.phase = some Spec.Sandbox.Lifecycle.Phase.live
 
 Spec.Sandbox.Lifecycle.confirmed_upload_shown
   ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input) (d : Spec.Sandbox.Lifecycle.DiskId)
@@ -826,6 +868,24 @@ Spec.Sandbox.Lifecycle.late_delete_does_nothing
             (Spec.Sandbox.Lifecycle.Msg.delete d n purge)).fst =
         (Spec.Sandbox.Lifecycle.system { } w).final trace
 
+Spec.Sandbox.Lifecycle.late_pass_spares_sandbox
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input) (id n : Nat) (purge : Bool)
+  (m : Spec.Sandbox.Lifecycle.Machine),
+  ((Spec.Sandbox.Lifecycle.system { } w).final trace).calls id = some (Spec.Sandbox.Lifecycle.Call.pass n purge none) →
+    ((Spec.Sandbox.Lifecycle.system { } w).final trace).row ≠ none →
+      Spec.Sandbox.Lifecycle.Effect.stopped m ∈
+          (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final trace)
+              (Spec.Sandbox.Lifecycle.Input.stop id)).snd →
+        m.since < n
+
+Spec.Sandbox.Lifecycle.only_config_makes_fast
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (s : Spec.Sandbox.Lifecycle.State) (i : Spec.Sandbox.Lifecycle.Input)
+  (d : Spec.Sandbox.Lifecycle.DiskId) (slot : Spec.Sandbox.Lifecycle.Slot),
+  (Spec.Sandbox.Lifecycle.step { } w s i).fst.slots d = some slot →
+    slot.early = true →
+      (∃ old, s.slots d = some old ∧ old.early = true) ∨
+        ∃ n, i = Spec.Sandbox.Lifecycle.Input.deliver n ∧ s.net[n]? = some (Spec.Sandbox.Lifecycle.Msg.saves d true)
+
 Spec.Sandbox.Lifecycle.purge_is_final
   ∀ (w : Spec.Sandbox.Lifecycle.World) (trace later : List Spec.Sandbox.Lifecycle.Input),
   ((Spec.Sandbox.Lifecycle.system { } w).final trace).asked = true →
@@ -834,7 +894,7 @@ Spec.Sandbox.Lifecycle.purge_is_final
           some Spec.Sandbox.Lifecycle.Phase.live ∧
         ∀ (e : Spec.Sandbox.Lifecycle.Effect),
           e ∈ (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final (trace ++ later)) i).snd →
-            ∃ t, e = Spec.Sandbox.Lifecycle.Effect.opened t
+            (∃ t, e = Spec.Sandbox.Lifecycle.Effect.opened t) ∨ ∃ m, e = Spec.Sandbox.Lifecycle.Effect.stopped m
 
 Spec.Sandbox.Lifecycle.revoked_token_is_dead
   ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input) (t : Spec.Sandbox.Lifecycle.Token),
@@ -844,6 +904,21 @@ Spec.Sandbox.Lifecycle.revoked_token_is_dead
       (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final trace)
             (Spec.Sandbox.Lifecycle.Input.connect t)).snd =
         []
+
+Spec.Sandbox.Lifecycle.sandbox_ends_before_disks
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (s : Spec.Sandbox.Lifecycle.State) (id n : Nat) (purge : Bool),
+  s.calls id = some (Spec.Sandbox.Lifecycle.Call.pass n purge none) →
+    s.machine ≠ none →
+      s.ending id ≠ some none → Spec.Sandbox.Lifecycle.step { } w s (Spec.Sandbox.Lifecycle.Input.list id) = (s, [])
+
+Spec.Sandbox.Lifecycle.token_of_safe_workspace_is_safe
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (s : Spec.Sandbox.Lifecycle.State) (t : Spec.Sandbox.Lifecycle.Token),
+  s.fast = false →
+    ¬t ∈ s.tokens →
+      t ∈ (Spec.Sandbox.Lifecycle.step { } w s (Spec.Sandbox.Lifecycle.Input.mint t)).fst.tokens →
+        ∃ slot,
+          (Spec.Sandbox.Lifecycle.step { } w s (Spec.Sandbox.Lifecycle.Input.mint t)).fst.slots t.disk = some slot ∧
+            slot.early = false
 
 Spec.Sandbox.Lifecycle.upload_lost_by_later_purge
   ∀ (w : Spec.Sandbox.Lifecycle.World) (before later : List Spec.Sandbox.Lifecycle.Input)

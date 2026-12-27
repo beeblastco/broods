@@ -6,6 +6,17 @@ namespace Spec.Sandbox.Cutover.Proofs
 
 open Spec.Sandbox.Cutover
 
+/-- One state of a folder's disk is the other or came before it. -/
+def UpTo (a b : Mark) : Prop := a.born < b.born ∨ (a.born = b.born ∧ a.seq ≤ b.seq)
+
+theorem UpTo.refl (a : Mark) : UpTo a a := Or.inr ⟨rfl, Nat.le_refl _⟩
+
+theorem UpTo.trans {a b c : Mark} (h : UpTo a b) (h' : UpTo b c) : UpTo a c := by
+  unfold UpTo at *; omega
+
+theorem UpTo.eq {a b : Mark} (h : UpTo a b) (h' : UpTo b a) : a = b := by
+  cases a; cases b; simp only [UpTo, Mark.mk.injEq] at *; omega
+
 /-- `t` comes after `s` with no old file that `s` had not: neither an object, nor one listed on a disk. -/
 structure Later (s t : State) : Prop where
   bucket : ∀ o ∈ t.bucket, o ∈ s.bucket
@@ -13,6 +24,7 @@ structure Later (s t : State) : Prop where
   made : (∀ f d, s.disk f = some d → f ∈ s.made) → ∀ f d, t.disk f = some d → f ∈ t.made
   items : ∀ f d, t.disk f = some d → ∀ item ∈ d.items,
     (∃ d', s.disk f = some d' ∧ d'.items ≠ []) ∨ ∃ o ∈ s.bucket, takes f o.key = true
+  marks : ∀ f, UpTo (s.marks f) (t.marks f)
 
 /-- `Later`, and neither the bucket nor a cleanup changed: what a call does. -/
 structure Quiet (s t : State) : Prop extends Later s t where
@@ -20,10 +32,11 @@ structure Quiet (s t : State) : Prop extends Later s t where
   cleanups : t.cleanups = s.cleanups
 
 theorem Later.refl (s : State) : Later s s :=
-  ⟨fun _ => id, fun _ => id, id, fun _ d hd _ hi => Or.inl ⟨d, hd, List.ne_nil_of_mem hi⟩⟩
+  ⟨fun _ => id, fun _ => id, id, fun _ d hd _ hi => Or.inl ⟨d, hd, List.ne_nil_of_mem hi⟩, fun _ => .refl _⟩
 
 theorem Later.trans {s t u : State} (a : Later s t) (b : Later t u) : Later s u := by
-  refine ⟨fun o h => a.bucket o (b.bucket o h), fun f h => b.ended f (a.ended f h), fun h => b.made (a.made h), ?_⟩
+  refine ⟨fun o h => a.bucket o (b.bucket o h), fun f h => b.ended f (a.ended f h), fun h => b.made (a.made h), ?_,
+    fun f => (a.marks f).trans (b.marks f)⟩
   intro f d hd item hi
   rcases b.items f d hd item hi with ⟨d', hd', some_⟩ | ⟨o, ho, t⟩
   · obtain ⟨j, hj⟩ := List.exists_mem_of_ne_nil _ some_
@@ -35,8 +48,9 @@ theorem Quiet.trans {s t u : State} (a : Quiet s t) (b : Quiet t u) : Quiet s u 
 
 /-- A step that touches neither the bucket nor a disk, a cleanup or an end. -/
 theorem Quiet.of_same {s t : State} (disk : t.disk = s.disk) (made : t.made = s.made) (bucket : t.bucket = s.bucket)
-    (ended : t.ended = s.ended) (cleanups : t.cleanups = s.cleanups) : Quiet s t := by
-  refine ⟨⟨?_, ?_, ?_, ?_⟩, bucket, cleanups⟩
+    (ended : t.ended = s.ended) (cleanups : t.cleanups = s.cleanups)
+    (marks : ∀ f, UpTo (s.marks f) (t.marks f) := by exact fun f => UpTo.refl _) : Quiet s t := by
+  refine ⟨⟨?_, ?_, ?_, ?_, marks⟩, bucket, cleanups⟩
   · rw [bucket]; exact fun _ => id
   · rw [ended]; exact fun _ => id
   · rw [disk, made]; exact id
@@ -45,7 +59,7 @@ theorem Quiet.of_same {s t : State} (disk : t.disk = s.disk) (made : t.made = s.
 theorem Quiet.putDisk (s : State) (f : Folder) (d : Disk) (items : ∀ item ∈ d.items,
     (∃ d', s.disk f = some d' ∧ d'.items ≠ []) ∨ ∃ o ∈ s.bucket, takes f o.key = true) :
     Quiet s (s.putDisk f d) := by
-  refine ⟨⟨fun _ => id, fun _ => id, ?_, ?_⟩, rfl, rfl⟩
+  refine ⟨⟨fun _ => id, fun _ => id, ?_, ?_, fun _ => .refl _⟩, rfl, rfl⟩
   · intro h g d' hd
     have known : g ∈ s.made ∨ g = f := by
       by_cases e : g = f
@@ -69,6 +83,12 @@ theorem Quiet.change {s : State} {f : Folder} {d : Disk} (hd : s.disk f = some d
   refine .putDisk s f e fun item hi => Or.inl ⟨d, hd, fun none_ => ?_⟩
   rw [none_] at items
   rw [List.eq_nil_of_length_eq_zero items] at hi; cases hi
+
+theorem changed_quiet (s : State) (f : Folder) : Quiet s (s.changed f) := by
+  refine .of_same rfl rfl rfl rfl rfl fun g => ?_
+  by_cases e : g = f
+  · subst e; simp only [State.changed, set_same]; exact Or.inr ⟨rfl, Nat.le_succ _⟩
+  · simp only [State.changed, set_other _ _ e]; exact .refl _
 
 theorem enterMake_quiet (s : State) (id : Nat) (c : Call) : Quiet s (enterMake {} s id c).1 := by
   unfold enterMake
@@ -141,7 +161,8 @@ theorem fileAnswer_quiet (s : State) (id : Nat) (c : Call) (again : Bool) :
   · rename_i d _ hd
     repeat' split
     · exact .of_same rfl rfl rfl rfl rfl
-    · refine Quiet.trans (t := s.putDisk c.folder _) ?_ (.of_same rfl rfl rfl rfl rfl)
+    · refine Quiet.trans (t := (s.putDisk c.folder _).changed c.folder) ?_ (.of_same rfl rfl rfl rfl rfl)
+      refine Quiet.trans ?_ (changed_quiet _ _)
       exact .change hd _ rfl
     · exact .of_same rfl rfl rfl rfl rfl
 
@@ -188,7 +209,7 @@ theorem start_quiet (s : State) (id : Nat) (c : Call) : Quiet s (start {} s id c
 theorem refreshed_quiet (s : State) (which : Folder → Disk → Bool) : Quiet s (s.refreshed which) := by
   unfold State.refreshed
   split
-  · refine ⟨⟨fun _ => id, fun _ => id, ?_, ?_⟩, rfl, rfl⟩
+  · refine ⟨⟨fun _ => id, fun _ => id, ?_, ?_, fun _ => .refl _⟩, rfl, rfl⟩
     · intro h f d hd
       obtain ⟨old, ho, _⟩ := Option.map_eq_some_iff.1 hd
       exact h f old ho
@@ -207,7 +228,7 @@ theorem dropSource_later {s : State} {f : Folder} {d : Disk} (he : Entry s (f, d
     by_cases e : g = f
     · subst e; simp only [dropSource, set_same, Option.some.injEq] at hd'; subst hd'; exact ⟨old, hd, i⟩
     · simp only [dropSource, set_other _ _ e] at hd'; exact ⟨d', hd', rfl⟩
-  refine ⟨fun o ho => (List.mem_filter.1 ho).1, fun _ => id, ?_, ?_⟩
+  refine ⟨fun o ho => (List.mem_filter.1 ho).1, fun _ => id, ?_, ?_, fun _ => .refl _⟩
   · intro h g d' hd'
     obtain ⟨old, ho, _⟩ := split hd'; exact h g old ho
   · intro g d' hd' item hi
@@ -236,9 +257,12 @@ theorem drop_later (s : State) (f : Folder) (toTrash : Bool) : Later s (s.drop f
     by_cases e : g = f
     · subst e; simp [State.drop, set_same] at hd
     · simp only [State.drop, set_other _ _ e] at hd; exact ⟨e, hd⟩
-  refine ⟨fun _ => id, fun _ => id, ?_, ?_⟩
+  refine ⟨fun _ => id, fun _ => id, ?_, ?_, fun g => ?_⟩
   · intro h g d hd
     exact (List.mem_erase_of_ne (there hd).1).2 (h g d (there hd).2)
   · exact fun g d hd _ hi => Or.inl ⟨d, (there hd).2, List.ne_nil_of_mem hi⟩
+  · by_cases e : g = f
+    · subst e; simp only [State.drop, set_same]; exact Or.inl (Nat.lt_succ_self _)
+    · simp only [State.drop, set_other _ _ e]; exact .refl _
 
 end Spec.Sandbox.Cutover.Proofs

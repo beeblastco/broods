@@ -8,6 +8,7 @@ import type { FakeFileSystemServer } from "../../../apps/core/tests/helpers/fake
 import type { MutationCtx } from "../_generated/server";
 import type { CliResource } from "../model/cliSync";
 import { syncWorkspaceResources } from "../model/cliSyncResources";
+import { diskSettings } from "../model/diskSettings";
 import { fileSystemDisk } from "../model/fileSystem";
 import schema from "../schema";
 import {
@@ -60,6 +61,8 @@ test("a new workspace's saves count once they are in the bucket, unless it says 
       path: "a.txt",
       contentBase64: "",
     });
+    await vi.advanceTimersByTimeAsync(1);
+    await t.finishInProgressScheduledFunctions();
     const disk = [...fileSystem.disks.keys()].find((id) => !before.has(id));
 
     expect([name, fileSystem.settings.get(disk!)?.ack]).toEqual([name, ack]);
@@ -103,6 +106,59 @@ test.each<[string, (config: unknown) => Promise<unknown>]>([
     expect(await acks()).toEqual(["store", "store"]);
   },
 );
+
+test("a caller that still has the old `fast` makes no disk of a now safe workspace fast, nor turns one back", async () => {
+  await call(t, "PATCH", path, { config: FAST });
+  await vi.advanceTimersByTimeAsync(1);
+  await t.finishInProgressScheduledFunctions();
+  await call(t, "PATCH", path, { config: SAFE });
+  await vi.advanceTimersByTimeAsync(1);
+  await t.finishInProgressScheduledFunctions();
+  const ref = {
+    accountId: seeded.accountId,
+    workspaceId: seeded.workspaceId,
+  };
+  const made = `${seeded.disk}/users/fs-${"2".repeat(40)}`;
+  const ids = await t.action(async (ctx) => {
+    const ids: string[] = [];
+    for (const namespace of [seeded.disk, made]) {
+      const disk = await fileSystemDisk(
+        namespace,
+        undefined,
+        diskSettings(ctx, ref, { saves: "fast" }),
+      );
+      await disk.create();
+      ids.push(disk.id);
+    }
+
+    return ids;
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await t.finishInProgressScheduledFunctions();
+
+  expect(ids.map((id) => fileSystem.settings.get(id)?.ack)).toEqual([
+    "store",
+    "store",
+  ]);
+});
+
+test("a disk that never heard of a change to safe saves is safe from its next use", async () => {
+  const ref = {
+    accountId: seeded.accountId,
+    workspaceId: seeded.workspaceId,
+  };
+  const settings = fileSystem.settings.get(seeded.disk)!;
+  settings.ack = "local";
+  await t.action(async (ctx) => {
+    const disk = await fileSystemDisk(
+      seeded.disk,
+      undefined,
+      diskSettings(ctx, ref, undefined),
+    );
+    await disk.create();
+    expect(fileSystem.settings.get(seeded.disk)?.ack).toBe("store");
+  });
+});
 
 test("a fork saves as its workspace does", async () => {
   await call(t, "PATCH", path, { config: FAST });

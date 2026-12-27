@@ -156,6 +156,8 @@ theorem sweep_told (s t : State) (id : Nat) (c : Cleanup) (net : Net) :
   intro e he
   have failed : ∀ {s : State}, e ∈ (s.close id (.cleanupFailed id)).2 → Told t e := by
     intro s he; rw [List.mem_singleton.1 he]; trivial
+  have undone : ∀ {e : Effect}, Undone id e → Told t e := by
+    rintro _ (rfl | rfl) <;> trivial
   by_cases a : c.next = .disks
   · simp only [sweep, a] at he
     split at he
@@ -167,8 +169,16 @@ theorem sweep_told (s t : State) (id : Nat) (c : Cleanup) (net : Net) :
       repeat' split at he
       · exact failed he
       · exact failed he
+      · exact undone ((sweepAgain_holds s id c).2.2.1 e he)
+      · exact failed he
       · exact sweepDrops_told _ t _ _ _ e he
-    · rw [(sweep_holds s id c net a fun folders e => b ⟨folders, e⟩).2.1 e he]; trivial
+    · by_cases m : c.next = .made
+      · simp only [sweep, m] at he
+        repeat' split at he
+        · exact failed he
+        · exact undone ((sweepAgain_holds s id c).2.2.1 e he)
+        · rw [List.mem_singleton.1 he]; trivial
+      · exact undone ((sweep_holds s id c net a (fun folders e => b ⟨folders, e⟩) m).2.1 e he)
 
 theorem step_told {s : State} (h : Inv s) (i : Input) : ∀ e ∈ (step {} s i).2, Told s e := by
   intro e he
@@ -197,13 +207,13 @@ theorem step_told {s : State} (h : Inv s) (i : Input) : ∀ e ∈ (step {} s i).
     simp only [step] at he
     split at he
     · cases he
-    · exact (cleanupStart_holds _ id _).2.2.1 e he ▸ trivial
+    · rcases (cleanupStart_holds _ id _).2.2.1 e he with rfl | rfl <;> trivial
   | sweep id net =>
     simp only [step] at he
     split at he
     · exact sweep_told s s id _ net e he
     · cases he
-  | edit | copy | expire | deleteLate =>
+  | edit | copy | expire | deleteLate | again =>
     simp only [step] at he
     repeat' split at he
     all_goals cases he

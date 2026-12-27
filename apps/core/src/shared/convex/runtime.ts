@@ -15,6 +15,7 @@ export const runtimeQueries = {
   getSandboxReleaseTarget: internal.runtime.getSandboxReleaseTarget,
   getSandboxReservation: internal.runtime.getSandboxReservation,
   getSandboxReservationRecord: internal.runtime.getSandboxReservationRecord,
+  latestConversationMessage: internal.runtimeIngress.latestConversationMessage,
   listAccountSandboxReservations:
     internal.runtime.listAccountSandboxReservations,
   listBuildingSandboxSnapshots: internal.runtime.listBuildingSandboxSnapshots,
