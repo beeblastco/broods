@@ -1147,16 +1147,21 @@ function callbacksFirst(effects: RecordedEffect[]): RecordedEffect[] {
 
 // Effects made directly by the function that overlapped in time form one group, which a twin must
 // start together with `par`. A callback's effects happen inside something else's run, so they
-// overlap that run by construction and only their order counts.
+// overlap that run by construction and only their order counts. A discarded call still running when
+// the next one starts joins no group, and its size of 0 lets only `spawn` take it.
 function withBlocks(
   recorded: RecordedEffect[],
 ): (RecordedEffect & { block: number; blockSize: number })[] {
   const effects = callbacksFirst(recorded);
-  const blocks: number[] = [];
+  const blocks: (number | undefined)[] = [];
   let block = -1;
   let end = -1;
   let pendingSibling = false;
-  for (const effect of effects) {
+  for (const [index, effect] of effects.entries()) {
+    if (outlivesNext(effect, effects[index + 1])) {
+      blocks.push(undefined);
+      continue;
+    }
     if (effect.nested) {
       block += 1;
       blocks.push(block);
@@ -1174,8 +1179,23 @@ function withBlocks(
   return effects.map((effect, index) => ({
     ...effect,
     block: blocks[index] ?? 0,
-    blockSize: blocks.filter((item) => item === blocks[index]).length,
+    blockSize:
+      blocks[index] === undefined
+        ? 0
+        : blocks.filter((item) => item === blocks[index]).length,
   }));
+}
+
+function outlivesNext(
+  effect: RecordedEffect,
+  next: RecordedEffect | undefined,
+): boolean {
+  return (
+    effect.nested === "detached" &&
+    next !== undefined &&
+    next.nested !== true &&
+    next.start < (effect.settle ?? Number.POSITIVE_INFINITY)
+  );
 }
 
 // An `if` with no `else` has no statement for its false path, so that path is known to have run

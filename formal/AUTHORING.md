@@ -60,6 +60,7 @@ line per call: `args`, `self`, `effects` (each with `fn`, `args`, `outcome`, `to
 - `call`/`Prog.effect` must be alone in time. Effects that overlapped in the recording need `Prog.all`.
 - `Prog.attempt` returns `.pending` for an await the recording never saw settle, so a race can be modelled. `Prog.effect` fails on it.
 - `Prog.spawn` starts an effect without waiting, for `void f()`. A plain effect still running when the function ended fails the comparison; a spawned one reads nothing from it.
+- A discarded call is `void f()`, a bare `f();`, or either with `.catch(() => {})` on it. While it is still running it joins no overlap group, and only `Prog.spawn` matches it. Any other handler, a stored promise, `Promise.all` or `waitUntil(f())` does not count as discarding.
 - `Prog.setState path value` states a change the call made. A call that changed its receiver, module state or an argument, and whose twin does not state it, earns no credit. Paths are `self.x`, `module.cache`, and for arguments the changed leaf: `args.0.data.token`, or `args.1` for an array. A leaf needs no statement when its final value is what an effect on that object left (L18 says how this is decided). `Prog.setChanged` states a write only when it really changes the value, and each differing leaf when one object overwrites another.
 - Errors are `{"$error":{"name","message","fields"}}`: use `Prog.throwError`. `undefined` is
   `Twin.undefinedJson`. Values the recorder cannot carry are `$`-tagged; see `record-preload.ts`.

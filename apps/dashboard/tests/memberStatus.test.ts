@@ -5,6 +5,7 @@ import {
   AGENT_READINESS_STATUS,
   agentReadiness,
   enabledMemberStatus,
+  failedRunsLabel,
   mcpMemberStatus,
   nodeStatus,
   sandboxMemberStatus,
@@ -242,5 +243,16 @@ describe("nodeStatus", () => {
         status: "error",
       }),
     ).toMatchObject({ label: "Not connected yet" });
+  });
+});
+
+describe("failedRunsLabel", () => {
+  test("names the total while it fits beside the status, and drops it when it would not", () => {
+    const healthy = "Healthy".length;
+
+    expect(failedRunsLabel(3, 41, healthy)).toBe("3 of 41 failed");
+    expect(failedRunsLabel(12, 99, healthy)).toBe("12 of 99 failed");
+    expect(failedRunsLabel(12, 340, healthy)).toBe("12 failed");
+    expect(failedRunsLabel(3, 41, "Config missing".length)).toBe("3 failed");
   });
 });
