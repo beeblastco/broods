@@ -1206,6 +1206,15 @@ function assertMetaCredentials(
   }
 }
 
+const GMAIL_RECEIVE_KEYS = [
+  "clientId",
+  "clientSecret",
+  "mailbox",
+  "serviceAccountEmail",
+  "subscription",
+  "topicName",
+] as const;
+
 function assertCompleteChannels(channels: AgentChannelsConfig): void {
   const { gchat, gmail, linear, teams, instagram, messenger } = channels;
   if (
@@ -1217,7 +1226,26 @@ function assertCompleteChannels(channels: AgentChannelsConfig): void {
       "config.channels.gchat needs endpointUrl or googleChatProjectNumber to verify webhooks",
     );
   }
-  if (gmail) assertCompleteGmail(gmail);
+  // Anyone can write to an address: a mailbox needs a sender allow list, and sending without
+  // review needs one that names senders.
+  const senders = gmail?.allowedUserIds ?? [];
+  if (
+    gmail?.autoSend === true &&
+    (senders.length === 0 || senders.includes("*"))
+  ) {
+    throw new ClientError(
+      "config.channels.gmail.autoSend needs allowedUserIds that name senders, not * or an empty list",
+    );
+  }
+  if (gmail?.refreshToken !== undefined) {
+    const missing: string[] = GMAIL_RECEIVE_KEYS.filter((key) => !gmail[key]);
+    if (senders.length === 0) missing.push("allowedUserIds");
+    if (missing.length > 0) {
+      throw new ClientError(
+        `config.channels.gmail needs ${missing.join(", ")} to receive mail`,
+      );
+    }
+  }
   // Core runs the channel only with the key, userName and webhook secret together.
   if (linear?.apiKey !== undefined) {
     if (!linear.userName?.trim()) {
@@ -1254,38 +1282,6 @@ function assertCompleteChannels(channels: AgentChannelsConfig): void {
       "pageAccessToken",
       "verifyToken",
     ]);
-}
-
-// Anyone can write to an address, so a mailbox runs only with a sender allow list,
-// and sending without review needs one that names senders.
-function assertCompleteGmail(
-  gmail: NonNullable<AgentChannelsConfig["gmail"]>,
-): void {
-  const senders = gmail.allowedUserIds ?? [];
-  if (
-    gmail.autoSend === true &&
-    (senders.length === 0 || senders.includes("*"))
-  ) {
-    throw new ClientError(
-      "config.channels.gmail.autoSend needs allowedUserIds that name senders, not * or an empty list",
-    );
-  }
-  if (gmail.refreshToken === undefined) return;
-  const required = [
-    "clientId",
-    "clientSecret",
-    "mailbox",
-    "serviceAccountEmail",
-    "subscription",
-    "topicName",
-  ] as const;
-  const missing: string[] = required.filter((key) => !gmail[key]);
-  if (senders.length === 0) missing.push("allowedUserIds");
-  if (missing.length > 0) {
-    throw new ClientError(
-      `config.channels.gmail needs ${missing.join(", ")} to receive mail`,
-    );
-  }
 }
 
 function assertRuntimeRefs(
