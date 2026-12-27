@@ -12,6 +12,7 @@ import {
   type ActionCtx,
 } from "./_generated/server";
 import {
+  EXTRA_USAGE_CLOSE_DAY,
   EXTRA_USAGE_EARLY_CHARGE_CENTS,
   EXTRA_USAGE_MIN_CHARGE_CENTS,
   EXTRA_USAGE_RATES_EUR,
@@ -34,9 +35,6 @@ const POOL_PAGE = 100;
 const STALE_PENDING_MS = 10 * 60 * 1000;
 
 const STALE_PENDING_BATCH = 50;
-
-// The month closes on its second day, so usage core flushes around midnight is in it.
-const CLOSE_DAY = 2;
 
 const INVOICE_OUTCOMES = {
   "invoice.paid": "paid",
@@ -100,7 +98,7 @@ export const sweep = internalAction({
     const month = meterMonth(now);
     const passes = [
       { month: month, minimumCents: EXTRA_USAGE_EARLY_CHARGE_CENTS },
-      ...(new Date(now).getUTCDate() >= CLOSE_DAY
+      ...(new Date(now).getUTCDate() >= EXTRA_USAGE_CLOSE_DAY
         ? [
             {
               month: previousMonth(month),

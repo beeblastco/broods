@@ -18,6 +18,9 @@ const MONTH = /^\d{4}-\d{2}$/;
 
 export const EXTRA_USAGE_EARLY_CHARGE_CENTS = 5_000;
 
+// A month closes on the second day of the next, so usage core flushes around midnight is in it.
+export const EXTRA_USAGE_CLOSE_DAY = 2;
+
 // Stripe cannot charge a card less than this.
 export const EXTRA_USAGE_MIN_CHARGE_CENTS = 50;
 
@@ -39,11 +42,19 @@ export interface MonthUsage {
   storageGbMonths: number;
 }
 
-// Unset until the owner names the first charged month, so a deploy alone charges nobody.
 export function chargesExtraUsage(month: string): boolean {
-  const first = process.env.BROODS_EXTRA_USAGE_FIRST_MONTH ?? "";
+  const first = firstChargedMonth();
 
-  return MONTH.test(first) && month >= first;
+  return first !== null && month >= first;
+}
+
+/** The UTC day the month's unbilled extra is charged. */
+export function closeDay(month: string): string {
+  const next = new Date(
+    Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 1),
+  );
+
+  return `${next.toISOString().slice(0, 8)}${String(EXTRA_USAGE_CLOSE_DAY).padStart(2, "0")}`;
 }
 
 export function extraCents(extra: ResourceCaps): ResourceCaps {
@@ -95,6 +106,13 @@ export async function extraUsageState(
   if (org?.plan !== "pro") return "off";
 
   return (await extraUsagePaused(ctx, org.ownerAuthId)) ? "paused" : "on";
+}
+
+// Unset until the owner names the first charged month, so a deploy alone charges nobody.
+export function firstChargedMonth(): string | null {
+  const first = process.env.BROODS_EXTRA_USAGE_FIRST_MONTH ?? "";
+
+  return MONTH.test(first) ? first : null;
 }
 
 export function sumCents(cents: ResourceCaps): number {

@@ -1,13 +1,8 @@
 import { v } from "convex/values";
 import { internalQuery } from "../_generated/server";
 import { monthCostForEndpoints } from "../logs";
-import {
-  chargesExtraUsage,
-  EXTRA_USAGE_RATES_EUR,
-  extraUsageState,
-  sumCents,
-} from "../model/extraUsage";
-import { dueCharge } from "../model/extraUsageCharges";
+import { sumCents } from "../model/extraUsage";
+import { extraUsageView } from "../model/extraUsageCharges";
 import { limitForecast, monthPace } from "../model/monthForecast";
 import { UNIT_PRICE_EUR } from "../model/orgBilling";
 import { accountOrg } from "../model/planLimits";
@@ -73,10 +68,13 @@ export const forStage = internalQuery({
       monthCostForEndpoints(ctx, [deployment], nowMs),
     ]);
     const used = budget.pool?.totals ?? budget.totals;
-    const org = await accountOrg(ctx, accountId);
-    const state = budget.enforced ? await extraUsageState(ctx, org) : "off";
-    const due = org ? await dueCharge(ctx, org.ownerAuthId, pace.month) : null;
-    const charged = state !== "off" && chargesExtraUsage(pace.month);
+    const extra = await extraUsageView(
+      ctx,
+      await accountOrg(ctx, accountId),
+      pace.month,
+      budget.enforced,
+    );
+    const priced = extra.state !== "off" && extra.charged;
 
     return {
       month: pace.month,
@@ -89,9 +87,10 @@ export const forStage = internalQuery({
         unpricedModels: cost.unpricedModels,
       },
       extraUsage: {
-        state: state,
-        soFarEur: due ? sumCents(due.total) / 100 : 0,
-        billedEur: due ? sumCents(due.billed) / 100 : 0,
+        state: extra.state,
+        soFarEur: sumCents(extra.cents) / 100,
+        billedEur:
+          extra.charges.reduce((sum, charge) => sum + charge.cents, 0) / 100,
       },
       limits: (
         ["sandboxHours", "hostedMcpHours", "storageGb", "egressGb"] as const
@@ -103,8 +102,8 @@ export const forStage = internalQuery({
           used: used[resource],
           cap: cap,
           ...limitForecast(resource, used[resource], cap, pace),
-          extraEur: due ? due.total[resource] / 100 : 0,
-          extraRateEur: charged ? EXTRA_USAGE_RATES_EUR[resource] : null,
+          extraEur: extra.cents[resource] / 100,
+          extraRateEur: priced ? extra.ratesEur[resource] : null,
         };
       }),
     };

@@ -206,6 +206,42 @@ export declare const api: {
   };
   account: {
     budget: {
+      extraUsageForActiveOrg: FunctionReference<
+        "query",
+        "public",
+        { month?: string },
+        {
+          cents: {
+            egressGb: number;
+            hostedMcpHours: number;
+            sandboxHours: number;
+            storageGb: number;
+          };
+          charged: boolean;
+          charges: Array<{
+            cents: number;
+            day: string;
+            status: "pending" | "invoiced" | "paid" | "failed" | "void";
+          }>;
+          closesOn: string;
+          earlyChargeCents: number;
+          firstMonth: string | null;
+          quantities: {
+            egressGb: number;
+            hostedMcpHours: number;
+            sandboxHours: number;
+            storageGb: number;
+          };
+          ratesEur: {
+            egressGb: number;
+            hostedMcpHours: number;
+            sandboxHours: number;
+            storageGb: number;
+          };
+          state: "off" | "on" | "paused";
+          unpaidCents: number;
+        } | null
+      >;
       getForActiveOrg: FunctionReference<
         "query",
         "public",

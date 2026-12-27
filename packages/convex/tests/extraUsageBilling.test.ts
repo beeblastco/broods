@@ -3,7 +3,7 @@ import type { FunctionReturnType } from "convex/server";
 import { convexTest, type TestConvex } from "convex-test";
 import Stripe from "stripe";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { components, internal } from "../_generated/api";
+import { api, components, internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { purgeUser } from "../model/cascade";
 import { extraUsagePaused } from "../model/extraUsage";
@@ -53,9 +53,14 @@ const stripe = vi.hoisted(() => ({
   planCards: {} as Record<string, string | null>,
 }));
 
+const caller = vi.hoisted(() => ({ authId: "auth_payer" }));
+
 vi.mock("../auth", () => ({
   authKit: {
-    getAuthUser: async () => ({ id: "auth_payer", email: "payer@example.com" }),
+    getAuthUser: async () => ({
+      id: caller.authId,
+      email: `${caller.authId}@example.com`,
+    }),
     registerRoutes: () => undefined,
   },
 }));
@@ -134,6 +139,10 @@ type T = TestConvex<typeof schema>;
 
 type Bill = FunctionReturnType<typeof internal.account.bill.forStage>;
 
+type Page = FunctionReturnType<
+  typeof api.account.budget.extraUsageForActiveOrg
+>;
+
 interface SeededOrg {
   orgId: Id<"orgs">;
   accountId: Id<"accounts">;
@@ -156,6 +165,7 @@ afterEach(() => {
   stripe.finalized.length = 0;
   stripe.failNext = null;
   stripe.planCards = {};
+  caller.authId = PAYER;
 });
 
 test("an owner with two organizations gets one invoice for the pooled part above the included amount", async () => {
@@ -551,6 +561,122 @@ test("the bill names no price for extra usage on Hobby or before the first charg
   expect(extraOf(onHobby)).toEqual(noPrice);
 });
 
+test("the Billing page is told the extra per resource, the early charge and its day, and when the rest is charged", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 600 });
+  await sweepAt(t, FEB_10);
+  await recordAt(t, FEB_20, accountId, {
+    egressGb: 100,
+    sandboxVcpuSeconds: 21.2 * 3600,
+    sandboxGbSeconds: 21.2 * 3600 * 2,
+  });
+
+  const extra = await pageAt(t, FEB_20);
+
+  expect(extra).toMatchObject({
+    state: "on",
+    charged: true,
+    firstMonth: "2027-02",
+    cents: {
+      sandboxHours: 64,
+      hostedMcpHours: 0,
+      storageGb: 0,
+      egressGb: 7_000,
+    },
+    ratesEur: {
+      sandboxHours: 0.2,
+      hostedMcpHours: 0.1,
+      storageGb: 0.05,
+      egressGb: 0.1,
+    },
+    earlyChargeCents: 5_000,
+    charges: [{ cents: 6_000, day: "2027-02-10", status: "invoiced" }],
+    closesOn: "2027-03-02",
+    unpaidCents: 0,
+  });
+  expect(extra?.quantities.egressGb).toBe(700);
+  expect(extra?.quantities.sandboxHours).toBeCloseTo(3.2);
+});
+
+test("before the first charged month the Billing page is told the start, the extra use and no amount", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, JAN_10, accountId, { egressGb: INCLUDED_EGRESS + 600 });
+
+  const january = await pageAt(t, JAN_10);
+  vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "");
+  const unset = await pageAt(t, JAN_10);
+
+  expect(january).toMatchObject({
+    state: "on",
+    charged: false,
+    firstMonth: "2027-02",
+    quantities: { egressGb: 600 },
+    cents: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
+    charges: [],
+    closesOn: "2027-02-02",
+  });
+  expect(unset).toMatchObject({
+    state: "on",
+    charged: false,
+    firstMonth: null,
+  });
+});
+
+test("an unpaid charge and the charges' days are shown to the owner, not to a member", async () => {
+  const t = await billingTest();
+  const { accountId, orgId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+  await sweepAt(t, MAR_2);
+  await deliver(t, "invoice.payment_failed", (await charges(t))[0]?._id);
+  await t.run(async (ctx) => {
+    const memberId = await ctx.db.insert("users", {
+      authId: "auth_member",
+      email: "member@example.com",
+      name: "member",
+      plan: "free",
+      activeOrgId: orgId,
+    });
+    await ctx.db.insert("orgMembers", {
+      orgId: orgId,
+      userId: memberId,
+      role: "admin",
+      createdAt: JAN_10,
+    });
+  });
+
+  const owner = await pageAt(t, FEB_20, "2027-02");
+  caller.authId = "auth_member";
+  const member = await pageAt(t, FEB_20, "2027-02");
+
+  expect(owner).toMatchObject({
+    state: "paused",
+    charges: [{ cents: 150, day: "2027-03-02", status: "failed" }],
+    unpaidCents: 150,
+  });
+  expect(member).toMatchObject({
+    state: "paused",
+    charges: [],
+    unpaidCents: 0,
+  });
+});
+
+test("a self-hosted install is told extra usage is off", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "false");
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 600 });
+
+  expect(await pageAt(t, FEB_20)).toMatchObject({
+    state: "off",
+    charged: false,
+    quantities: { egressGb: 0 },
+    cents: { egressGb: 0 },
+    charges: [],
+  });
+});
+
 test("an invoice of another kind changes no charge", async () => {
   const t = await billingTest();
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");
@@ -666,6 +792,17 @@ async function ownerRow(
   if (!user) throw new Error("the owner is not seeded");
 
   return user;
+}
+
+async function pageAt(t: T, now: number, month?: string): Promise<Page> {
+  vi.useFakeTimers({ now: now });
+  const page = await t.query(
+    api.account.budget.extraUsageForActiveOrg,
+    month ? { month: month } : {},
+  );
+  vi.useRealTimers();
+
+  return page;
 }
 
 async function paused(t: T): Promise<boolean> {

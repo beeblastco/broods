@@ -1,11 +1,17 @@
 import { internal } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import {
   chargesExtraUsage,
+  closeDay,
+  EXTRA_USAGE_EARLY_CHARGE_CENTS,
   EXTRA_USAGE_MIN_CHARGE_CENTS,
+  EXTRA_USAGE_RATES_EUR,
   extraCents,
   extraQuantities,
+  type ExtraUsageState,
+  extraUsageState,
+  firstChargedMonth,
   NO_EXTRA_USAGE,
   sumCents,
   unbilledCents,
@@ -13,11 +19,35 @@ import {
 import { PLAN_LIMITS, type ResourceCaps } from "./planLimits";
 import { meterHours, meterMonth } from "./pricing";
 
-/** Cents per resource: the month's extra, what charges hold of it, and the rest in `cents`. */
 export interface DueCharge {
-  billed: ResourceCaps;
   cents: ResourceCaps;
   sequence: number;
+}
+
+/** What the Billing page and the bill show of an owner's month. Cents are 0 while not charged. */
+export interface ExtraUsageView {
+  state: ExtraUsageState;
+  /** Null while no first charged month is set. */
+  firstMonth: string | null;
+  charged: boolean;
+  /** Hours and GB past the included amounts. */
+  quantities: ResourceCaps;
+  cents: ResourceCaps;
+  ratesEur: ResourceCaps;
+  earlyChargeCents: number;
+  charges: Array<{
+    cents: number;
+    day: string;
+    status: Doc<"extraUsageCharges">["status"];
+  }>;
+  closesOn: string;
+  unpaidCents: number;
+}
+
+interface MonthExtra {
+  billed: ResourceCaps;
+  charges: Array<Doc<"extraUsageCharges">>;
+  quantities: ResourceCaps;
   total: ResourceCaps;
 }
 
@@ -28,45 +58,51 @@ export async function dueCharge(
   month: string,
 ): Promise<DueCharge | null> {
   if (!chargesExtraUsage(month)) return null;
-  const pool = await ctx.db
-    .query("usagePools")
-    .withIndex("by_ownerAuthId_and_month", (q) =>
-      q.eq("ownerAuthId", ownerAuthId).eq("month", month),
-    )
-    .unique();
-  if (!pool) return null;
-  const total = extraCents(
-    extraQuantities(
-      {
-        ...meterHours(pool),
-        egressGb: pool.egressGb,
-        storageGbMonths: pool.storageGbMonths,
-      },
-      PLAN_LIMITS.pro.caps,
-      month,
-    ),
-  );
-  const charges = await ctx.db
-    .query("extraUsageCharges")
-    .withIndex("by_ownerAuthId_and_month", (q) =>
-      q.eq("ownerAuthId", ownerAuthId).eq("month", month),
-    )
-    .collect();
-  const billed = charges.reduce<ResourceCaps>(
-    (sum, charge) => ({
-      sandboxHours: sum.sandboxHours + charge.cents.sandboxHours,
-      hostedMcpHours: sum.hostedMcpHours + charge.cents.hostedMcpHours,
-      storageGb: sum.storageGb + charge.cents.storageGb,
-      egressGb: sum.egressGb + charge.cents.egressGb,
-    }),
-    NO_EXTRA_USAGE,
-  );
+  const extra = await monthExtra(ctx, ownerAuthId, month);
 
   return {
-    billed: billed,
-    cents: unbilledCents(total, billed),
-    sequence: charges.length + 1,
-    total: total,
+    cents: unbilledCents(extra.total, extra.billed),
+    sequence: extra.charges.length + 1,
+  };
+}
+
+export async function extraUsageView(
+  ctx: QueryCtx,
+  org: Doc<"orgs"> | null,
+  month: string,
+  enforced: boolean,
+): Promise<ExtraUsageView> {
+  const charged = enforced && chargesExtraUsage(month);
+  const extra =
+    enforced && org ? await monthExtra(ctx, org.ownerAuthId, month) : null;
+  const unpaid =
+    enforced && org
+      ? await ctx.db
+          .query("extraUsageCharges")
+          .withIndex("by_ownerAuthId_and_status", (q) =>
+            q.eq("ownerAuthId", org.ownerAuthId).eq("status", "failed"),
+          )
+          .collect()
+      : [];
+
+  return {
+    state: enforced ? await extraUsageState(ctx, org) : "off",
+    firstMonth: firstChargedMonth(),
+    charged: charged,
+    quantities: extra?.quantities ?? NO_EXTRA_USAGE,
+    cents: charged && extra ? extra.total : NO_EXTRA_USAGE,
+    ratesEur: EXTRA_USAGE_RATES_EUR,
+    earlyChargeCents: EXTRA_USAGE_EARLY_CHARGE_CENTS,
+    charges: (extra?.charges ?? []).map((charge) => ({
+      cents: sumCents(charge.cents),
+      day: new Date(charge.createdAt).toISOString().slice(0, 10),
+      status: charge.status,
+    })),
+    closesOn: closeDay(month),
+    unpaidCents: unpaid.reduce(
+      (sum, charge) => sum + sumCents(charge.cents),
+      0,
+    ),
   };
 }
 
@@ -120,4 +156,50 @@ export function previousMonth(month: string): string {
   )
     .toISOString()
     .slice(0, 7);
+}
+
+// Against Pro's included amounts, whether or not the month is charged.
+async function monthExtra(
+  ctx: QueryCtx,
+  ownerAuthId: string,
+  month: string,
+): Promise<MonthExtra> {
+  const pool = await ctx.db
+    .query("usagePools")
+    .withIndex("by_ownerAuthId_and_month", (q) =>
+      q.eq("ownerAuthId", ownerAuthId).eq("month", month),
+    )
+    .unique();
+  const quantities = pool
+    ? extraQuantities(
+        {
+          ...meterHours(pool),
+          egressGb: pool.egressGb,
+          storageGbMonths: pool.storageGbMonths,
+        },
+        PLAN_LIMITS.pro.caps,
+        month,
+      )
+    : NO_EXTRA_USAGE;
+  const charges = await ctx.db
+    .query("extraUsageCharges")
+    .withIndex("by_ownerAuthId_and_month", (q) =>
+      q.eq("ownerAuthId", ownerAuthId).eq("month", month),
+    )
+    .collect();
+
+  return {
+    billed: charges.reduce<ResourceCaps>(
+      (sum, charge) => ({
+        sandboxHours: sum.sandboxHours + charge.cents.sandboxHours,
+        hostedMcpHours: sum.hostedMcpHours + charge.cents.hostedMcpHours,
+        storageGb: sum.storageGb + charge.cents.storageGb,
+        egressGb: sum.egressGb + charge.cents.egressGb,
+      }),
+      NO_EXTRA_USAGE,
+    ),
+    charges: charges,
+    quantities: quantities,
+    total: extraCents(quantities),
+  };
 }
