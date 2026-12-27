@@ -95,10 +95,7 @@ interface ProcessOutput {
 
 export class HarnessShellProcess {
   readonly #executor: HarnessShellExecutor;
-  readonly #reader: HarnessShellExecutor;
   readonly #root: string;
-  readonly #stdout: ProcessOutput;
-  readonly #stderr: ProcessOutput;
   readonly #ended: Promise<{ exitCode: number }>;
   readonly #abortSignal: AbortSignal | undefined;
   #waitPromise: Promise<{ exitCode: number }> | undefined;
@@ -114,17 +111,19 @@ export class HarnessShellProcess {
     options: HarnessShellProcessOptions,
   ) {
     this.#executor = executor;
-    this.#reader = resendingReader(executor, options.abortSignal);
     this.#root = root;
     this.#abortSignal = options.abortSignal;
     if (options.stdin) this.stdin = processInputStream(executor, root);
-    this.#stdout = processOutput(this.#reader, `${root}.stdout`);
-    this.#stderr = processOutput(this.#reader, `${root}.stderr`);
-    this.stdout = this.#stdout.stream;
-    this.stderr = this.#stderr.stream;
-    this.#ended = this.#follow();
-    // A caller may read only the streams, which carry the same failure.
-    void this.#ended.catch(() => {});
+    const reader = resendingReader(executor, options.abortSignal);
+    const stdout = processOutput(reader, `${root}.stdout`);
+    const stderr = processOutput(reader, `${root}.stderr`);
+    this.stdout = stdout.stream;
+    this.stderr = stderr.stream;
+    this.#ended = followProcess(reader, root, stdout, stderr);
+    // In the background, so a sandbox out of reach does not hold up the error.
+    void this.#ended
+      .catch(() => this.kill().then(() => this.#removeFiles()))
+      .catch(() => {});
   }
 
   static async start(
@@ -236,33 +235,6 @@ export class HarnessShellProcess {
     return result;
   }
 
-  async #follow(): Promise<{ exitCode: number }> {
-    const outputs = [this.#stdout, this.#stderr];
-    try {
-      for (;;) {
-        const look = await this.#look();
-        const ended = look.state !== "running";
-        await Promise.all([
-          this.#stdout.take(look.stdout, ended),
-          this.#stderr.take(look.stderr, ended),
-        ]);
-        if (ended) {
-          for (const output of outputs) output.close();
-
-          return { exitCode: look.exitCode };
-        }
-        await delay(PROCESS_POLL_INTERVAL_MS);
-      }
-    } catch (error) {
-      for (const output of outputs) output.fail(error);
-      // In the background, so a sandbox out of reach does not hold up the error.
-      void this.kill()
-        .then(() => this.#removeFiles())
-        .catch(() => {});
-      throw error;
-    }
-  }
-
   async #kill(): Promise<void> {
     const q = shellQuote;
     const result = await this.#executor.exec(
@@ -283,61 +255,6 @@ export class HarnessShellProcess {
         shellQuote(`${this.#root}.${extension}`),
       ).join(" ")}`,
     );
-  }
-
-  /** One exec that waits for news where it may. */
-  async #look(): Promise<ProcessLook> {
-    const q = shellQuote;
-    const exit = q(`${this.#root}.exit`);
-    const outputs = [
-      { fd: 5, ...this.#stdout.next() },
-      { fd: 6, ...this.#stderr.next() },
-    ];
-    const tick = PROCESS_POLL_INTERVAL_MS / 1000;
-    const waitTicks = this.#executor.parallel ? LOOK_WAIT_TICKS : 0;
-    const script = [
-      ...(waitTicks > 0 ? ["exec 9<> <(:)"] : []),
-      ...outputs.flatMap(({ fd, path, offset }) => [
-        // Opening a FIFO would block, and a directory would read as no output.
-        `if [ -p ${path} ] || [ -d ${path} ]; then exit 45; fi`,
-        `exec ${fd}< ${path}`,
-        ...(offset > 0 ? [`dd bs=1 skip=${offset} count=0 <&${fd}`] : []),
-      ]),
-      `[ -s ${q(`${this.#root}.pid`)} ] && read -r pid < ${q(`${this.#root}.pid`)}`,
-      // Whether a stream has a byte past its offset; asking takes that byte, so a yes is kept.
-      `has() { [ -n "\${new[$1]}" ] || { IFS= read -r -d '' -n 1 -u "$1" && new[$1]=1; }; }`,
-      "ticks=0",
-      "while",
-      // The exit code lands before `.running` goes, so it is read last and never while empty.
-      `  if [ ! -s ${exit} ] && [ -f ${q(`${this.#root}.running`)} ] && { [ -z "$pid" ] || kill -0 "$pid"; }; then state=running`,
-      `  elif [ -s ${exit} ]; then read -r code < ${exit}; state="done $code"`,
-      "  else state=unknown; fi",
-      `  [ "$state" = running ] && [ "$ticks" -lt ${waitTicks} ] && ! has 5 && ! has 6`,
-      "do",
-      "  ticks=$((ticks + 1))",
-      // Past 128 is the timeout; anything else means this shell cannot wait on its own.
-      `  read -t ${tick} -u 9; [ $? -gt 128 ] || sleep ${tick}`,
-      "done",
-      'echo "$state"',
-      ...outputs.map(
-        ({ fd, path, offset }) =>
-          `if has ${fd}; then tail -c +${offset + 1} ${path} | head -c ${LOOK_STREAM_BYTES} | base64 | tr -d '\\n'; fi; echo`,
-      ),
-    ].join("\n");
-    const result = await this.#reader.exec(`bash -c ${q(script)} 2>/dev/null`);
-    if (result.exitCode !== 0) {
-      throw shellProcessError("inspect command", result);
-    }
-    const [status = "", stdout = "", stderr = ""] = result.stdout.split("\n");
-    const [state, code = ""] = status.trim().split(" ");
-    const exitCode = Number.parseInt(code, 10);
-
-    return {
-      state: state === "running" || state === "done" ? state : "unknown",
-      exitCode: Number.isFinite(exitCode) ? exitCode : 1,
-      stdout: new Uint8Array(Buffer.from(stdout, "base64")),
-      stderr: new Uint8Array(Buffer.from(stderr, "base64")),
-    };
   }
 }
 
@@ -370,6 +287,95 @@ export async function readHarnessStream(
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Hands the streams on until the command ends; a failure fails both streams too. */
+async function followProcess(
+  reader: HarnessShellExecutor,
+  root: string,
+  stdout: ProcessOutput,
+  stderr: ProcessOutput,
+): Promise<{ exitCode: number }> {
+  const outputs = [stdout, stderr];
+  try {
+    for (;;) {
+      const look = await lookAtProcess(reader, root, stdout, stderr);
+      const ended = look.state !== "running";
+      await Promise.all([
+        stdout.take(look.stdout, ended),
+        stderr.take(look.stderr, ended),
+      ]);
+      if (ended) {
+        for (const output of outputs) output.close();
+
+        return { exitCode: look.exitCode };
+      }
+      await delay(PROCESS_POLL_INTERVAL_MS);
+    }
+  } catch (error) {
+    for (const output of outputs) output.fail(error);
+    throw error;
+  }
+}
+
+/** One exec that waits for news where it may. */
+async function lookAtProcess(
+  reader: HarnessShellExecutor,
+  root: string,
+  stdout: ProcessOutput,
+  stderr: ProcessOutput,
+): Promise<ProcessLook> {
+  const q = shellQuote;
+  const exit = q(`${root}.exit`);
+  const outputs = [
+    { fd: 5, ...stdout.next() },
+    { fd: 6, ...stderr.next() },
+  ];
+  const tick = PROCESS_POLL_INTERVAL_MS / 1000;
+  const waitTicks = reader.parallel ? LOOK_WAIT_TICKS : 0;
+  const script = [
+    ...(waitTicks > 0 ? ["exec 9<> <(:)"] : []),
+    ...outputs.flatMap(({ fd, path, offset }) => [
+      // Opening a FIFO would block, and a directory would read as no output.
+      `if [ -p ${path} ] || [ -d ${path} ]; then exit 45; fi`,
+      `exec ${fd}< ${path}`,
+      ...(offset > 0 ? [`dd bs=1 skip=${offset} count=0 <&${fd}`] : []),
+    ]),
+    `[ -s ${q(`${root}.pid`)} ] && read -r pid < ${q(`${root}.pid`)}`,
+    // Whether a stream has a byte past its offset; asking takes that byte, so a yes is kept.
+    `has() { [ -n "\${new[$1]}" ] || { IFS= read -r -d '' -n 1 -u "$1" && new[$1]=1; }; }`,
+    "ticks=0",
+    "while",
+    // The exit code lands before `.running` goes, so it is read last and never while empty.
+    `  if [ ! -s ${exit} ] && [ -f ${q(`${root}.running`)} ] && { [ -z "$pid" ] || kill -0 "$pid"; }; then state=running`,
+    `  elif [ -s ${exit} ]; then read -r code < ${exit}; state="done $code"`,
+    "  else state=unknown; fi",
+    `  [ "$state" = running ] && [ "$ticks" -lt ${waitTicks} ] && ! has 5 && ! has 6`,
+    "do",
+    "  ticks=$((ticks + 1))",
+    // Past 128 is the timeout; anything else means this shell cannot wait on its own.
+    `  read -t ${tick} -u 9; [ $? -gt 128 ] || sleep ${tick}`,
+    "done",
+    'echo "$state"',
+    ...outputs.map(
+      ({ fd, path, offset }) =>
+        `if has ${fd}; then tail -c +${offset + 1} ${path} | head -c ${LOOK_STREAM_BYTES} | base64 | tr -d '\\n'; fi; echo`,
+    ),
+  ].join("\n");
+  const result = await reader.exec(`bash -c ${q(script)} 2>/dev/null`);
+  if (result.exitCode !== 0) {
+    throw shellProcessError("inspect command", result);
+  }
+  const [status = "", out = "", err = ""] = result.stdout.split("\n");
+  const [state, code = ""] = status.trim().split(" ");
+  const exitCode = Number.parseInt(code, 10);
+
+  return {
+    state: state === "running" || state === "done" ? state : "unknown",
+    exitCode: Number.isFinite(exitCode) ? exitCode : 1,
+    stdout: new Uint8Array(Buffer.from(out, "base64")),
+    stderr: new Uint8Array(Buffer.from(err, "base64")),
+  };
 }
 
 /** Hands one spooled output file on as a stream, from the bytes each look brings back. */
@@ -477,6 +483,7 @@ function resendingReader(
   abortSignal: AbortSignal | undefined,
 ): HarnessShellExecutor {
   return {
+    ...executor,
     exec: async function (command, options) {
       const giveUpAt = Date.now() + READ_RETRY_BUDGET_MS;
       for (;;) {
