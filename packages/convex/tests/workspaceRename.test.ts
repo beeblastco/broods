@@ -3,7 +3,7 @@ import {
   copyS3Object,
   findS3Object,
   headS3Object,
-  readS3Bytes,
+  readS3Object,
   type S3ObjectInfo,
 } from "../model/s3";
 import { renameWorkspacePath } from "../model/workspaceFs";
@@ -45,7 +45,7 @@ const info = vi.hoisted(() => (key: string): S3ObjectInfo => {
 });
 
 vi.mock("../model/s3", async (importOriginal) => ({
-  forEachS3: (await importOriginal<typeof import("../model/s3")>()).forEachS3,
+  ...(await importOriginal<typeof import("../model/s3")>()),
   copyS3Object: vi.fn(
     async (_from: string, source: string, _to: string, key: string) => {
       spendWrite();
@@ -77,9 +77,10 @@ vi.mock("../model/s3", async (importOriginal) => ({
       ...heads.get(key),
     };
   }),
-  readS3Bytes: vi.fn(async (_bucket: string, key: string) =>
-    new TextEncoder().encode(objects.get(key)?.replace("-1", "")),
-  ),
+  readS3Object: vi.fn(async (_bucket: string, key: string) => ({
+    bytes: new TextEncoder().encode(objects.get(key)?.replace("-1", "")),
+    etag: info(key).etag,
+  })),
 }));
 
 const REF = { accountId: "account_a", workspaceId: "workspace_a" };
@@ -91,7 +92,7 @@ beforeEach(() => {
   heads.clear();
   store.lastModified = "before";
   store.hasETags = true;
-  vi.mocked(readS3Bytes).mockClear();
+  vi.mocked(readS3Object).mockClear();
 });
 
 test.each<{
@@ -245,7 +246,7 @@ test("a file too large to read twice is refused when its ETag differs", async ()
     "y already exists with the same size, maybe from a move that was cut off",
   );
 
-  expect(readS3Bytes).not.toHaveBeenCalled();
+  expect(readS3Object).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -341,6 +342,43 @@ test("a file is not dropped for an equal one in a store that sends no ETag", asy
   expect(files()).toEqual({ x: "same", y: "same" });
 });
 
+test("an edit made while a file is being copied is kept", async () => {
+  fill({ x: "old" });
+  vi.mocked(copyS3Object).mockImplementationOnce(async () => {
+    fill({ x: "new", y: "old" });
+  });
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "x or its copy changed during the move",
+  );
+
+  expect(files()).toEqual({ x: "new", y: "old" });
+});
+
+test("an edit between the check and the copy stops the move, and the next try ends it", async () => {
+  fill({ x: "old" });
+  vi.mocked(copyS3Object).mockImplementationOnce(async () => {
+    fill({ x: "new", y: "new" });
+  });
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "Check both paths before you try again",
+  );
+  expect(files()).toEqual({ x: "new", y: "new" });
+
+  await renameWorkspacePath(REF, "x", "y");
+  expect(files()).toEqual({ y: "new" });
+});
+
+test("a file moves in a store that sends no ETag", async () => {
+  store.hasETags = false;
+  fill({ x: "same" });
+
+  await renameWorkspacePath(REF, "x", "y");
+
+  expect(files()).toEqual({ y: "same" });
+});
+
 test("an upload that rewrites a folder marker during the move does not stop it", async () => {
   fill({ "a/x.txt": "x", "a/z/": "", "b/z/": "" });
   vi.mocked(copyS3Object).mockImplementationOnce(async () => {
@@ -360,7 +398,7 @@ test("a file already copied is only deleted, and not read when its ETag says so"
   await renameWorkspacePath(REF, "x", "y");
 
   expect(files()).toEqual({ y: "same" });
-  expect(readS3Bytes).not.toHaveBeenCalled();
+  expect(readS3Object).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -392,7 +430,33 @@ test("an equal copy with another ETag is read once, before the move", async () =
   await renameWorkspacePath(REF, "a", "b");
 
   expect(files()).toEqual({ "b/x.txt": "same" });
-  expect(readS3Bytes).toHaveBeenCalledTimes(2);
+  expect(readS3Object).toHaveBeenCalledTimes(2);
+});
+
+test("a file that is equal only while it is read is not taken for a copy", async () => {
+  fill({ x: "one", y: "two" });
+  const one = { bytes: new TextEncoder().encode("one"), etag: "etag-one" };
+  vi.mocked(readS3Object).mockResolvedValueOnce(one).mockResolvedValueOnce(one);
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "y already exists",
+  );
+
+  expect(files()).toEqual({ x: "one", y: "two" });
+});
+
+test("a file of unknown size is refused before anything moves", async () => {
+  fill({ x: "x" });
+  vi.mocked(findS3Object).mockResolvedValueOnce({
+    key: `${ROOT}x`,
+    lastModified: "before",
+  });
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "x is over 5 GiB",
+  );
+
+  expect(files()).toEqual({ x: "x" });
 });
 
 test("a folder can move up onto a name that a file beside it also has", async () => {

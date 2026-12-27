@@ -164,9 +164,45 @@ test("a move to a path of 400 folders looks them up a few at a time", async () =
 
   await renameWorkspacePath(REF, "x.txt", `${"d/".repeat(400)}x.txt`);
 
-  // 16 for the folders, and two each for the file to move and its new name.
-  expect(peak).toBe(20);
+  expect(peak).toBe(16);
   expect(bucket.has(`${root}${"d/".repeat(400)}x.txt`)).toBe(true);
+});
+
+test("no lookup runs or starts after a refused one has ended the move", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  bucket.set(`${root}x.txt`, new Uint8Array(1));
+  let running = 0;
+  mockSend.mockImplementation(async (command) => {
+    if (
+      command instanceof ListObjectsV2Command &&
+      command.input.Prefix === `${root}x.txt`
+    )
+      throw new Error("Forbidden");
+    running += 1;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    running -= 1;
+
+    return send(command);
+  });
+
+  await expect(
+    renameWorkspacePath(REF, "x.txt", `${"d/".repeat(400)}x.txt`),
+  ).rejects.toThrow("Forbidden");
+
+  expect(running).toBe(0);
+  const calls = mockSend.mock.calls.length;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(mockSend).toHaveBeenCalledTimes(calls);
+});
+
+test("a file of unknown size is not downloaded", async () => {
+  mockSend.mockImplementation(async (command) =>
+    command instanceof ListObjectsV2Command
+      ? { Contents: [{ Key: command.input.Prefix }] }
+      : send(command),
+  );
+
+  await expect(readWorkspaceFile(REF, "x.txt")).rejects.toThrow("over 512 KiB");
 });
 
 test("a missing file is a client error, not a crash", async () => {

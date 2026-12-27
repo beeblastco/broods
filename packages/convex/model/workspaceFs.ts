@@ -6,6 +6,7 @@ import { internal } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
 import { assumeScopedS3Credentials, type S3Access } from "./aws";
 import {
+  bareETag,
   copyS3Object,
   deleteS3Object,
   deleteS3Prefix,
@@ -16,6 +17,7 @@ import {
   headS3Object,
   listS3Prefix,
   readS3Bytes,
+  readS3Object,
   s3ObjectExists,
   s3ObjectSize,
   writeS3Object,
@@ -188,15 +190,33 @@ export async function renameWorkspacePath(
   const sourceAbove = new Set(foldersOf(sourceKey, target.prefix));
   // The source already sits below the others, so a file of that name is no new clash.
   const newAbove = above.filter((key) => !sourceAbove.has(key));
-  const [sources, taken, existing] = await Promise.all([
-    objectsAt(target, sourceKey),
-    objectsAt(target, destinationKey),
-    existingKeys(target, [
-      ...newAbove,
-      ...(target.prefix ? [target.prefix] : []),
-      ...above.map((key) => `${key}/`),
-    ]),
-  ]);
+  const sources = new Map<string, S3ObjectInfo>();
+  const taken = new Map<string, S3ObjectInfo>();
+  const existing = new Set<string>();
+  await forEachS3(
+    [
+      { key: sourceKey, below: sources },
+      { key: destinationKey, below: taken },
+      ...[
+        ...newAbove,
+        ...(target.prefix ? [target.prefix] : []),
+        ...above.map((key) => `${key}/`),
+      ].map((key) => ({ key: key, below: undefined })),
+    ],
+    async ({ key, below }): Promise<void> => {
+      const object = await findS3Object(target.bucket, key, target.access);
+      if (!below) {
+        if (object) existing.add(key);
+
+        return;
+      }
+      for (const found of [
+        ...(await listS3Prefix(target.bucket, `${key}/`, target.access)),
+        ...(object ? [object] : []),
+      ])
+        below.set(found.key, found);
+    },
+  );
   if (sources.size === 0)
     throw new ClientError("Workspace path not found", "not_found");
   const moves = [...sources.values()].map((from) => ({
@@ -215,7 +235,7 @@ export async function renameWorkspacePath(
     );
   }
   const tooLarge = moves.find(
-    ({ from }) => (from.size ?? 0) > MAX_COPIED_BYTES,
+    ({ from }) => (from.size ?? Infinity) > MAX_COPIED_BYTES,
   );
   if (tooLarge)
     throw new ClientError(
@@ -262,9 +282,8 @@ export async function renameWorkspacePath(
         target.access,
       );
       marked.add(to);
-    } else {
-      await assertUnchanged(target, from, copy);
     }
+    await assertUnchanged(target, from, copy);
     await deleteS3Object(target.bucket, from.key, target.access);
   }
 
@@ -354,44 +373,33 @@ export async function workspaceFileDownloadUrl(
   return await getS3ObjectUrl(target.bucket, key, {}, target.access);
 }
 
-/** The last look before `from` is deleted for its equal `copy`: throws when either one changed. */
+/**
+ * The last look before `from` is deleted: throws when it changed, or the equal `copy` that was
+ * there before the move.
+ */
 async function assertUnchanged(
   target: WorkspaceFsTarget,
   from: S3ObjectInfo,
-  copy: S3ObjectInfo,
+  copy: S3ObjectInfo | undefined,
 ): Promise<void> {
   const heads: HeadObjectCommandOutput[] = [];
   // The one to delete comes last, so that nothing runs between its look and its delete.
-  for (const file of [copy, from]) {
+  for (const file of copy ? [copy, from] : [from]) {
     const head = await headS3Object(target.bucket, file.key, target.access);
     if (
       !head ||
       head.ContentLength !== file.size ||
       // An upload rewrites the empty markers above it, which changes nothing in them.
-      (!isFolderMarker(file) && head.ETag?.replaceAll('"', "") !== file.etag) ||
+      (!isFolderMarker(file) && bareETag(head.ETag) !== file.etag) ||
       // The ETag says nothing about the headers.
       (!isFolderMarker(from) && !hasSameHeaders(heads[0] ?? head, head))
     )
       throw new ClientError(
-        `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
+        `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both paths before you try again`,
         "conflict",
       );
     heads.push(head);
   }
-}
-
-/** The ones of `keys` that hold an object. */
-async function existingKeys(
-  target: WorkspaceFsTarget,
-  keys: string[],
-): Promise<Set<string>> {
-  const existing = new Set<string>();
-  await forEachS3(keys, async (key): Promise<void> => {
-    if (await findS3Object(target.bucket, key, target.access))
-      existing.add(key);
-  });
-
-  return existing;
 }
 
 /** The first taken path a move would overwrite, or need as a folder where a file is, or reverse. */
@@ -456,41 +464,27 @@ async function isSameFile(
   if (a.etag !== b.etag) {
     // The ETag alone cannot tell: a file uploaded in parts gets another one when copied.
     if (a.size > MAX_COMPARED_BYTES) return false;
-    const [left, right] = await Promise.all(
-      [a, b].map(({ key }) => readS3Bytes(target.bucket, key, target.access)),
-    );
-    if (Buffer.compare(left!, right!) !== 0) return false;
+    const left = await readS3Object(target.bucket, a.key, target.access);
+    const right = await readS3Object(target.bucket, b.key, target.access);
+    // Bytes of another version say nothing about the listed one.
+    if (left.etag !== a.etag || right.etag !== b.etag) return false;
+    if (Buffer.compare(left.bytes, right.bytes) !== 0) return false;
   }
-  const [left, right] = await Promise.all(
-    [a, b].map(({ key }) => headS3Object(target.bucket, key, target.access)),
-  );
 
-  return hasSameHeaders(left, right);
+  return hasSameHeaders(
+    await headS3Object(target.bucket, a.key, target.access),
+    await headS3Object(target.bucket, b.key, target.access),
+  );
 }
 
 function hasSameHeaders(
-  a: HeadObjectCommandOutput | null | undefined,
-  b: HeadObjectCommandOutput | null | undefined,
+  a: HeadObjectCommandOutput | null,
+  b: HeadObjectCommandOutput | null,
 ): boolean {
   return (
     a?.ContentType === b?.ContentType &&
     a?.ContentEncoding === b?.ContentEncoding &&
     a?.Metadata?.["file-permissions"] === b?.Metadata?.["file-permissions"]
-  );
-}
-
-/** The file at `key` and everything in the folder of that name. */
-async function objectsAt(
-  target: WorkspaceFsTarget,
-  key: string,
-): Promise<Map<string, S3ObjectInfo>> {
-  const [file, below] = await Promise.all([
-    findS3Object(target.bucket, key, target.access),
-    listS3Prefix(target.bucket, `${key}/`, target.access),
-  ]);
-
-  return new Map(
-    [...below, ...(file ? [file] : [])].map((object) => [object.key, object]),
   );
 }
 
