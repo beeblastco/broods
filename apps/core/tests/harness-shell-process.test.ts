@@ -72,6 +72,40 @@ describe("harness shell process", () => {
     expect(sandbox.killed).toBe(false);
   });
 
+  test("answers a kill with its exit code, also when a look found no process halfway", async () => {
+    const lookedHalfway = Promise.withResolvers<void>();
+    let looks = 0;
+    let killed = false;
+    let killing = false;
+    const process = await HarnessShellProcess.start({
+      executor: {
+        exec: async (command) => {
+          if (command.includes("kill -TERM")) {
+            killing = true;
+            await lookedHalfway.promise;
+            killed = true;
+          }
+          if (!isHarnessLook(command))
+            return { exitCode: 0, stdout: "", stderr: "" };
+          looks += 1;
+          if (killing) lookedHalfway.resolve();
+          const state = killed ? "done 143" : killing ? "unknown" : "running";
+
+          return { exitCode: 0, stdout: `${state}\n0\n0\n\n\n`, stderr: "" };
+        },
+      },
+      command: "sleep 60",
+      workingDirectory: "/",
+    });
+    const waited = process.wait();
+    await process.kill();
+
+    expect(await waited).toEqual({ exitCode: 143 });
+    const looksAtEnd = looks;
+    await Bun.sleep(100);
+    expect(looks).toBe(looksAtEnd);
+  });
+
   // skip: core launches commands with setsid, which macOS does not have
   test.skipIf(!Bun.which("setsid"))(
     "sends a kill again after one that failed",

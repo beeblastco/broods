@@ -261,6 +261,9 @@ export class HarnessShellProcess {
       await Promise.all([this.#stdoutDone, this.#stderrDone]);
       // A kill still running would write its exit file again after the cleanup.
       await this.#killPromise?.catch(() => {});
+      // A look during a kill finds no process and no exit code yet.
+      if (look.state === "unknown" && this.#killPromise)
+        look = await this.#look();
       await this.#removeFiles().catch(() => {});
 
       return { exitCode: look.exitCode };
