@@ -76,7 +76,7 @@ Every mount of a workspace, the dashboard and the files API read and write the s
 - An upload, rename or delete made while a sandbox has the workspace mounted shows up in the mount within seconds, and what the agent writes shows up in the dashboard the same way. If a mount does not share the files within 45 seconds, the change answers 503: retry it.
 - `mv`, `sed -i` and `>>` work on workspace files. A file a program opened for append cannot be mapped as shared memory (`mmap` with `MAP_SHARED`); one opened to read and write can.
 - A folder made through the dashboard or the API takes the owner and mode of the folder it is made in, so the agent can add and remove files there too.
-- A sandbox image needs the `byeol` binary and `fusermount3` on its `PATH`, and FUSE. On a `machine` that is your computer (Linux); see the [sandbox providers](sandboxes/providers.md) for the others.
+- A sandbox image needs the `file-system` binary and `fusermount3` on its `PATH`, and FUSE. On a `machine` that is your computer (Linux); see the [sandbox providers](sandboxes/providers.md) for the others.
 
 ## Partitioning
 
@@ -144,7 +144,7 @@ export const scratch = defineWorkspace({
 | GitHub issue or pull request                                                                                | closed                    | yes            |
 | Slack, Discord, Telegram, Pancake, Zalo, Linear, WhatsApp, Teams, Google Chat, Twilio, Messenger, Instagram | never, threads do not end | no             |
 
-Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, or use `shared` there. The folder is deleted for good, with its checkpoints, and a reopened conversation starts with an empty one. The dashboard Files view and the files API show the shared files and each child folder that exists, at the path it has under the root.
+Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, or use `shared` there. The folder is deleted for good, with its checkpoints, and a reopened conversation starts with an empty one. A folder that a new message is already using again is kept. The dashboard Files view and the files API show the shared files and each child folder that exists, at the path it has under the root.
 
 ## Several runs writing at once
 
@@ -161,6 +161,39 @@ Nothing locks a shared folder. When two runs save the same file at the same time
 | One agent writes and the others read         | Attach the workspace to the readers with `sandbox: null`                                                                         |
 | Several runs must write to one folder        | Tell each in its instructions to write its own file, such as `reports/<topic>.md`, and let one agent combine them afterwards     |
 | A file must be created only once             | Tell the agent to call `write` with `createOnly: true`, which fails when the file exists. It does not work on a `worker` sandbox |
+
+## When a save counts
+
+The `write` and `edit` tools, an upload over the API and any program that calls `fsync` (git and SQLite do) wait until their save counts. By default that is once it is in the deployment's bucket, so the loss of the file server and its disk takes nothing that was answered. A program that never asks, such as `echo x > file`, is not told either way.
+
+`saves: "fast"` answers once the save is on the file server's own disk, and the bucket gets it right after. Losing that disk then loses the last saves:
+
+```ts
+export const scratch = defineWorkspace({
+  name: "scratch",
+  storage: { provider: "s3", saves: "fast" }, // default: "safe"
+});
+```
+
+A safe save costs one PUT and one GET in the bucket, about $5 per million at the prices of AWS S3; saves that wait at the same time share them. How long it takes depends on how far the bucket is:
+
+| Median time                                  | safe, bucket beside it | fast, bucket beside it | safe, bucket 44 ms away | fast, bucket 44 ms away |
+| -------------------------------------------- | ---------------------- | ---------------------- | ----------------------- | ----------------------- |
+| One `fsync` in a sandbox, or one 2 KB upload | 8 ms                   | 2 ms                   | 108 ms                  | 1 ms                    |
+| The `write` tool                             | 37 ms                  | 23 ms                  | 235 ms                  | 23 ms                   |
+| The `edit` tool                              | 68 ms                  | 50 ms                  | 367 ms                  | 50 ms                   |
+| `git clone`, 2,593 files                     | 0.9 s                  | 0.8 s                  | 1.2 s                   | 0.9 s                   |
+| `npm ci`, npm cache already full             | 2.1 s                  | 2.4 s                  | 1.9 s                   | 2.1 s                   |
+| SQLite, 100 commits                          | 3.5 s                  | 0.8 s                  | 52 s                    | 0.6 s                   |
+| SQLite in WAL mode, 100 commits              | 1.4 s                  | 0.4 s                  | 19 s                    | 0.4 s                   |
+
+Measured on 2026-12-26 on one 4-core machine with MinIO, the 44 ms added by a proxy, both ways in turns (5 rounds beside it, 3 rounds away). Against S3 in Ireland from the Netherlands one save took 94 ms. `write`, `edit` and a SQLite commit each wait for several saves. Work that writes many files and waits for few of them, such as an install, costs about the same both ways. A database that commits often is what `fast` is for, or put many changes in one transaction.
+
+On a slow line a safe save can take minutes. When the bucket takes nothing at all for 30 seconds, `fsync` fails with an I/O error and the API answers 503 `service_unavailable`; it answers the same after 4 minutes without a word from the file server. The change may still arrive, as the file server goes on sending what it has, so look at the file before you send it again.
+
+Change it at any time, in code, over the API or in the workspace's settings in the dashboard: the files stay as they are, and going back to `safe` also puts everything saved before in the bucket. Private folders of a `partitioned` workspace, forks and files imported from the old storage follow the workspace.
+
+A workspace in [your own bucket](#bring-your-own-bucket) has only the fast way: a save is answered from the file server's disk and your bucket gets it after that. `saves: "safe"` is refused there with 400. `GET /v1/workspaces/{id}` tells whether every change has reached the bucket.
 
 ## Bring your own bucket
 
@@ -198,7 +231,7 @@ A workspace with `bucket` is rejected unless:
 - `bucket` is not one of the platform's own buckets.
 - `endpoint`, if set, is a public `https` URL.
 
-With `assumeRole`, the platform assumes your role and narrows the session to `bucket/prefix*`, and only the file server holds those credentials, renewed before they expire. Code in a sandbox never sees them: a sandbox only dials the file server, whatever the workspace's storage. With a `deny-all` or `restricted` network that works on `sandbox` and `worker`, and on `daytona` and `vercel` Broods adds the file server to what the sandbox may reach. A `lambda` sandbox needs `network: { mode: "allow-all" }` to use a workspace: on a closed network the first command fails after about 30 seconds and the error names the network. No access keys are stored. Deleting the workspace leaves its files in your bucket. With `isolation`, each agent's, user's or conversation's folder under the prefix belongs to it alone: sandboxes mounting the shared workspace no longer see it, while the Files tab and the files API still list it at its path. A workspace's storage (bucket, prefix, endpoint, region, or your bucket instead of the managed one) cannot change after it is created: a change is refused with 409. Create a new workspace for new storage; files are not moved.
+With `assumeRole`, the platform assumes your role and narrows the session to `bucket/prefix*`, and only the file server holds those credentials, renewed before they expire. Code in a sandbox never sees them: a sandbox only dials the file server, whatever the workspace's storage. With a `deny-all` or `restricted` network that works on `sandbox` and `worker`, and on `daytona` and `vercel` Broods adds the file server to what the sandbox may reach. On `lambda` it works where the deployment has [a closed network to the file server](../internals/operations.md#a-closed-lambda-network). Elsewhere a `lambda` sandbox needs `network: { mode: "allow-all" }` to use a workspace: on a closed network the first command fails after about 30 seconds and the error names the network. No access keys are stored. Deleting the workspace leaves its files in your bucket. With `isolation`, each agent's, user's or conversation's folder under the prefix belongs to it alone: sandboxes mounting the shared workspace no longer see it, while the Files tab and the files API still list it at its path. A workspace's storage (bucket, prefix, endpoint, region, or your bucket instead of the managed one) cannot change after it is created: a change is refused with 409. Create a new workspace for new storage; files are not moved.
 
 ### Trusting Broods
 
@@ -337,6 +370,10 @@ export const noaa = defineWorkspace({
 });
 ```
 
+### When another tool changes the same file
+
+A change made in the bucket and one made in the workspace at about the same time can cost you one of the two. Before it writes, the file server asks the store to check that the object is still the one it saw, and not every store can: AWS S3 and Azure check every write, R2 all but deletes, Google Cloud Storage all but large uploads, and other S3-compatible stores such as MinIO none. Turn on versioning in the bucket to keep both.
+
 ### What stays on one side
 
 A file name that cannot be an object key (not UTF-8, a control character, a key over 1,024 bytes) stays on the disk and out of the bucket, and a bucket key the files cannot hold (below a key that is a file, an empty or `.` segment) stays in the bucket and off the disk. The workspace's status lists both, as `notMirrored` and `notImported`, with a reason each.
@@ -362,7 +399,7 @@ It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to th
 
 `POST /v1/workspaces/{id}/upload-links` mints the other way round: a `/v1/uploads/…` path anyone holding it can `PUT` one file's bytes to, up to 64 MiB, until it expires. Mounted sandboxes see the file at once.
 
-`GET /v1/workspaces/{id}/files?path=…` returns a link that expires in five minutes and serves up to 20 MiB, for machine fetches you make right away.
+`GET /v1/workspaces/{id}/files?path=…` returns such a `downloadPath` that expires in five minutes, for machine fetches you make right away.
 
 ### Files API
 
@@ -395,7 +432,7 @@ A write that names an old version in `If-Match` answers 409, and so does one pas
 
 ## Mount a workspace anywhere
 
-A mount token mounts one workspace on any Linux machine with `byeol` and FUSE, such as a laptop or a CI runner, the same way a sandbox mounts it. The deployment must allow it: on the managed service, or when its operator sets `BYEOL_PUBLIC_MOUNT_ADDRESS` on a self-hosted one. Otherwise the call answers 409.
+A mount token mounts one workspace on any Linux machine with `file-system` and FUSE, such as a laptop or a CI runner, the same way a sandbox mounts it. The deployment must allow it: on the managed service, or when its operator sets `FILE_SYSTEM_PUBLIC_MOUNT_ADDRESS` on a self-hosted one. Otherwise the call answers 409.
 
 ```bash
 broods workspace mount notes ./notes            # until Ctrl-C or the token expires
@@ -415,7 +452,7 @@ broods workspace token revoke notes <token-id>
 - A token lives up to 24 hours, the default. It is shown once; Broods keeps only its session, so the list shows each token as active, expired or revoked.
 - A token outlives the login or role that made it: removing that person, role or key does not end it. It works until it expires, you revoke it, or the workspace is deleted.
 - A role or scoped key needs `workspaces:read` to mint a read-only token, and `workspaces:write` too for one that writes. To revoke one it needs `workspaces:write`.
-- A read-only token mounts read-only: Byeol answers `EROFS` to a write.
+- A read-only token mounts read-only: the file server answers `EROFS` to a write.
 - Revoking refuses the token from then on. Within seconds its mounts take no write and open no folder they had not listed, but they stay up: what that computer has already read, and files in folders it had listed, can stay readable there until it is unmounted. A CLI login lent to an agent can list tokens but not make or revoke one. `broods workspace mount` revokes its own token when the mount stops.
 - `broods workspace mount` makes the folder when it is not there, and takes it away again once the mount ended. It refuses a folder with files in it: the mount would hide them, and they are not in the workspace. A folder you made yourself stays, so stop what writes there before the mount ends.
 
@@ -467,7 +504,7 @@ Gotchas:
 
 ## Deleted workspaces
 
-Deleting a workspace moves it to the trash for 7 days. It reads as not found and no sandbox mounts it, but its files are kept, and restoring it brings back the same workspace id, config and files, so agents that list it mount it again. After 7 days the workspace and its files are gone for good. Delete with purge to skip the trash.
+Deleting a workspace, also by taking it off the canvas or with `broods deploy --prune`, moves it to the trash for 7 days. It reads as not found and no sandbox mounts it, but its files are kept, and restoring it brings back the same workspace id, config and files, so agents that list it mount it again. After 7 days the workspace and its files are gone for good. Delete with purge to skip the trash: nothing brings a purged workspace back.
 
 | Where | How                                                                                                       |
 | ----- | --------------------------------------------------------------------------------------------------------- |
@@ -479,9 +516,11 @@ Deleting a workspace moves it to the trash for 7 days. It reads as not found and
 Gotchas:
 
 - A restore answers 409 when a live workspace in the same stage, or in the account when it belongs to no stage, took the name meanwhile: rename that one first.
+- A restored workspace that your code does not declare goes back to the trash at the next `broods deploy --prune`.
 - Mount tokens issued before the delete stay revoked after a restore. A sandbox mounts the restored workspace with a new one.
 - A restore answers 409 when any of the files are gone from the trash already, says how many disks are missing, and the workspace stays there.
-- A delete that fails puts the workspace back. A run that was already working on it may write a little longer; what it still makes is deleted within two hours.
+- A delete is done for you as soon as it answers. With `filesPending: true` the file server did not answer yet, and Broods deletes the files as soon as it does. A run that was already working on the workspace may write a little longer; what it still makes is deleted within two hours.
+- A workspace that was taken off the canvas comes back without its card, as one made with the API. Add it to an agent there to see it again.
 - A delete answers 409 `workspace_unsaved` and changes nothing while one of its sandboxes holds writes it cannot save. Try again, or purge: a purge does not wait for them.
 - A purge works on a workspace in the trash too. Files in your own bucket are never deleted: Broods forgets the disk, the objects stay yours.
 

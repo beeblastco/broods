@@ -10,7 +10,7 @@ import {
   type MutationCtx,
 } from "../_generated/server";
 import { ClientError } from "../model/clientError";
-import { byeolDisk } from "../model/byeol";
+import { fileSystemDisk } from "../model/fileSystem";
 
 const REVOKE_ATTEMPTS = 8;
 const REVOKE_FIRST_RETRY_MS = 5_000;
@@ -64,7 +64,9 @@ export const open = internalMutation({
   },
 });
 
-/** Has Byeol refuse the session on each disk, again later on those it did not answer for. */
+/**
+ * Has the file server refuse the session on each disk, again later on those it did not answer for.
+ */
 export const revoke = internalAction({
   args: {
     sub: v.string(),
@@ -77,7 +79,7 @@ export const revoke = internalAction({
     const left: string[] = [];
     for (const namespace of args.namespaces) {
       try {
-        await (await byeolDisk(namespace)).revokeSub(args.sub);
+        await (await fileSystemDisk(namespace)).revokeSub(args.sub);
       } catch (error) {
         console.warn(`mount token on ${namespace} not revoked`, error);
         left.push(namespace);
@@ -94,7 +96,10 @@ export const revoke = internalAction({
   },
 });
 
-/** For a sandbox core released while Byeol did not answer: the same revoke, tried again later. */
+/**
+ * For a sandbox core released while the file server did not answer: the same revoke, tried again
+ * later.
+ */
 export const revokeLater = internalMutation({
   args: { sub: v.string(), namespace: v.string() },
   returns: v.null(),

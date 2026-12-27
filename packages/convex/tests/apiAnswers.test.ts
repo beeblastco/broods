@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { fakeByeolServer } from "../../../apps/core/tests/helpers/fake-byeol";
+import { fakeFileSystemServer } from "../../../apps/core/tests/helpers/fake-file-system";
 import { sha256Hex } from "../model/accountSecrets";
 import schema from "../schema";
 
@@ -22,11 +22,14 @@ interface Answer {
 beforeEach(() => {
   vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
   // An empty file server: every workspace path is missing.
-  const byeol = fakeByeolServer();
-  vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  const fileSystem = fakeFileSystemServer();
+  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+  vi.stubEnv(
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "admin-secret-0123456789abcdef0123456789",
+  );
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
-    byeol.handle(new Request(url, init)),
+    fileSystem.handle(new Request(url, init)),
   );
 });
 

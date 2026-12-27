@@ -2,10 +2,6 @@ import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
 import Spec.Sandbox.Twins.Wavesandbox4a
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign8/sandbox8a.tsv`.
--/
-
 namespace Spec.Sandbox.Wavesandbox8a
 
 open Lean Spec
@@ -254,6 +250,7 @@ private def reuseReserved (call request key reserved configured : Json) :
   tryCatch attempt fun error => do
     if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
     if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
+    let _ ← Prog.effect "assertNamesWorkspace" [request, key]
     let _ ← Prog.effect "this.release" [releaseRequest request key externalId]
     return none
 
@@ -268,6 +265,8 @@ def acquireWithState (call request : Json) : Prog (Json × Bool × Json) := do
   let expired ← if same reserved Json.null then pure false else do
     let lifecycle ← Prog.effect "resolveSandboxLifecycle" [field (config call) "lifecycle"]
     pure (truthy (← Prog.effect "outlivedMaxLifetime" [lifecycle, field reserved "claimedAt"]))
+  if expired || same reserved Json.null then
+    let _ ← Prog.effect "assertNamesWorkspace" [request, key]
   if expired then
     let _ ← Prog.effect "this.release" [releaseRequest request key (field reserved "externalId")]
   let externalId := if expired || same reserved Json.null then Json.null else field reserved "externalId"
@@ -409,7 +408,7 @@ def workdirAcquireHarness (call : Json) : Prog Json := do
     Prog.fail error
   return present [("sandbox", sandbox), ("isFirstCreate", toJson isFirstCreate), ("mountRoot", mountRoot)]
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.run" workdirRun,
    Twin.traced "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.runBackground" workdirRunBackground,

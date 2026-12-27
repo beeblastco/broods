@@ -102,7 +102,7 @@ import {
   pruneSessionMessages,
   retainsReasoningParts,
 } from "./pruning.ts";
-import { workspaceDisk } from "./sandbox/byeol-mount.ts";
+import { workspaceDisk } from "./sandbox/file-system-mount.ts";
 import type { SandboxRunPrincipal } from "./sandbox/types.ts";
 import { truncateText } from "./sandbox/utils.ts";
 import {
@@ -129,7 +129,8 @@ const MEMORY_INDEX_READ_BYTES = 1_024 * 1_024;
 const MEMORY_INDEX_CUT_NOTE =
   "(index cut at 1 MiB: later entries were not loaded. Shorten it to one line per memory.)";
 // A conversation keeps the index it loaded while its prompt cache is warm (Anthropic's 5-minute
-// TTL), so a memory_save does not rewrite the cached prefix. In-process: core runs one replica.
+// TTL), so a memory_save does not rewrite the cached prefix. In-process: a restart or a second pod
+// loads it again.
 const MEMORY_INDEX_WARM_MS = 5 * 60 * 1_000;
 const MEMORY_INDEX_MAX_AGE_MS = 60 * 60 * 1_000;
 const MEMORY_INDEX_SNAPSHOT_MAX_BYTES = 64 * 1_024;
@@ -1530,7 +1531,7 @@ export class Session {
   private async readMemoryIndex(
     workspace: ResolvedWorkspace,
   ): Promise<string | null> {
-    // The Byeol API, not the mount, so a workspace with no sandbox still serves its memory.
+    // The file server API, not the mount, so a workspace with no sandbox still serves its memory.
     const disk = await workspaceDisk(
       workspace.config.storage,
       workspace.namespace,

@@ -1,10 +1,21 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Sandbox } from "@mv37/workdir";
 
 import {
   WorkdirHarnessDriver,
   type WorkdirHarnessDriverOptions,
 } from "../../../../apps/core/src/harness/sandbox/workdir-harness-driver.ts";
+import { stubPublicDns } from "../../../../apps/core/tests/helpers/http.ts";
+
+let restoreDns: () => void;
+
+beforeAll((): void => {
+  restoreDns = stubPublicDns();
+});
+
+afterAll((): void => {
+  restoreDns();
+});
 
 interface FakeExec {
   exit_code: number;
@@ -101,13 +112,24 @@ describe("WorkdirHarnessSession.getPortUrl", (): void => {
     if (saved !== undefined) process.env.WORKDIR_API_KEY = saved;
   });
 
-  test("an explicit protocol replaces the exposed one", async (): Promise<void> => {
-    const session = await sessionOf(options("k"), fakeSandbox(ok));
+  test("an explicit protocol replaces the exposed one on the deployment's host", async (): Promise<void> => {
+    const saved = process.env.WORKDIR_URL;
+    process.env.WORKDIR_URL = "https://workdir.example.test";
+    const { config, ...rest } = options("k");
+    const { workdirUrl: _own, ...shared } = config.options as {
+      workdirUrl?: string;
+    };
+    const session = await sessionOf(
+      { ...rest, config: { ...config, options: shared } },
+      fakeSandbox(ok),
+    );
     const url = new URL(
       (await session.getPortUrl?.({ port: 8080, protocol: "http" })) ?? "",
     );
 
     expect(url.protocol).toBe("http:");
     expect(url.searchParams.get("key")).toBe("k");
+    if (saved === undefined) delete process.env.WORKDIR_URL;
+    else process.env.WORKDIR_URL = saved;
   });
 });

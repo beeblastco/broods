@@ -1,8 +1,8 @@
 import {
-  ByeolFileTooLargeError,
+  FileSystemFileTooLargeError,
   WORKSPACE_FULL,
-  type ByeolFile,
-} from "@broods/convex/model/byeol";
+  type FileSystemFile,
+} from "@broods/convex/model/fileSystem";
 import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import type { PrincipalLink } from "../../shared/domain/principal.ts";
 import type { JSONSchema7 } from "ai";
@@ -26,11 +26,15 @@ import type {
   ResolvedWorkspace,
 } from "../../shared/workspaces.ts";
 import type { AsyncToolDelivery } from "../async-tool-result.ts";
-import { SAYS_FULL, tellNotice, withOwed } from "../sandbox/byeol-session.ts";
+import {
+  SAYS_FULL,
+  tellNotice,
+  withOwed,
+} from "../sandbox/file-system-session.ts";
 import { createSandboxExecutor } from "../sandbox/index.ts";
 import { isMachineConnected } from "../sandbox/machine-executor.ts";
 import { configString, SandboxCapacityError } from "../sandbox/utils.ts";
-import { workspaceDisk } from "../sandbox/byeol-mount.ts";
+import { workspaceDisk } from "../sandbox/file-system-mount.ts";
 import type {
   SandboxCpuSample,
   SandboxExecutorConfig,
@@ -455,7 +459,7 @@ export async function diskReadNumbered(
       await workspaceDisk(ws.config.storage, ws.namespace)
     ).read(rel, MAX_ATTACHMENT_BYTES);
   } catch (cause) {
-    if (cause instanceof ByeolFileTooLargeError) {
+    if (cause instanceof FileSystemFileTooLargeError) {
       return toolError(
         `Error: ${rel} is over the ${cause.maxBytes / 1024 / 1024} MB core reads from a workspace`,
       );
@@ -482,9 +486,9 @@ export async function diskReadNumbered(
 
 /**
  * Shell that holds an flock on the file at `path` (a shell word) until the script ends, so edit
- * tools on every mount of a Byeol disk take turns. Byeol shares the lock across mounts, and
- * refuses one on a file renamed away meanwhile: that is taken again on the file there now.
- * A missing file takes none; a sandbox without flock is refused.
+ * tools on every mount of a file system disk take turns. The file server shares the lock across
+ * mounts, and refuses one on a file renamed away meanwhile: that is taken again on the file there
+ * now. A missing file takes none; a sandbox without flock is refused.
  */
 export function fileLockScript(path: string): string {
   return [
@@ -499,12 +503,17 @@ export function fileLockScript(path: string): string {
   ].join("\n");
 }
 
-/** Whether core reads and writes this workspace on Byeol itself instead of in its sandbox. */
+/**
+ * Whether core reads and writes this workspace on the file system itself instead of in its sandbox.
+ */
 export function filesInCore(ws: ResolvedWorkspace): boolean {
   return !ws.sandbox || SHELL_ONLY_SANDBOX_PROVIDERS.has(ws.sandbox.provider);
 }
 
-/** Writes a whole workspace file on Byeol, keeping an existing file's mode. Last writer wins. */
+/**
+ * Writes a whole workspace file on the file system, keeping an existing file's mode. Last writer
+ * wins.
+ */
 export async function diskWrite(
   ws: ResolvedWorkspace,
   rel: string,
@@ -526,7 +535,7 @@ export async function diskGlob(
 ): Promise<string> {
   const rootRel = path ? toWorkspaceRelative(path) : ".";
   const folder = rootRel === "." ? "" : rootRel;
-  let files: ByeolFile[];
+  let files: FileSystemFile[];
   try {
     files = await (
       await workspaceDisk(ws.config.storage, ws.namespace)
@@ -580,7 +589,7 @@ export async function workspaceMediaUrl(
   return `${baseUrl}${MEDIA_PATH_PREFIX}${token}`;
 }
 
-// Slack and Discord take uploads only. Byeol directly, not /media, skips a hop.
+// Slack and Discord take uploads only. The file server directly, not /media, skips a hop.
 export async function workspaceMediaBytes(
   ws: ResolvedWorkspace,
   rel: string,
@@ -591,6 +600,17 @@ export async function workspaceMediaBytes(
   if (!bytes) throw new Error(`file not found: ${rel}`);
 
   return bytes;
+}
+
+/** What a failed `edit` or `write` script tells the model; one cut off may still have saved. */
+export function saveFailure(
+  result: SandboxRunResult,
+  tool: "edit" | "write",
+): string {
+  const said = `${tellNotice(result)}${result.stderr}${result.stdout}`.trim();
+  if (!result.timedOut) return said || `Error: ${tool} failed`;
+
+  return `${said}\n[timed out: the ${tool} may still be saved; read the file before you try again]`.trim();
 }
 
 export function formatRunText(
@@ -620,7 +640,7 @@ export function formatRunText(
     result.exitCode === null
       ? "command failed"
       : `exit code ${result.exitCode}`;
-  // EDQUOT: Byeol refused a write past the disk's limit.
+  // EDQUOT: the file server refused a write past the disk's limit.
   const full =
     /disk quota exceeded/i.test(result.stdout + result.stderr) &&
     !SAYS_FULL.test(output)

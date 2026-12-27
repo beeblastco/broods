@@ -188,7 +188,7 @@ private def vercelReattach (self config request key storedName configured : Json
   if field sandbox "networkId" != networkId then
     let target := if isUndef networkId then Json.null else networkId
     let _ ← Prog.effect "sandbox.update" [Json.mkObj [("networkId", target)]]
-  ignoring "saveSandboxInstance"
+  Prog.spawn "saveSandboxInstance"
     [provider, key, storedName, field (field config "controlPlane") "accountId",
       Twin.undefinedJson, configured]
   vercelUpsert config sandbox request key storedName
@@ -237,9 +237,12 @@ private def vercelAcquire (self config request : Json) : Prog (Json × Json) :=
       if let some sandbox ← vercelReattach self config request key storedName configured then
         let mountRoot := field reserved "mountRoot"
         return (sandbox, if isUndef mountRoot then configured else mountRoot)
+      let _ ← Prog.effect "assertNamesWorkspace" [request, key]
       let _ ← Prog.effect "this.release" [Json.mkObj
         ((if isUndef (field request "namespace") then [] else [("namespace", field request "namespace")]) ++
           [("reservationKey", key), ("expectedExternalId", storedName)])]
+    else
+      let _ ← Prog.effect "assertNamesWorkspace" [request, key]
     vercelCreateClaimed config request key configured) fun error => do
     Prog.fail (← Prog.effect "classifyVercelError" [error])
 

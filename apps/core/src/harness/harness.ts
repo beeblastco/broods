@@ -132,6 +132,7 @@ import {
 import {
   attemptRecordingMiddleware,
   cacheBreakpointFromProviderOptions,
+  downloadPromptMedia,
   markedForCache,
   modelOutputFromModelConfig,
   modelSettingsFromModelConfig,
@@ -161,7 +162,11 @@ import {
   type PendingQuestionSummary,
   type RunOpenWork,
 } from "./questions.ts";
-import { serializeToolCalls, wrapToolsWithOwnerFence } from "./tool-execute.ts";
+import {
+  serializeToolCalls,
+  wrapToolsWithOwnerFence,
+  wrapToolsWithSecretMask,
+} from "./tool-execute.ts";
 import {
   hashedErrorText,
   hashTraceContent,
@@ -774,11 +779,15 @@ export async function runAgentLoop(
   }
   const { tools, reserve: reserveComputerTurn } = serializeToolCalls(
     wrapToolsWithOwnerFence(
-      wrapToolsWithHooks(
-        builtTools,
-        hooks,
+      wrapToolsWithSecretMask(
+        wrapToolsWithHooks(
+          builtTools,
+          hooks,
+          sandboxStandIns,
+          agentConfig.runTools?.requireHook,
+        ),
+        [...sandboxes, ...resolvedWorkspaces],
         sandboxStandIns,
-        agentConfig.runTools?.requireHook,
       ),
       session,
     ),
@@ -1044,6 +1053,7 @@ export async function runAgentLoop(
     maxOutputTokens: 16000,
     ...modelSettings,
     model: attemptTrackedModel,
+    experimental_download: downloadPromptMedia,
     instructions: turnContext.system,
     // The live environment goes last so everything before it stays a cached prefix.
     messages: withEnvironment(

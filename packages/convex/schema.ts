@@ -754,10 +754,16 @@ export const workspaceConfigsFields = {
   r2AccessKeyEnv: v.optional(v.string()),
   r2SecretAccessKeyEnv: v.optional(v.string()),
   managedBy: managedByValidator,
-  // Set while the workspace is in the trash: its disks are in Byeol's and it reads as gone.
+  // Set while the workspace is in the trash: its disks are in the file server's and it reads as
+  // gone.
   deletedAt: v.optional(v.number()),
-  // How many disks went to Byeol's trash with it, so a restore knows when some are gone.
+  // How many disks went to the file server's trash with it, so a restore knows when some are gone.
   trashedDisks: v.optional(v.number()),
+  // Raised by each delete, purge and restore: the file server refuses a disk call with a lower one.
+  fence: v.optional(v.number()),
+  // Set only with `deletedAt`, so everyone but its own calls reads such a row as gone: a fork whose
+  // disk is not there yet, or a purge, which nothing takes back.
+  pending: v.optional(v.union(v.literal("creating"), v.literal("purging"))),
   // A fork's source and that one's own: their disks hold data it reads, so no purge before it.
   forkedFrom: v.optional(v.array(v.id("workspaceConfigs"))),
   createdAt: v.number(),
@@ -1008,7 +1014,7 @@ export const workspaceDownloadTokensFields = {
 };
 
 // A token to mount a workspace from outside Broods. Only its session (`sub`) is kept, never the
-// token: revoking ends that session's mounts on Byeol.
+// token: revoking ends that session's mounts on the file system.
 export const workspaceMountTokensFields = {
   accountId: v.id("accounts"),
   workspaceId: v.id("workspaceConfigs"),
@@ -1352,7 +1358,7 @@ export const sandboxReservationsFields = {
   ttlSeconds: v.optional(v.number()),
   // The folder its workspace is mounted under; unset when it holds none.
   mountRoot: v.optional(v.string()),
-  // The session its Byeol mount tokens name, made before the machine had an id.
+  // The session its file system mount tokens name, made before the machine had an id.
   mountSub: v.optional(v.string()),
   // When a release first kept the machine for writes its mounts could not save.
   unsavedSince: v.optional(v.number()),
@@ -1773,6 +1779,11 @@ export default defineSchema({
       "accountId",
       "projectId",
       "stageId",
+    ])
+    .index("by_accountId_and_status_and_lastUsedAt", [
+      "accountId",
+      "status",
+      "lastUsedAt",
     ])
     .index("by_externalId", ["externalId"])
     .index("by_lastUsedAt", ["lastUsedAt"])

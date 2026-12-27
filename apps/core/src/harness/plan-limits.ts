@@ -1,4 +1,4 @@
-import type { ByeolDiskLimits } from "@broods/convex/model/byeol";
+import type { FileSystemDiskLimits } from "@broods/convex/model/fileSystem";
 import { rateLimitHeaders } from "@broods/convex/model/httpJson";
 import {
   BUDGET_EXHAUSTED,
@@ -121,7 +121,7 @@ export async function assertSandboxBudget(accountId: string): Promise<void> {
 /** `workspaceDiskCaps` for the account's plan as it is now. */
 export async function workspaceDiskLimits(
   accountId: string | undefined,
-): Promise<ByeolDiskLimits | undefined> {
+): Promise<FileSystemDiskLimits | undefined> {
   return workspaceDiskCaps(accountId ? await budgetFor(accountId) : null);
 }
 

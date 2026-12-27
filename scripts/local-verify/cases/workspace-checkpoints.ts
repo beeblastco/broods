@@ -11,7 +11,7 @@ import {
   type VerifyContext,
 } from "../harness.ts";
 import {
-  byeolMountTable,
+  fileSystemMountTable,
   mountDisk,
   readText,
   seenIn,
@@ -22,7 +22,7 @@ const BEFORE = "before the change\n";
 const AFTER = "edited on the mount\n";
 const DROPPED = "deleted through the api\n";
 
-// #64: a checkpoint of a workspace's Byeol disk lists what changed since and restores it,
+// #64: a checkpoint of a workspace's file system disk lists what changed since and restores it,
 // seen the same through the files API and a live mount.
 export async function workspaceCheckpoints(
   context: VerifyContext,
@@ -80,7 +80,7 @@ export async function workspaceCheckpoints(
   const scratch = mkdtempSync(join(tmpdir(), "broods-checkpoints-"));
   const mountPath = join(scratch, "mount");
   try {
-    const mount = mountDisk(context.byeol, disk, mountPath);
+    const mount = mountDisk(context.fileSystem, disk, mountPath);
     await upload("notes/new.txt", "added through the api\n");
     await account.deleteWorkspaceFile(workspaceId, "notes/drop.txt");
     await account.renameWorkspaceFile(
@@ -195,7 +195,9 @@ export async function workspaceCheckpoints(
     unmountWorkspace(mountPath);
     rmSync(scratch, { recursive: true, force: true });
   }
-  const stale = byeolMountTable().filter((line) => line.includes(mountPath));
+  const stale = fileSystemMountTable().filter((line) =>
+    line.includes(mountPath),
+  );
   assertStep(
     "no checkpoint mount is left behind",
     stale.length === 0,

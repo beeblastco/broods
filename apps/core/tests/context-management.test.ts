@@ -26,9 +26,12 @@ import type {
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
 import * as actualS3 from "../src/shared/s3.ts";
 import { workspaceNamespace } from "../src/shared/workspaces.ts";
-import { startFakeByeol, type FakeByeol } from "./helpers/byeol.ts";
+import {
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "./helpers/file-system.ts";
 
-let byeol: FakeByeol;
+let fileSystem: FakeFileSystem;
 const ORIGINAL_ENV = { ...process.env };
 const WORKSPACE_DISK = workspaceNamespace("acct", "ws_a");
 const INDEX_LINE = "- [fact](fact.md) - a saved fact\n";
@@ -153,11 +156,11 @@ const compactingAgentConfig = {
 setStorageForTests(testStorage());
 
 beforeEach(() => {
-  byeol = startFakeByeol();
+  fileSystem = startFakeFileSystem();
 });
 
 afterEach(async () => {
-  byeol.stop();
+  fileSystem.stop();
   const { forgetMemoryIndexSnapshots } =
     await import("../src/harness/session.ts");
   forgetMemoryIndexSnapshots("conversation");
@@ -347,7 +350,7 @@ describe("session system context", () => {
     expect(workspacePrompt).toContain("[read-only");
     expect(workspacePrompt).not.toContain("write");
     expect(workspacePrompt).not.toContain("MEMORY.md");
-    expect(byeol.requests).toContain(
+    expect(fileSystem.requests).toContain(
       `GET /v1/disks/${WORKSPACE_DISK}/file bytes=0-${MIB}`,
     );
     expect(
@@ -385,7 +388,7 @@ describe("session system context", () => {
         `Current memory index (memory/MEMORY.md) for this conversation:\n\n${`${INDEX_LINE.repeat(lines)}${note}`.trimEnd()}`,
       );
       expect(
-        byeol.requests.filter((request) => request.includes("/file")),
+        fileSystem.requests.filter((request) => request.includes("/file")),
       ).toEqual([`GET /v1/disks/${WORKSPACE_DISK}/file bytes=0-${MIB}`]);
     },
   );
@@ -1659,10 +1662,10 @@ describe("context prepare", () => {
 
       expect(turnContext.messages).toHaveLength(3);
       expect(turnContext.timings?.phases.historyRows).toBe(3);
-      // One Byeol read for the memory index, one S3 read for the skill.
+      // One file server read for the memory index, one S3 read for the skill.
       expect(readS3TextMock).toHaveBeenCalledTimes(1);
       expect(
-        byeol.requests.filter((request) => request.includes("/file")),
+        fileSystem.requests.filter((request) => request.includes("/file")),
       ).toHaveLength(1);
 
       // prepareStep rebuilds the prompt before every step from the same reads.
@@ -2843,7 +2846,7 @@ function shapeOf(value: unknown): { depth: number; items: number } {
 }
 
 function setMemory(text: string): void {
-  byeol.disks.set(
+  fileSystem.disks.set(
     WORKSPACE_DISK,
     new Map([["memory/MEMORY.md", new TextEncoder().encode(text)]]),
   );

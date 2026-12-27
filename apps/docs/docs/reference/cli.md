@@ -438,7 +438,7 @@ broods workspace link <workspace> <path> [--expires <n>d|<n>h] [--inline]
 broods workspace upload-link <workspace> <path> [--expires <n>d|<n>h]
 broods workspace mv <workspace> <path> <new-path>
 broods workspace rm <workspace> <path>...
-broods workspace mount <workspace> <dir> [--read-only] [--expires <n>h] [--byeol <path>]
+broods workspace mount <workspace> <dir> [--read-only] [--expires <n>h] [--file-system <path>]
 broods workspace token create <workspace> [--name <name>] [--read-only] [--expires <n>h]
 broods workspace token list <workspace>
 broods workspace token revoke <workspace> <token-id>
@@ -471,7 +471,7 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 
 - `create` also takes a name that is in use. From then on the other verbs refuse that name and list the ids to pick from.
 - `delete`, checkpoint `restore` and checkpoint `delete` ask first; without a terminal they need `--yes`.
-- `mount` runs until Ctrl-C: it waits for `byeol` to send what the mount still holds, then removes the token file, and the folder if it made it, and revokes the token. A `<dir>` with files in it is refused.
+- `mount` runs until Ctrl-C: it waits for `file-system` to send what the mount still holds, then removes the token file, and the folder if it made it, and revokes the token. A `<dir>` with files in it is refused.
 - `put` and `append` take up to 64 MiB a call; `cat` and `link` serve any size.
 - Without a name, checkpoint `create` names the checkpoint `checkpoint-<UTC time>`. `--folder agent/fs-…` works on the checkpoints of an isolated agent's or user's folder instead of the shared files'. `changes` marks a renamed path `R <old> -> <new>`. `fork` makes a new workspace in the same project and stage with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it. A workspace in your own bucket has no checkpoints. See [Checkpoints](../guides/workspaces.md#checkpoints).
 
@@ -641,7 +641,7 @@ broods stage delete staging [--yes]
 
 - Without `--from` the new stage is empty. Cloned secrets live in both stages, so removing one later means removing it twice.
 - `use` writes `BROODS_STAGE` and refreshes `BROODS_API_KEY`, since the runtime key is per stage. Run `broods dev` afterwards to sync your resources there.
-- `delete` removes the stage with its agent configs, canvas, environment variables, keys, MCP servers, sandboxes and workspace files. Skills and hooks the stage deployed stay in the account, and another stage can manage them again on its next deploy. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
+- `delete` removes the stage with its agent configs, canvas, environment variables, keys, MCP servers, sandboxes and workspace files. Skills and hooks the stage deployed stay in the account. Another stage takes them over on its next deploy with a `broods login` or the account key; a project key deploy is [refused](../guides/deploying.md#skills-and-hooks-shared-by-the-account) until then. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
 - `development` and `production` are reserved names. Other names must be lowercase letters, digits and dashes, such as `staging` or `qa-2`, because they appear in URLs and log labels.
 
 ## machine

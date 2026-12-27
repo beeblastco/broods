@@ -1,24 +1,30 @@
 name: Formal cutover
 
-# Runs the code that moves and keeps workspace files through the same steps as its Lean model, on
-# PRs that touch that code: the nightly formal-spec run would show a difference only after the merge.
+# Runs the code that moves, keeps, deletes and restores workspace files through the same steps as its
+# Lean models, on PRs that touch that code: the nightly formal-spec run would show a difference only
+# after the merge.
 # A PR on formal/ gets all of it from formal-spec.yaml, the proofs too.
 on:
   pull_request:
     paths:
       - "apps/core/src/accounts/cleanup.ts"
       - "apps/core/src/harness/integrations.ts"
-      - "apps/core/src/harness/sandbox/byeol-mount.ts"
-      - "apps/core/src/harness/sandbox/byeol-session.ts"
+      - "apps/core/src/harness/sandbox/file-system-mount.ts"
+      - "apps/core/src/harness/sandbox/file-system-session.ts"
       - "apps/core/src/harness/sandbox/release-drain.ts"
       - "apps/core/src/harness/sandbox/s3-mount.ts"
       - "apps/core/src/shared/legacy-import.ts"
       - "apps/core/src/shared/s3.ts"
-      - "apps/core/tests/helpers/fake-byeol.ts"
+      - "apps/core/src/workspace-mount-tokens.ts"
+      - "apps/core/tests/helpers/fake-file-system.ts"
+      - "packages/convex/aws/workspaceFiles.ts"
       - "packages/convex/model/aws.ts"
-      - "packages/convex/model/byeol.ts"
+      - "packages/convex/model/fileSystem.ts"
       - "packages/convex/model/s3.ts"
+      - "packages/convex/model/workspaceCheckpoints.ts"
+      - "packages/convex/workspace/configs.ts"
       - "packages/convex/workspace/legacyImport.ts"
+      - "packages/convex/workspace/mountTokens.ts"
       - ".github/workflows/formal-cutover.yaml"
 
 permissions: {}
@@ -61,14 +67,17 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Build the model
+      - name: Build the models
         working-directory: formal
-        run: lake build spec-replay Spec.Sandbox.Cutover.All
+        run: lake build spec-replay Spec.Sandbox.Cutover.All Spec.Sandbox.Lifecycle.All
 
-      - name: Compare the code with the model
-        run: bun test formal/replay/cutover.test.ts
+      - name: Compare the code with the models
+        run: bun test formal/replay/cutover.test.ts formal/replay/lifecycle.test.ts
 
       - name: Show the comparison notices each injected fault
         env:
           SPEC_CUTOVER_COUNT: "60"
-        run: bun formal/scripts/controls.ts cutover
+          SPEC_LIFECYCLE_COUNT: "60"
+        run: |
+          bun formal/scripts/controls.ts cutover
+          bun formal/scripts/controls.ts lifecycle

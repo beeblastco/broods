@@ -80,6 +80,16 @@ private def failureText (result : Json) (fallback : String) : Prog String := do
   let output := trimText (notice ++ textOr (get result "stderr") ++ textOr (get result "stdout"))
   return if output == "" then fallback else output
 
+/-- `saveFailure`: why an `edit` or `write` script failed; one cut off in time may still have saved. -/
+def saveFailure (call : Json) : Prog Json := do
+  let result := Twin.callArg call 0
+  let tool := textOr (Twin.callArg call 1)
+  if (get result "timedOut").getBool?.toOption.getD false then
+    let said ← failureText result ""
+    return toJson (trimText
+      s!"{said}\n[timed out: the {tool} may still be saved; read the file before you try again]")
+  return toJson (← failureText result s!"Error: {tool} failed")
+
 /-- `runSandbox` with the metadata `sandboxRunMetadata` gives for this workspace. -/
 private def runWithMetadata (runner : Json) (context ws : Json) (code : String) : Prog Json := do
   let metadata ← Prog.effect "sandboxRunMetadata" [context, ws]
@@ -176,7 +186,7 @@ private def bashExecute (call : Json) : Prog Json := do
 
 /-! ## memory.tool.ts -/
 
-/-- `memoryTool/execute`: writes one memory file on Byeol from core, then rewrites the index on the
+/-- `memoryTool/execute`: writes one memory file on the file system from core, then rewrites the index on the
 version it read. -/
 private def memoryExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
@@ -309,7 +319,7 @@ private def inCore (ws : Json) : Prog Bool := do
 
 /-! ## glob.tool.ts -/
 
-/-- `globTool/execute`: lists files on Byeol from core, or through the sandbox's shell. -/
+/-- `globTool/execute`: lists files on the file system from core, or through the sandbox's shell. -/
 private def globExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -559,7 +569,7 @@ private def grepExecute (call : Json) : Prog Json := do
     let notice := textOr (← Prog.effect "tellNotice" [result])
     pure (toJson (notice ++ if trimmed == "" then "No matches found" else trimmed)))
 
-/-- `writeTool/execute`: writes on Byeol from core, or base64 content through the sandbox. -/
+/-- `writeTool/execute`: writes on the file system from core, or base64 content through the sandbox. -/
 private def writeExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -583,7 +593,7 @@ private def writeExecute (call : Json) : Prog Json := do
     let result ← Prog.effect "runSandbox"
       [sandbox, get ws "namespace", toJson code, runOptions context metadata]
     if !truthy (get result "ok") then
-      return ← toolError (← failureText result "Error: write failed")
+      return ← toolError (textOr (← Prog.effect "saveFailure" [result, toJson "write"]))
     withNotice result (trimText (textOr (get result "stdout"))))
 
 /-- `writeScript`: the content lands in a temp file beside the target, is checked whole and synced,
@@ -609,7 +619,7 @@ private def writeScript (call : Json) : Prog Json := do
      if createOnly then s!"printf 'Created %s\\n' {q}"
      else s!"printf 'Wrote %s (%s bytes)\\n' {q} {bytes}"])
 
-/-- `editTool/execute`: replaces text in one file, on Byeol from core or with an `editScript`. -/
+/-- `editTool/execute`: replaces text in one file, on the file system from core or with an `editScript`. -/
 private def editExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -631,7 +641,7 @@ private def editExecute (call : Json) : Prog Json := do
     let result ← Prog.effect "runSandbox"
       [sandbox, get ws "namespace", code, runOptions context metadata]
     if !truthy (get result "ok") then
-      return ← toolError (← failureText result "Error: edit failed")
+      return ← toolError (textOr (← Prog.effect "saveFailure" [result, toJson "edit"]))
     withNotice result (trimText (textOr (get result "stdout"))))
 
 /-! ## computer.tool.ts -/
@@ -999,6 +1009,7 @@ private def tools : String := "apps/core/src/harness/tools/"
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced (tools ++ "bash.tool.ts#bashTool/execute") bashExecute,
+   Twin.traced (tools ++ "filesystem-utils.ts#saveFailure") saveFailure,
    Twin.traced (tools ++ "memory.tool.ts#memoryTool/execute") memoryExecute,
    Twin.traced (tools ++ "schedule.tool.ts#cancelScheduleTool/execute") cancelScheduleExecute,
    Twin.traced (tools ++ "schedule.tool.ts#listSchedulesTool/execute") listSchedulesExecute,

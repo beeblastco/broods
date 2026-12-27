@@ -3,9 +3,9 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
-  fakeByeolServer,
-  type FakeByeolServer,
-} from "../../../apps/core/tests/helpers/fake-byeol";
+  fakeFileSystemServer,
+  type FakeFileSystemServer,
+} from "../../../apps/core/tests/helpers/fake-file-system";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import schema from "../schema";
@@ -22,16 +22,19 @@ interface Daemon {
   instance?: string;
 }
 
-let byeol: FakeByeolServer;
+let fileSystem: FakeFileSystemServer;
 
 beforeEach(() => {
   vi.useFakeTimers();
-  byeol = fakeByeolServer();
-  for (const disk of DISKS) byeol.disks.set(disk, new Map());
-  vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  fileSystem = fakeFileSystemServer();
+  for (const disk of DISKS) fileSystem.disks.set(disk, new Map());
+  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+  vi.stubEnv(
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "admin-secret-0123456789abcdef0123456789",
+  );
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
-    byeol.handle(new Request(url, init)),
+    fileSystem.handle(new Request(url, init)),
   );
 });
 
@@ -73,7 +76,7 @@ test("a daemon that sends no instance keeps its session for one connection only"
   expect(revoked()[0]).toEqual([sub]);
 });
 
-test("removing the sandbox record or refusing the daemon revokes with no socket in core, and retries while Byeol is down", async () => {
+test("removing the sandbox record or refusing the daemon revokes with no socket in core, and retries while the file server is down", async () => {
   const { t, daemon } = await seed();
   const first = await open(t, daemon);
   await t.mutation(internal.sandbox.machineMounts.end, {
@@ -92,7 +95,7 @@ test("removing the sandbox record or refusing the daemon revokes with no socket 
 
   const second = await open(t, daemon);
   let refusals = 2;
-  byeol.before = (_method, path): Response | undefined =>
+  fileSystem.before = (_method, path): Response | undefined =>
     path.endsWith("/revoke") && refusals-- > 0
       ? new Response(null, { status: 502 })
       : undefined;
@@ -108,10 +111,10 @@ test("removing the sandbox record or refusing the daemon revokes with no socket 
   );
 });
 
-test("a revoke core could not make is tried again until Byeol answers", async () => {
+test("a revoke core could not make is tried again until the file server answers", async () => {
   const { t } = await seed();
   let refusals = 2;
-  byeol.before = (_method, path): Response | undefined =>
+  fileSystem.before = (_method, path): Response | undefined =>
     path.endsWith("/revoke") && refusals-- > 0
       ? new Response(null, { status: 502 })
       : undefined;
@@ -144,7 +147,7 @@ function open(
 }
 
 function revoked(): (string[] | undefined)[] {
-  return DISKS.map((disk) => byeol.settings.get(disk)?.revokedSubs ?? []);
+  return DISKS.map((disk) => fileSystem.settings.get(disk)?.revokedSubs ?? []);
 }
 
 async function seed(): Promise<{ t: T; daemon: Daemon }> {

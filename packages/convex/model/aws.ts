@@ -3,8 +3,10 @@
 // With no role, platform buckets take the static key on AWS_ENDPOINT_URL_S3, such as MinIO.
 
 import { STSClient, AssumeRoleCommand } from "@aws-sdk/client-sts";
-import { S3Client } from "@aws-sdk/client-s3";
-import { staticPlatformKeys, type ByeolS3Keys } from "./byeol";
+import { S3Client, type S3ClientConfig } from "@aws-sdk/client-s3";
+import { assertPublicHttpsUrl } from "./agentRules";
+import { staticPlatformKeys, type FileSystemS3Keys } from "./fileSystem";
+import { publicHostLookup } from "./publicHost";
 
 interface AssumedCredentials {
   accessKeyId: string;
@@ -93,8 +95,13 @@ export async function assumeScopedS3Credentials(params: {
   };
 }
 
-/** Keys that read and delete one prefix of the platform bucket, for Byeol's cutover import. */
-export async function platformBucketKeys(prefix: string): Promise<ByeolS3Keys> {
+/**
+ * Keys that read and delete one prefix of the platform bucket, for the file server's cutover
+ * import.
+ */
+export async function platformBucketKeys(
+  prefix: string,
+): Promise<FileSystemS3Keys> {
   const fixed = staticPlatformKeys();
   if (fixed) return fixed;
   const access = awsAccess();
@@ -155,6 +162,7 @@ export async function s3Client(access?: S3Access): Promise<S3Client> {
     credentials: access ? access.credentials : await platformCredentials(),
     // A non-AWS S3 endpoint rarely resolves virtual-hosted bucket subdomains.
     ...(endpoint ? { endpoint: endpoint, forcePathStyle: true } : {}),
+    ...(access?.endpoint ? publicEndpointOnly(access.endpoint) : {}),
   });
 }
 
@@ -201,6 +209,16 @@ async function assumeCredentials(): Promise<AssumedCredentials> {
   };
 
   return resolved;
+}
+
+// The operator's own switch for a private object store turns this off.
+function publicEndpointOnly(
+  endpoint: string,
+): Pick<S3ClientConfig, "requestHandler"> {
+  if (process.env.ALLOW_PRIVATE_STORAGE_ENDPOINTS === "true") return {};
+  assertPublicHttpsUrl(endpoint, "storage endpoint");
+
+  return { requestHandler: { httpsAgent: { lookup: publicHostLookup } } };
 }
 
 function awsAccess(): AwsAccess {

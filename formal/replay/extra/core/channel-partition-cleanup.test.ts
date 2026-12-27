@@ -1,4 +1,11 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  mock,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { createHmac } from "node:crypto";
 
 interface SentCommand {
@@ -69,8 +76,8 @@ const { setStorageForTests } =
   await import("../../../../apps/core/src/shared/storage.ts");
 const { coreRequest } =
   await import("../../../../apps/core/tests/helpers/http.ts");
-const { startFakeByeol } =
-  await import("../../../../apps/core/tests/helpers/byeol.ts");
+const { startFakeFileSystem } =
+  await import("../../../../apps/core/tests/helpers/file-system.ts");
 const { workspaceNamespace } =
   await import("../../../../apps/core/src/shared/workspaces.ts");
 const { startLegacyImport } =
@@ -82,7 +89,7 @@ const previousBucket = process.env["FILESYSTEM_BUCKET_NAME"];
 process.env["FILESYSTEM_BUCKET_NAME"] = BUCKET;
 process.env["CONVEX_URL"] ??= "https://convex.test";
 process.env["CONVEX_DEPLOY_KEY"] ??= "prod:test|key";
-// Core starts with this look at the bucket, which holds no files from before Byeol here.
+// Core starts with this look at the bucket, which holds no files from before the file system here.
 await startLegacyImport();
 sent.length = 0;
 
@@ -92,6 +99,7 @@ afterEach((): void => {
   mutate.mockClear();
   adminMutation.mockClear();
   setStorageForTests(null);
+  setSystemTime();
 });
 
 function agentConfig(partition: unknown): Record<string, unknown> {
@@ -206,40 +214,42 @@ describe("channel partition cleanup", (): void => {
       prefix: "agents/",
       auth: { type: "anonymous" },
     });
-    const byeol = startFakeByeol();
-    byeol.before = (_method, path): undefined => {
-      const files = byeol.disks.get(path.split("/")[3]?.split("?")[0] ?? "");
+    const fileSystem = startFakeFileSystem();
+    fileSystem.before = (_method, path): undefined => {
+      const files = fileSystem.disks.get(
+        path.split("/")[3]?.split("?")[0] ?? "",
+      );
       if (path.includes("/files?"))
         files?.set("notes/a.txt", new Uint8Array(1));
     };
     try {
       await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
 
-      const calls = byeol.requests.map((request) =>
+      const calls = fileSystem.requests.map((request) =>
         request.replace(/fs-[0-9a-f]+(-[0-9a-f]+)?/, "disk"),
       );
       const file = calls.indexOf("DELETE /v1/disks/disk/file");
       expect(file).toBeGreaterThan(calls.indexOf("GET /v1/disks/disk/files"));
       expect(calls.indexOf("DELETE /v1/disks/disk")).toBeGreaterThan(file);
     } finally {
-      byeol.stop();
+      fileSystem.stop();
     }
   });
 
   test("a closed issue drops the conversation workspace's disk only", async (): Promise<void> => {
     const lookups: string[] = [];
     install(lookups);
-    const byeol = startFakeByeol();
+    const fileSystem = startFakeFileSystem();
     // The conversation wrote a file before its issue closed.
-    byeol.before = (method, path): undefined => {
+    fileSystem.before = (method, path): undefined => {
       const id = path.split("/")[3]?.split("?")[0];
       if (
         method === "POST" &&
         id &&
         path.endsWith("/revoke") &&
-        !byeol.disks.has(id)
+        !fileSystem.disks.has(id)
       )
-        byeol.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
+        fileSystem.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
     };
     try {
       const result = await closeIssue(
@@ -250,17 +260,23 @@ describe("channel partition cleanup", (): void => {
       expect(lookups).toEqual(["ws_conversation", "ws_shared", "ws_missing"]);
       const base = workspaceNamespace("acct_test", "ws_conversation");
       const disks = new Set(
-        byeol.requests.map((request) => request.split(" ")[1]?.split("/")[3]),
+        fileSystem.requests.map(
+          (request) => request.split(" ")[1]?.split("/")[3],
+        ),
       );
       expect(disks.size).toBe(1);
       const [disk = ""] = disks;
       expect(disk.startsWith(`${base}-`)).toBe(true);
-      expect(byeol.requests).toEqual([
+      expect(fileSystem.requests).toEqual([
+        `POST /v1/disks/${disk}/revoke`,
+        `GET /v1/disks/${disk}`,
         `POST /v1/disks/${disk}/revoke`,
         `DELETE /v1/disks/${disk}`,
       ]);
       // Purged, not in the trash: an issue that opens again gets an empty disk, not a 409.
-      expect(byeol.disks.has(disk) || byeol.trash.has(disk)).toBe(false);
+      expect(fileSystem.disks.has(disk) || fileSystem.trash.has(disk)).toBe(
+        false,
+      );
       expect(sent).toEqual([]);
       expect(query).toHaveBeenCalledWith("listFolderReservationKeys", {
         accountId: "acct_test",
@@ -268,14 +284,46 @@ describe("channel partition cleanup", (): void => {
       });
       expect(mutate).not.toHaveBeenCalled();
     } finally {
-      byeol.stop();
+      fileSystem.stop();
       for (const name of [
-        "BYEOL_URL",
-        "BYEOL_ADMIN_SECRET",
-        "BYEOL_TOKEN_SECRET",
-        "BYEOL_MOUNT_ADDRESS",
+        "FILE_SYSTEM_URL",
+        "FILE_SYSTEM_ADMIN_SECRET",
+        "FILE_SYSTEM_TOKEN_SECRET",
+        "FILE_SYSTEM_MOUNT_ADDRESS",
       ])
         delete process.env[name];
+    }
+  });
+
+  test("a closed issue keeps a folder that a new message is using again", async (): Promise<void> => {
+    install([]);
+    const fileSystem = startFakeFileSystem();
+    const closedAt = Date.now();
+    setSystemTime(closedAt);
+    fileSystem.before = (method, path): undefined => {
+      const id = path.split("/")[3]?.split("?")[0] ?? "";
+      if (method !== "POST" || fileSystem.disks.has(id)) {
+        setSystemTime(Date.now() + 20_000);
+
+        return;
+      }
+      fileSystem.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
+      fileSystem.settings.set(id, {
+        snapshots: new Map(),
+        revokedSubs: [],
+        writerFrom: closedAt,
+      });
+    };
+    try {
+      await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
+
+      expect([...fileSystem.disks.values()].map((files) => files.size)).toEqual(
+        [1],
+      );
+      expect(query).not.toHaveBeenCalled();
+      expect(mutate).not.toHaveBeenCalled();
+    } finally {
+      fileSystem.stop();
     }
   });
 

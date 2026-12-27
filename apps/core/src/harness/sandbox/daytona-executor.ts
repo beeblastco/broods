@@ -9,6 +9,7 @@ import {
   type NetworkPolicyInput,
   type ProcessResult,
   type Sandbox,
+  type SandboxState,
   SandboxTerminalStateError,
 } from "@daytona/sdk/v2";
 import { optionalEnv } from "../../shared/env.ts";
@@ -36,17 +37,20 @@ import {
   statusScript,
   stopScript,
 } from "./jobs.ts";
-import { byeolMountCidrs, revokeSandboxTokens } from "./byeol-mount.ts";
 import {
-  clearSessions,
-  closeSandbox,
+  fileSystemMountCidrs,
+  fileSystemMountHost,
+  revokeSandboxTokens,
+} from "./file-system-mount.ts";
+import {
+  captureSandbox,
   inSandbox,
   inWorkspace,
   mountWorkspace,
   type SandboxSessions,
   workspacePoint,
-} from "./byeol-session.ts";
-import { deleteSaved, releaseTarget } from "./release-drain.ts";
+} from "./file-system-session.ts";
+import { deleteSaved, releaseTarget, SANDBOX_FAILED } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -63,6 +67,7 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   assertSnapshotBootable,
   configString,
   isSandboxGoneError,
@@ -71,6 +76,7 @@ import {
   SandboxCapacityError,
   SandboxGoneError,
   keyNamespace,
+  requestNamespace,
   sandboxReservationKey,
   truncateText,
   workspacePath,
@@ -87,6 +93,12 @@ const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
   "PLACEMENT_UNAVAILABLE",
   "REGION_UNAVAILABLE",
 ]);
+const ENDING_STATES: ReadonlySet<SandboxState> = new Set([
+  "destroying",
+  "destroyed",
+]);
+// Under a domain list Daytona answers these itself, to check the name.
+const WEB_PORTS: ReadonlySet<number> = new Set([80, 443]);
 // Answers for a sandbox id from before SDK 2.x: the reservation is recreated on v2.
 const V0_GONE_CODES: ReadonlySet<string> = new Set([
   "V0_SANDBOX_NOT_FOUND",
@@ -310,13 +322,19 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           "daytona",
           externalId,
           this.#config.controlPlane?.accountId,
-          async (): Promise<SandboxSessions | undefined> => {
-            const sandbox = await client.get(externalId);
+          async (start) => {
+            let sandbox = await client.get(externalId);
+            if (sandbox.state !== "started") {
+              if (!start || ENDING_STATES.has(sandbox.state)) return undefined;
+              if (sandbox.state === "error") return SANDBOX_FAILED;
+              sandbox = await this.#reconnect(
+                client,
+                externalId,
+                this.#jobsDir(key, mountRoot),
+              );
+            }
 
-            // Only a started one runs a mount.
-            return sandbox.state === "started"
-              ? daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot)
-              : undefined;
+            return daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot);
           },
           async (): Promise<void> => {
             await client.delete(externalId);
@@ -345,13 +363,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     // Names are unique per Daytona org; the account's own name for it stays in the snapshot row.
     const name = `broods-${randomUUID()}`;
     const { sandbox, mountRoot } = await this.#reserved(request);
-    await closeSandbox(sandbox.id, async (): Promise<void> => {
-      await clearSessions(
-        daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot),
-      );
+    const client = daytonaClient(this.#config);
+    const capture = async (): Promise<string> => {
       const image = await sandbox.captureImage({ name: name });
       // Waits here: a poller holds no account key, so it could not read an own-key account's image.
-      const client = daytonaClient(this.#config);
       const failure = await client.images
         .get(image.id, {
           wait: "ready",
@@ -371,7 +386,16 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         await client.images.delete(image.id).catch(() => {});
         throw failure;
       }
-    });
+
+      return image.id;
+    };
+    await captureSandbox(
+      sandbox.id,
+      mountRoot === undefined ? undefined : requestNamespace(request),
+      async () => daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot),
+      capture,
+      (imageId) => client.images.delete(imageId),
+    );
 
     return { snapshotId: name };
   }
@@ -442,7 +466,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           externalId,
           this.#jobsDir(ns, mountRoot),
         );
-        await saveSandboxInstance(
+        void saveSandboxInstance(
           "daytona",
           ns,
           externalId,
@@ -463,6 +487,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       } catch (error) {
         // Recreate only when really gone: a transient error would orphan the live sandbox.
         if (!isSandboxGoneError(error)) throw error;
+        assertNamesWorkspace(request, ns);
         await revokeSandboxTokens(
           request.namespace ?? keyNamespace(ns),
           externalId,
@@ -474,6 +499,8 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           externalId,
         ).catch(() => {});
       }
+    } else {
+      assertNamesWorkspace(request, ns);
     }
     const sandbox = await this.#create(
       client,
@@ -772,7 +799,6 @@ async function daytonaCreateOptions(
   };
 }
 
-// Daytona enforces CIDRs only, so a workspace sandbox gets the Byeol host's addresses.
 async function daytonaNetworkPolicy(
   config: SandboxExecutorConfig,
   mounts: boolean,
@@ -781,26 +807,32 @@ async function daytonaNetworkPolicy(
   if (network.mode === "allow-all") {
     return { blockAll: false };
   }
-  const byeolCidrs = mounts ? await byeolMountCidrs() : [];
+  const fileSystemCidrs = mounts ? await fileSystemMountCidrs() : [];
   if (network.mode === "deny-all") {
-    return byeolCidrs.length > 0
-      ? { blockAll: true, allowCidrs: byeolCidrs }
+    return fileSystemCidrs.length > 0
+      ? { blockAll: true, allowCidrs: fileSystemCidrs }
       : { blockAll: true };
   }
-  if ((network.allowDomains?.length ?? 0) > 0) {
-    logWarn(
-      "daytona sandbox ignores restricted network domain allowlist; only CIDRs are enforced",
-      {
-        allowDomains: network.allowDomains?.length ?? 0,
-      },
+  // Under a domain list Daytona resolves only listed names, so the file server's joins it.
+  const server = mounts ? fileSystemMountHost() : undefined;
+  const allowCidrs = [...(network.allowCidrs ?? []), ...fileSystemCidrs];
+  const allowDomains = network.allowDomains ?? [];
+  if (server && allowDomains.length > 0 && WEB_PORTS.has(server.port))
+    throw new ClientError(
+      `A Daytona sandbox with network.allowDomains cannot mount a workspace on port ${server.port}: Daytona ends the TLS of ports 80 and 443 itself. Remove allowDomains, or have the operator serve mounts on another port (FILE_SYSTEM_MOUNT_ADDRESS)`,
     );
-  }
-
-  const allowCidrs = [...(network.allowCidrs ?? []), ...byeolCidrs];
 
   return {
     blockAll: true,
     ...(allowCidrs.length > 0 ? { allowCidrs: allowCidrs } : {}),
+    ...(allowDomains.length > 0
+      ? {
+          allowDomains:
+            server && !server.ip
+              ? [...allowDomains, server.host]
+              : allowDomains,
+        }
+      : {}),
   };
 }
 

@@ -30,20 +30,19 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  byeolHostCidr,
-  byeolMountHost,
+  fileSystemHostCidr,
+  fileSystemMountHost,
   revokeSandboxTokens,
-} from "./byeol-mount.ts";
+} from "./file-system-mount.ts";
 import {
-  clearSessions,
-  closeSandbox,
+  captureSandbox,
   inSandbox,
   inWorkspace,
   mountWorkspace,
   type SandboxSessions,
   workspacePoint,
   type WorkspaceNotice,
-} from "./byeol-session.ts";
+} from "./file-system-session.ts";
 import { deleteSaved, releaseTarget } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
@@ -62,6 +61,7 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   assertSnapshotBootable,
   configString,
   isSandboxGoneError,
@@ -69,6 +69,7 @@ import {
   meterEphemeralSandbox,
   sandboxNamePrefix,
   keyNamespace,
+  requestNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -269,24 +270,27 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     try {
       const Sandbox = await this.#Sandbox();
       // The SDK leaves `resume` to the API; booting a VM to delete it widens the acquire race.
-      const stored = (): Promise<VercelSandbox> =>
+      const stored = (resume: boolean): Promise<VercelSandbox> =>
         Sandbox.get({
           name: name,
-          resume: false,
+          resume: resume,
           ...vercelAuthOptions(this.#config),
         });
-      const sandbox = await stored();
+      const sandbox = await stored(false);
       await deleteSaved(
         { ...request, reservationKey: key, mountRoot: mountRoot },
         "vercel",
         name,
         this.#config.controlPlane?.accountId,
-        async (): Promise<SandboxSessions | undefined> => {
-          const now = await stored();
+        async (start) => {
+          const now = await stored(false);
+          if (now.status !== "running" && !start) return undefined;
 
-          return now.status === "running"
-            ? vercelSessions(now, this.#workspaceRoot(), mountRoot)
-            : undefined;
+          return vercelSessions(
+            now.status === "running" ? now : await stored(true),
+            this.#workspaceRoot(),
+            mountRoot,
+          );
         },
         async (): Promise<void> => {
           await sandbox.delete();
@@ -309,14 +313,14 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxSnapshotResult> {
     try {
       const { sandbox, mountRoot } = await this.#reserved(request);
-      const snapshot = await closeSandbox(sandbox.name, async () => {
-        await clearSessions(
-          vercelSessions(sandbox, this.#workspaceRoot(), mountRoot),
-        );
-
+      const snapshot = await captureSandbox(
+        sandbox.name,
+        mountRoot === undefined ? undefined : requestNamespace(request),
+        async () => vercelSessions(sandbox, this.#workspaceRoot(), mountRoot),
         // Vercel expires a snapshot after 30 days by default; a pinned one must not.
-        return await sandbox.snapshot({ expiration: 0 });
-      });
+        () => sandbox.snapshot({ expiration: 0 }),
+        (copy) => copy.delete(),
+      );
 
       if (snapshot.status !== "created") {
         throw new Error(
@@ -439,7 +443,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
         !outlivedMaxLifetime(this.#lifecycle, sandbox.createdAt.getTime())
       ) {
         await this.#moveNetwork(sandbox);
-        await saveSandboxInstance(
+        void saveSandboxInstance(
           "vercel",
           key,
           storedName,
@@ -461,12 +465,15 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           mountRoot: reserved.mountRoot ?? configured,
         };
       }
+      assertNamesWorkspace(request, key);
       // Gone, or past its lifetime: retired at acquire, never on a timer, so no command is cut.
       await this.release({
         namespace: request.namespace,
         reservationKey: key,
         expectedExternalId: storedName,
       });
+    } else {
+      assertNamesWorkspace(request, key);
     }
 
     // Fresh name: `getOrCreate` on a key-derived one could hand back a machine being swept.
@@ -741,17 +748,19 @@ function vercelNetworkPolicy(
 ): NetworkPolicy {
   const network = config.network ?? { mode: "deny-all" as const };
   if (network.mode === "allow-all") return "allow-all";
-  const byeol = mountsWorkspace(request) ? byeolMountHost() : undefined;
-  if (network.mode === "deny-all" && !byeol) return "deny-all";
+  const fileSystem = mountsWorkspace(request)
+    ? fileSystemMountHost()
+    : undefined;
+  if (network.mode === "deny-all" && !fileSystem) return "deny-all";
   const listed: Omit<SandboxNetworkConfig, "mode"> =
     network.mode === "deny-all" ? {} : network;
   const allow = [
     ...(listed.allowDomains ?? []),
-    ...(byeol && !byeol.ip ? [byeol.host] : []),
+    ...(fileSystem && !fileSystem.ip ? [fileSystem.host] : []),
   ];
   const subnets = [
     ...(listed.allowCidrs ?? []),
-    ...(byeol?.ip ? [byeolHostCidr(byeol)] : []),
+    ...(fileSystem?.ip ? [fileSystemHostCidr(fileSystem)] : []),
   ];
 
   return {

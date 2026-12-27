@@ -9,8 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-const CLI = new URL("../src/cli/index.ts", import.meta.url).pathname;
+import { CLI, runCliProcess } from "./fixtures/run-cli.ts";
 
 const servers: Array<{ stop: () => void }> = [];
 
@@ -134,7 +133,7 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
         return Response.json({
           tokenId: "mt_1",
           token: "secret-token",
-          server: "byeol.example:7000",
+          server: "file-system.example:7000",
           tls: true,
           expiresAt: 0,
           ...(JSON.parse(body) as Record<string, unknown>),
@@ -153,11 +152,8 @@ async function runCli(
   args: string[],
   stdin?: string,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn({
-    cmd: [process.execPath, CLI, ...args],
+  return await runCliProcess(args, {
     stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
-    stdout: "pipe",
-    stderr: "pipe",
     env: {
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
@@ -166,13 +162,6 @@ async function runCli(
       NO_COLOR: "1",
     },
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-
-  return { exitCode: exitCode, stdout: stdout, stderr: stderr };
 }
 
 test("create, put from stdin, cat, link and delete a workspace by name", async (): Promise<void> => {
@@ -439,13 +428,13 @@ test("--verbose traces requests without the download token, --quiet drops notice
   expect(quiet.stderr).toContain("Pass --yes");
 });
 
-test("Ctrl-C on workspace mount waits for byeol to stop, then drops the token file and revokes the token", async (): Promise<void> => {
+test("Ctrl-C on workspace mount waits for file-system to stop, then drops the token file and revokes the token", async (): Promise<void> => {
   const { baseUrl, calls } = serveBackend();
   const scratch = mkdtempSync(join(tmpdir(), "cli-mount-"));
-  const byeol = join(scratch, "byeol");
+  const fileSystem = join(scratch, "file-system");
   writeFileSync(
-    byeol,
-    `#!/bin/sh\necho "$@" > ${scratch}/args\ntrap 'sleep 0.3; echo shipped > ${scratch}/shipped; exit 0' TERM INT\nwhile :; do sleep 0.05; done\n`,
+    fileSystem,
+    `#!/bin/sh\ntrap 'sleep 0.3; echo shipped > ${scratch}/shipped; exit 0' TERM INT\necho "$@" > ${scratch}/args\nwhile :; do sleep 0.05; done\n`,
     { mode: 0o755 },
   );
   const dir = join(scratch, "docs");
@@ -458,8 +447,8 @@ test("Ctrl-C on workspace mount waits for byeol to stop, then drops the token fi
         "mount",
         "docs",
         dir,
-        "--byeol",
-        byeol,
+        "--file-system",
+        fileSystem,
       ],
       stdout: "ignore",
       stderr: "ignore",
@@ -505,11 +494,18 @@ test("workspace mount refuses a folder with files in it, before it makes a token
 test("workspace mount takes the folder it made away once the mount ended, and names what is left in it", async (): Promise<void> => {
   const { baseUrl } = serveBackend();
   const scratch = mkdtempSync(join(tmpdir(), "cli-mount-"));
-  const byeol = join(scratch, "byeol");
+  const fileSystem = join(scratch, "file-system");
   const endWith = (last: string): void =>
-    writeFileSync(byeol, `#!/bin/sh\n${last}\nexit 1\n`, { mode: 0o755 });
+    writeFileSync(fileSystem, `#!/bin/sh\n${last}\nexit 1\n`, { mode: 0o755 });
   const mount = async (dir: string): Promise<string> => {
-    const args = ["workspace", "mount", "docs", dir, "--byeol", byeol];
+    const args = [
+      "workspace",
+      "mount",
+      "docs",
+      dir,
+      "--file-system",
+      fileSystem,
+    ];
 
     return (await runCli(baseUrl, args)).stderr;
   };

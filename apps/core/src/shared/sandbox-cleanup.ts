@@ -7,7 +7,7 @@ import {
   isKeyOfNamespace,
   isRetiredDisk,
 } from "@broods/convex/model/workspaceRules";
-import { revokeSandboxTokens } from "../harness/sandbox/byeol-mount.ts";
+import { revokeSandboxTokens } from "../harness/sandbox/file-system-mount.ts";
 import { providerExecutor } from "../harness/sandbox/index.ts";
 import {
   claimSandboxInstance,

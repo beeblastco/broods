@@ -440,11 +440,20 @@ inductive Warm where
   | done (response : Json)
   | retry (status : Json)
 
-/-- `#closedNetworkHint`: what a dead mount may mean on the closed egress connector. -/
-private def closedNetworkHint (cfg : Json) : String :=
+/-- `#closedRoute`: the closed network that reaches the file server alone, with the server's address there. -/
+private def closedRoute (cfg : Json) : M (Option (Json × Json)) := do
+  if field (field cfg "network") "mode" == toJson "allow-all" then return none
+  let connector ← effect "optionalEnv" [toJson "MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN"]
+  let address ← effect "optionalEnv" [toJson "FILE_SYSTEM_CLOSED_MOUNT_ADDRESS"]
+  return if truthy connector && truthy address then some (connector, address) else none
+
+/-- `#closedNetworkHint`: what a dead mount may mean on a closed network. -/
+private def closedNetworkHint (cfg : Json) : M String := do
   let mode := orElse (field (field cfg "network") "mode") (toJson "deny-all")
-  if mode == toJson "allow-all" then ""
-  else s!". This sandbox's network ({str mode}) may have no way to the workspace file server: use network: \{ mode: \"allow-all\" } or another sandbox provider"
+  if mode == toJson "allow-all" then return ""
+  if (← closedRoute cfg).isSome then
+    return s!". This sandbox's network ({str mode}) reaches the workspace file server only over the deployment's closed network, which its operator should check: until it works, use network: \{ mode: \"allow-all\" } or another sandbox provider"
+  return s!". This sandbox's network ({str mode}) may have no way to the workspace file server: use network: \{ mode: \"allow-all\" } or another sandbox provider"
 
 /-- `#post`. `parse` runs on the body text and the response headers. -/
 private def post (cfg id endpoint : Json) (path : String) (body : Json) (timeoutMs : Int) (abort : Json)
@@ -470,8 +479,9 @@ private def post (cfg id endpoint : Json) (path : String) (body : Json) (timeout
     let text ← effect "boundedText" [response, toJson path]
     if status == 409 && (str text).contains "\"workspace_unmounted\"" then
       let answer ← effect "parseExecResponse" [text, toJson "MicroVM exec"]
+      let hint ← closedNetworkHint cfg
       let error ← effect "new WorkspaceUnmountedError"
-        [toJson s!"the MicroVM's workspace could not be mounted, so nothing was run: {str (field answer "stderr")}{closedNetworkHint cfg}",
+        [toJson s!"the MicroVM's workspace could not be mounted, so nothing was run: {str (field answer "stderr")}{hint}",
          id]
       return ← raise error
     if status < 200 || status > 299 then
@@ -551,27 +561,52 @@ private def shell (cfg id endpoint : Json) (script : String) (timeoutSeconds : I
 
 /-- `deleteSaved(..., open, remove)`: each callback is entered once the caller has its turn, and
 `deleteSaved` decides what its throw means. -/
-private def deleteSaved (cfg request id : Json) (open_ remove : M Unit) (rest : List Json := []) :
+private def deleteSaved (cfg request id : Json) (open_ : Bool → M Unit) (remove : M Unit) (rest : List Json := []) :
     M Json := do
   for _ in List.range 3 do
     match ← liftP (Prog.input Prog.done) with
     | none => break
-    | some (label, _) =>
-      if let .error error ← attemptM (if label == "arg4" then open_ else remove) then
+    | some (label, args) =>
+      if let .error error ← attemptM
+          (if label == "arg4" then open_ (truthy (Twin.arg args 0)) else remove) then
         if !isUndef (field error "$unsupported") then raise error
   effect "deleteSaved" ([request, provider, id, accountOf cfg, fnRef, fnRef] ++ rest)
 
-/-- `#runningSessions`: the VM is read again, and only a running one has mounts to end. -/
-private def runningSessions (cfg id mounts : Json) : M Unit := do
-  let get ← effect "new GetMicrovmCommand" [commandInput id]
-  match ← outcomeOf "this.#client.send" [get] with
-  | .ok info =>
-    if str (field info "state") == "RUNNING" && truthy (field info "endpoint") then
-      if !truthy (← mountRootOf cfg mounts) then
-        let _ ← workspaceRoot cfg
-  | .threw error _ =>
+/-- `#resumed`: a suspended VM is resumed, and read again until it has an endpoint. -/
+private def resumed (id suspended : Json) : M Json := do
+  let resume ← effect "new ResumeMicrovmCommand" [commandInput id]
+  let _ ← effect "this.#client.send" [resume]
+  let mut info := suspended
+  let start ← nowMs
+  let deadline := start + warmupBudgetMs
+  let mut wait := retryMinDelayMs
+  for _ in List.range 64 do
+    if truthy (field info "endpoint") then break
+    if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then break
+    if (← nowMs) ≥ deadline then break
+    delayMs wait
+    wait := minInt (wait * 2) retryMaxDelayMs
+    let again ← effect "new GetMicrovmCommand" [commandInput id]
+    info ← effect "this.#client.send" [again]
+  return info
+
+/-- `#runningSessions`: the VM is read again, and a suspended one is resumed when `start` says so. One
+that is gone, or neither, has no mounts to end. -/
+private def runningSessions (cfg id mounts : Json) (start : Bool) : M Unit := do
+  let read : M Unit := do
+    let get ← effect "new GetMicrovmCommand" [commandInput id]
+    let info ← effect "this.#client.send" [get]
+    let suspended := truthy (← effect "isSuspendedMicrovmState" [field info "state"])
+    if !(suspended && start) && str (field info "state") != "RUNNING" then return
+    let info ← if suspended && start then resumed id info else pure info
+    if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then return
+    if !truthy (field info "endpoint") then
+      let _ ← fail (α := Json) s!"MicroVM {jsText id} has no endpoint"
+    if !truthy (← mountRootOf cfg mounts) then
+      let _ ← workspaceRoot cfg
+  if let .error error ← attemptM read then
+    if !isUndef (field error "$unsupported") then raise error
     if !truthy (← effect "isSandboxGoneError" [error]) then raise error
-  | .pending => unsupported "a VM read that never settled"
 
 /-- What a row or a target says of a VM's mounts, unset ones left out. -/
 private def mountsOf (row : Json) : List (String × Json) :=
@@ -605,21 +640,8 @@ private def reconnect (cfg row key : Json) : M (Json × Json × Json) := do
       let error ← effect "new MicrovmGoneError"
         [toJson s!"MicroVM {jsText id} runs {jsText (field info "imageArn")}, not the sandbox's image"]
       return ← raise error
-  let state := str (field info "state")
-  if state == "SUSPENDED" || state == "SUSPENDING" then
-    let resume ← effect "new ResumeMicrovmCommand" [commandInput id]
-    let _ ← effect "this.#client.send" [resume]
-    let start ← nowMs
-    let deadline := start + warmupBudgetMs
-    let mut wait := retryMinDelayMs
-    for _ in List.range 64 do
-      if truthy (field info "endpoint") then break
-      if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then break
-      if (← nowMs) ≥ deadline then break
-      delayMs wait
-      wait := minInt (wait * 2) retryMaxDelayMs
-      let again ← effect "new GetMicrovmCommand" [commandInput id]
-      info ← effect "this.#client.send" [again]
+  if truthy (← effect "isSuspendedMicrovmState" [field info "state"]) then
+    info ← resumed id info
   if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then
     let error ← effect "new MicrovmGoneError"
       [toJson s!"MicroVM {jsText id} is {jsText (field info "state")}"]
@@ -633,7 +655,9 @@ private def reconnect (cfg row key : Json) : M (Json × Json × Json) := do
 /-- `#mountTarget`: the server, disk and token the image mounts with. -/
 private def mountTarget (cfg request sub : Json) : M Json := do
   let attribution ← effect "mountAttribution" [cfg, request]
-  effect "byeolMountTarget" [field cfg "storage", field request "namespace", attribution, sub]
+  let address := (← closedRoute cfg).elim undef Prod.snd
+  effect "fileSystemMountTarget" [field cfg "storage", field request "namespace", attribution, sub,
+    Json.mkObj [("address", address)]]
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg id endpoint mountRoot request : Json)
@@ -673,7 +697,7 @@ private def releaseCreated (request id : Json) (key : String) : M Unit := do
 /-! ## Creating VMs -/
 
 /-- `#networkConnectors`. -/
-private def networkConnectors (cfg : Json) (persistent : Bool) : M (List (String × Json)) := do
+private def networkConnectors (cfg : Json) (persistent mounts : Bool) : M (List (String × Json)) := do
   let ingress ←
     if persistent then
       let http ← effect "managedIngressConnectorArn" [toJson "HTTP_INGRESS"]
@@ -683,21 +707,23 @@ private def networkConnectors (cfg : Json) (persistent : Bool) : M (List (String
   let network := orElse (field cfg "network") (Json.mkObj [("mode", toJson "deny-all")])
   let mode := str (field network "mode")
   if mode == "allow-all" then return ingress
-  let egress ← effect "optionalEnv" [toJson "MICROVM_EGRESS_NETWORK_CONNECTOR_ARN"]
+  let egress ← match ← (if mounts then closedRoute cfg else pure none) with
+    | some (connector, _) => pure connector
+    | none => effect "optionalEnv" [toJson "MICROVM_EGRESS_NETWORK_CONNECTOR_ARN"]
   if !truthy egress then
     return ← fail s!"MicroVM sandbox cannot enforce {mode} egress without MICROVM_EGRESS_NETWORK_CONNECTOR_ARN"
   if (items (field network "allowDomains")).length > 0 || (items (field network "allowCidrs")).length > 0 then
     return ← clientFail "MicroVM sandbox cannot enforce network.allowDomains or network.allowCidrs; use deny-all or allow-all"
   return ingress ++ [("egressNetworkConnectors", Json.arr #[egress])]
 
-/-- `#runHookPayload`: the Byeol mount the VM sets up itself, as the JSON string the hook reads. -/
+/-- `#runHookPayload`: the file system mount the VM sets up itself, as the JSON string the hook reads. -/
 private def runHookPayload (cfg request sub : Json) : M Json := do
   if !truthy (field request "namespace") || !truthy sub then return undef
   let localNs ← effect "localNamespace" [request]
   let root := toJson (← workspaceRoot cfg)
   let target ← mountTarget cfg request sub
   let payload := ordered
-    [("workspace", ordered [("namespace", localNs), ("root", root), ("byeol", target)])]
+    [("workspace", ordered [("namespace", localNs), ("root", root), ("fileSystem", target)])]
   return toJson (Twin.jsonStringify 64 payload)
 
 /-- `#logStream`: `<account>/<project>/<stage>/<uuid>`. -/
@@ -728,7 +754,7 @@ private def runInput (cfg request stream sub : Json) : M Json := do
   let persistent ← isPersistent cfg request
   let lifecycle ← effect "resolveSandboxLifecycle" [field cfg "lifecycle"]
   let hook ← runHookPayload cfg request sub
-  let connectors ← networkConnectors cfg persistent
+  let connectors ← networkConnectors cfg persistent (truthy hook)
   let maxLifetime := field lifecycle "maxLifetimeSeconds"
   let duration :=
     if persistent then minInt (if nullish maxLifetime then maxMicrovmSeconds else intOf maxLifetime) maxMicrovmSeconds
@@ -789,14 +815,10 @@ private def acquire (call cfg request : Json) : M Acquired := do
       return ← unsupported "a VM made without the workspace a run asks for"
     let reconnected ← attemptM (do
       let target ← reconnect cfg reserved keyJson
-      -- The save is not awaited, so the sizes are read while it is still running.
-      match ← liftP (Prog.all
-          [("saveSandboxInstance",
-            [provider, keyJson, existing, accountOf cfg,
-             field (field cfg "controlPlane") "releaseAfterIdleSeconds", target.2.2]),
-           ("configuredSandboxSpecs", [cfg])]) with
-      | [_, .ok specs] => queueUpsertWith cfg keyJson existing (field request "metadata") specs []
-      | _ => unsupported "the sizes could not be read"
+      rawSpawn "saveSandboxInstance"
+        [provider, keyJson, existing, accountOf cfg,
+         field (field cfg "controlPlane") "releaseAfterIdleSeconds", target.2.2]
+      queueUpsert cfg keyJson existing (field request "metadata") []
       cacheTarget cfg key target.1 target.2.1 target.2.2 reservedSub
       return target)
     match reconnected with
@@ -804,6 +826,7 @@ private def acquire (call cfg request : Json) : M Acquired := do
       return { id := id, endpoint := endpoint, first := false, mountRoot := root, mountSub := reservedSub }
     | .error error =>
       if !truthy (← effect "isSandboxGoneError" [error]) then return ← raise error
+      let _ ← effect "assertNamesWorkspace" [request, keyJson]
       let _ ← outcomeOf "deleteSandboxInstance" [provider, keyJson, accountOf cfg, existing]
       if truthy reservedSub then
         let ns := field request "namespace"
@@ -811,6 +834,8 @@ private def acquire (call cfg request : Json) : M Acquired := do
         rawSpawn "revokeSandboxTokens" [ns, reservedSub]
         drain 4
         let _ ← effect "waitUntil" [promiseRef]
+  else
+    let _ ← effect "assertNamesWorkspace" [request, keyJson]
   let (id, endpoint, stream, root, sub) ← runMicrovm call cfg request
   let mounts := Json.mkObj ([("mountRoot", root), ("mountSub", sub)].filter (!isUndef ·.2))
   let claimed ← attemptM (effect "claimSandboxInstance"
@@ -959,10 +984,10 @@ def inside(path):
 
 
 def is_skipped(path):
-    """Return whether a snapshot never carries the path: a skipped root, or what Byeol keeps beside a mount."""
+    """Return whether a snapshot never carries the path: a skipped root, or what the file server keeps beside a mount."""
     rel = inside(path)
     base = os.path.basename(path)
-    if base.startswith(".") and base.endswith((".byeol", ".byeol-gone")):
+    if base.startswith(".") and base.endswith((".file-system", ".file-system-gone")):
         return True
     return any(rel == root or rel.startswith(root + "/") for root in skipped)
 

@@ -6,8 +6,9 @@ import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sa
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
 import {
   sessionStdout,
-  startFakeByeol,
-} from "../../../../apps/core/tests/helpers/byeol.ts";
+  startFakeFileSystem,
+} from "../../../../apps/core/tests/helpers/file-system.ts";
+import { stubPublicDns } from "../../../../apps/core/tests/helpers/http.ts";
 
 type Spy = { mockRestore: () => void };
 
@@ -26,11 +27,7 @@ let execExit = 0;
 let snapshotBody: Record<string, unknown> = {};
 
 function reply(payload: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status: status,
-    text: async (): Promise<string> => JSON.stringify(payload),
-  } as unknown as Response;
+  return Response.json(payload, { status: status });
 }
 
 function sandboxObject(id: string, state = "running"): Record<string, unknown> {
@@ -52,8 +49,9 @@ async function fakeFetch(
   url: string | URL,
   init?: RequestInit,
 ): Promise<Response> {
-  const byeolUrl = process.env.BYEOL_URL;
-  if (byeolUrl && String(url).startsWith(byeolUrl)) return realFetch(url, init);
+  const fileSystemUrl = process.env.FILE_SYSTEM_URL;
+  if (fileSystemUrl && String(url).startsWith(fileSystemUrl))
+    return realFetch(url, init);
   const path = String(url).replace(/^https?:\/\/[^/]+/, "");
   const method = (init?.method ?? "GET").toUpperCase();
   calls.push(`${method} ${path}`);
@@ -140,6 +138,7 @@ beforeEach((): void => {
   spies = [
     claim,
     removeRow,
+    { mockRestore: stubPublicDns() },
     spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(null),
     spyOn(instanceStore, "saveSandboxInstance").mockResolvedValue(undefined),
     spyOn(sandboxInstances, "upsertSandboxInstance").mockResolvedValue(
@@ -297,7 +296,7 @@ describe("workdir workspace mount", () => {
     });
 
   test("mounts in its own exec, so only that exec carries the token", async (): Promise<void> => {
-    const byeol = startFakeByeol();
+    const fileSystem = startFakeFileSystem();
     try {
       await run();
 
@@ -305,35 +304,37 @@ describe("workdir workspace mount", () => {
         network: { egress: "allowlist", allow: ["127.0.0.1/32"] },
       });
       const [mount, command] = execBodies;
-      expect(String(mount?.cmd)).toContain("byeol session up --json --server");
-      expect(JSON.stringify(mount)).toContain("BYEOL_TOKEN");
-      expect(JSON.stringify(command)).not.toContain("BYEOL_TOKEN");
-      expect(byeol.disks.has("ns-1")).toBe(true);
+      expect(String(mount?.cmd)).toContain(
+        "file-system session up --json --server",
+      );
+      expect(JSON.stringify(mount)).toContain("FILE_SYSTEM_TOKEN");
+      expect(JSON.stringify(command)).not.toContain("FILE_SYSTEM_TOKEN");
+      expect(fileSystem.disks.has("ns-1")).toBe(true);
     } finally {
-      byeol.stop();
-      clearByeolEnv();
+      fileSystem.stop();
+      clearFileSystemEnv();
     }
   });
 
   test("a failed mount runs no command", async (): Promise<void> => {
-    const byeol = startFakeByeol();
+    const fileSystem = startFakeFileSystem();
     execExit = 3;
     try {
       await expect(run()).rejects.toThrow("nothing was run");
       expect(JSON.stringify(execBodies)).not.toContain("session exec");
     } finally {
-      byeol.stop();
-      clearByeolEnv();
+      fileSystem.stop();
+      clearFileSystemEnv();
     }
   });
 });
 
-function clearByeolEnv(): void {
+function clearFileSystemEnv(): void {
   for (const name of [
-    "BYEOL_URL",
-    "BYEOL_ADMIN_SECRET",
-    "BYEOL_TOKEN_SECRET",
-    "BYEOL_MOUNT_ADDRESS",
+    "FILE_SYSTEM_URL",
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "FILE_SYSTEM_TOKEN_SECRET",
+    "FILE_SYSTEM_MOUNT_ADDRESS",
   ])
     delete process.env[name];
 }

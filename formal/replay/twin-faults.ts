@@ -24,6 +24,22 @@ function passFault(name: string, find: string, replace: string): TwinFault {
   };
 }
 
+const STATUS_CALL = "await queueMirrorStatus(context, status);";
+const AUDIT_CALL = 'await context.audit("ok", { status: status });';
+
+// The twin waits for the status write, then the audit, so each entry changes only who waits.
+function waitFault(name: string, replace: string): TwinFault {
+  return {
+    name: name,
+    twin: "apps/core/src/accounts/handler.ts#suspendOrResumeSandbox",
+    file: "apps/core/src/accounts/handler.ts",
+    find: `${STATUS_CALL}\n  ${AUDIT_CALL}`,
+    replace: replace,
+    cwd: "apps/core",
+    tests: ["tests/sandbox-audit-actor.test.ts"],
+  };
+}
+
 // One plausible bug per entry, in a function a traced twin claims to represent.
 export const FAULTS: readonly TwinFault[] = [
   passFault(
@@ -51,6 +67,18 @@ export const FAULTS: readonly TwinFault[] = [
     "await options.consumeStream(stream);",
     "",
   ),
+  waitFault(
+    "two awaited calls overlap",
+    `const wrote = queueMirrorStatus(context, status);\n  ${AUDIT_CALL}\n  await wrote;`,
+  ),
+  waitFault(
+    "a call the twin waits for is discarded",
+    `void queueMirrorStatus(context, status).catch(() => {});\n  ${AUDIT_CALL}`,
+  ),
+  waitFault(
+    "a discarded call the twin leaves out",
+    `${STATUS_CALL}\n  ${AUDIT_CALL}\n  void queueMirrorStatus(context, status).catch(() => {});`,
+  ),
   {
     name: "a refreshed credential is never stored",
     twin: "apps/core/src/harness/sandbox/machine-executor.ts#refreshCredential",
@@ -71,11 +99,11 @@ export const FAULTS: readonly TwinFault[] = [
   },
   {
     name: "a read-only disk token can write",
-    twin: "apps/core/src/byeol-files.ts#handleByeolFilesRequest",
-    file: "apps/core/src/byeol-files.ts",
+    twin: "apps/core/src/file-system-files.ts#handleFileSystemFilesRequest",
+    file: "apps/core/src/file-system-files.ts",
     find: "(!reads && !claims.write)",
     replace: "(!reads && false)",
     cwd: "apps/core",
-    tests: ["tests/byeol-files.test.ts"],
+    tests: ["tests/file-system-files.test.ts"],
   },
 ];

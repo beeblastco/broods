@@ -1,7 +1,15 @@
-import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
 import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
-import { importLegacyFilesWith } from "@broods/convex/model/byeol";
+import { importLegacyFilesWith } from "@broods/convex/model/fileSystem";
 import { handleWorkspaceFilesRequest } from "../src/workspace-files.ts";
 
 const CREATED = "2026-01-01T00:00:00.000Z";
@@ -10,15 +18,18 @@ const savedEnv = { ...process.env };
 let refusal: { status: number; error?: string };
 let wrote: boolean;
 let diskStatus: Record<string, unknown>;
+// Given first, in order, to the calls for a file.
+let fileAnswers: { status: number; error?: string }[];
 
 beforeEach((): void => {
   refusal = { status: 200 };
   wrote = false;
   diskStatus = { bytes: 1 };
+  fileAnswers = [];
   process.env.CONVEX_URL = "https://convex.example.com";
   process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
-  process.env.BYEOL_URL = "https://byeol.example.com";
-  process.env.BYEOL_ADMIN_SECRET = "admin-secret";
+  process.env.FILE_SYSTEM_URL = "https://file-system.example.com";
+  process.env.FILE_SYSTEM_ADMIN_SECRET = "admin-secret";
   resetConvexClientForTests();
   spyOn(getStorage().accounts, "getById").mockResolvedValue({
     accountId: "acct_1",
@@ -47,7 +58,7 @@ afterEach((): void => {
   resetConvexClientForTests();
 });
 
-// Every status Byeol answers a file call with, and what the caller reads.
+// Every status the file server answers a file call with, and what the caller reads.
 it.each([
   [412, "changed", 409, "the file changed since it was read"],
   [507, "the disk is over its limit", 409, "The workspace is full"],
@@ -63,7 +74,7 @@ it.each([
   [401, "missing or wrong bearer token", 502, "File call failed"],
   [500, "input/output error", 502, "File call failed"],
 ])(
-  "Byeol's %d (%s) answers %d on the file route",
+  "The file server's %d (%s) answers %d on the file route",
   async (status, error, expected, message): Promise<void> => {
     refusal = { status: status, error: error };
 
@@ -75,6 +86,66 @@ it.each([
     expect(body.error.message).not.toContain('{"error"');
   },
 );
+
+describe("on an own bucket whose keys the file server lost in a restart", () => {
+  const GONE = { status: 502, error: "bucket: credentials are missing" };
+
+  beforeEach((): void => {
+    spyOn(getStorage().workspaceConfigs, "getById").mockResolvedValue({
+      accountId: "acct_1",
+      workspaceId: "ws_1",
+      name: "notes",
+      config: {
+        storage: {
+          provider: "s3",
+          bucket: "agent-files",
+          prefix: "broods/",
+          endpoint: "https://s3.example.com",
+          auth: {
+            type: "keys",
+            accessKeyId: "${KEY_ID}",
+            secretAccessKey: "${KEY_SECRET}",
+          },
+          owner: { accountId: "acct_1", workspaceId: "ws_1" },
+        },
+      },
+      createdAt: CREATED,
+      updatedAt: CREATED,
+    });
+    spyOn(
+      getStorage().workspaceConfigs,
+      "mintBucketCredentials",
+    ).mockResolvedValue({
+      accessKeyId: "key-id",
+      secretAccessKey: "secret",
+    });
+    diskStatus = {
+      bytes: 1,
+      plain: {
+        credentials: "valid",
+        exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
+      },
+    };
+  });
+
+  it("a read is answered, as the keys go again", async (): Promise<void> => {
+    fileAnswers = [GONE, { status: 200 }];
+
+    const response = await call("GET", "/v1/workspaces/ws_1/file?path=a.txt");
+
+    expect(response.status).toBe(200);
+  });
+
+  it("a write says that nothing was written and when to send it again", async (): Promise<void> => {
+    fileAnswers = [{ status: 200 }, GONE];
+
+    const response = await put("/v1/workspaces/ws_1/file?path=a.txt");
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
+    expect(await response.text()).toContain("Nothing was written");
+  });
+});
 
 it("a HEAD of a folder, whose refusal has no body, answers 400 as its GET does", async (): Promise<void> => {
   refusal = { status: 400 };
@@ -203,7 +274,11 @@ async function answer(
   const request =
     input instanceof Request ? input : new Request(input.toString(), init);
   const url = new URL(request.url);
-  if (url.hostname === "byeol.example.com") {
+  if (url.hostname === "file-system.example.com") {
+    const next = url.pathname.endsWith("/file") && fileAnswers.shift();
+    if (next)
+      return Response.json({ error: next.error }, { status: next.status });
+    if (url.pathname.endsWith("/credentials")) return Response.json({});
     if (request.method === "PUT" && url.pathname.endsWith("/file"))
       wrote = true;
     if (request.method === "PUT")

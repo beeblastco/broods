@@ -2,12 +2,13 @@
 
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { fakeByeolServer } from "../../../apps/core/tests/helpers/fake-byeol";
+import { fakeFileSystemServer } from "../../../apps/core/tests/helpers/fake-file-system";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
 import { workspaceNamespace } from "../model/workspaceRules";
 import schema from "../schema";
+import { seedOwnerAccount } from "./ownerAccount.fixture";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -90,9 +91,9 @@ describe("cli prune and delete terminate reserved instances first", () => {
   test("a sandbox kept for unsaved writes keeps its config and its workspace, but not from a purge", async () => {
     const tt = t();
     const seeded = await seedStage(tt);
-    const byeol = fakeByeolServer();
-    vi.stubEnv("BYEOL_URL", "http://byeol.test");
-    vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret");
+    const fileSystem = fakeFileSystemServer();
+    vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+    vi.stubEnv("FILE_SYSTEM_ADMIN_SECRET", "admin-secret");
     vi.stubGlobal(
       "fetch",
       async (url: string, init?: RequestInit): Promise<Response> =>
@@ -101,7 +102,7 @@ describe("cli prune and delete terminate reserved instances first", () => {
               { error: { code: "workspace_unsaved", message: "not saved" } },
               { status: 409 },
             )
-          : await byeol.handle(new Request(url, init)),
+          : await fileSystem.handle(new Request(url, init)),
     );
     const workspaceId = await tt.run(
       async (ctx) => (await ctx.db.query("workspaceConfigs").first())!._id,
@@ -135,15 +136,18 @@ describe("cli prune and delete terminate reserved instances first", () => {
   test("a retired disk workspace and the worker sandbox with its only files stay until a purge", async () => {
     const tt = t();
     const seeded = await seedStage(tt);
-    const byeol = fakeByeolServer();
-    vi.stubEnv("BYEOL_URL", "http://byeol.test");
-    vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+    const fileSystem = fakeFileSystemServer();
+    vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+    vi.stubEnv(
+      "FILE_SYSTEM_ADMIN_SECRET",
+      "admin-secret-0123456789abcdef0123456789",
+    );
     const ended: string[] = [];
     vi.stubGlobal(
       "fetch",
       async (url: string, init?: RequestInit): Promise<Response> => {
         if (!url.startsWith(CORE_URL))
-          return await byeol.handle(new Request(url, init));
+          return await fileSystem.handle(new Request(url, init));
         ended.push(url);
 
         return Response.json({ status: "terminated" });
@@ -243,7 +247,7 @@ describe("cli prune and delete terminate reserved instances first", () => {
     expect(await remainingNames(tt)).toEqual(["box", "manual"]);
   });
 
-  test("a workspace delete tries to terminate, then drops it anyway", async () => {
+  test("a workspace delete tries to terminate, then trashes it anyway", async () => {
     const tt = t();
     const seeded = await seedStage(tt);
     const fetchMock = vi.fn(
@@ -272,48 +276,21 @@ async function deleteSandbox(tt: T): Promise<Response> {
   });
 }
 
+// A workspace in the trash is not one that remains.
 async function remainingNames(tt: T): Promise<string[]> {
   return await tt.run(async (ctx): Promise<string[]> => {
     const sandboxes = await ctx.db.query("sandboxConfigs").collect();
     const workspaces = await ctx.db.query("workspaceConfigs").collect();
+    const live = workspaces.filter((row) => row.deletedAt === undefined);
 
-    return [...sandboxes, ...workspaces].map((row): string => row.name).sort();
+    return [...sandboxes, ...live].map((row): string => row.name).sort();
   });
 }
 
 // Seeds CLI sandbox "box" and CLI workspace "ws", both reserved ("ws" via config "manual").
 async function seedStage(tt: T): Promise<Seeded> {
   const secretHash = await sha256Hex(SECRET);
-  await tt.run(async (ctx): Promise<void> => {
-    const now = Date.now();
-    const orgId = await ctx.db.insert("orgs", {
-      name: "beeblast",
-      slug: "beeblast",
-      ownerAuthId: "auth_owner",
-      plan: "free",
-      createdAt: now,
-    });
-    const userId = await ctx.db.insert("users", {
-      authId: "auth_owner",
-      email: "owner@example.com",
-      name: "Owner",
-      plan: "free",
-    });
-    await ctx.db.insert("orgMembers", {
-      orgId: orgId,
-      userId: userId,
-      role: "owner",
-      createdAt: now,
-    });
-    await ctx.db.insert("accounts", {
-      orgId: orgId,
-      username: "beeblast-dev",
-      secretHash: secretHash,
-      status: "active",
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
+  await seedOwnerAccount(tt, secretHash, "auth_owner");
   await tt.mutation(internal.cli.sync.syncManifestBySecretHash, {
     secretHash: secretHash,
     manifest: { version: 1, project: PROJECT, stage: STAGE, resources: [] },

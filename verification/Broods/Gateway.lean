@@ -206,7 +206,7 @@ example : route .get [".well-known", "oauth-protected-resource", "x"] = .notFoun
 example : route .post ["v1", "cron-runs"] = .core := by decide
 
 /-- A Worker sandbox's file calls reach core, which checks their disk token. -/
-example : route .get ["v1", "byeol", "v1", "disks", "fs-a", "files"] = .core := by decide
+example : route .get ["v1", "file-system", "v1", "disks", "fs-a", "files"] = .core := by decide
 
 /-- The audit ledger is read-only: a write to it falls through to core. -/
 example : route .post ["v1", "audit"] = .core := by decide

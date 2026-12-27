@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { byeolDiskId } from "../model/byeol";
+import { fileSystemDiskId } from "../model/fileSystem";
 import { sandboxHoldsWorkspace } from "../model/sandboxProviders";
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -241,6 +241,27 @@ describe("workspace config", () => {
         auth: { type: "assumeRole", roleArn: "arn:aws:iam::1:role/r" },
       },
     });
+  });
+
+  it("keeps only a wish for fast saves, and refuses safe ones on your own bucket", () => {
+    const storage = (value: object): unknown =>
+      normalizeWorkspaceConfig({ storage: value }).storage;
+
+    expect(storage({ saves: "fast" })).toEqual({
+      provider: "s3",
+      saves: "fast",
+    });
+    expect(storage({ saves: "safe" })).toEqual({ provider: "s3" });
+    expect(storage({ ...OWN_BUCKET, saves: "fast" })).toEqual({
+      ...OWN_BUCKET,
+      saves: "fast",
+    });
+    expect(() => storage({ ...OWN_BUCKET, saves: "safe" })).toThrow(
+      'config.storage.saves "safe" is not available on your own bucket',
+    );
+    expect(() => storage({ saves: "sometimes" })).toThrow(
+      "config.storage.saves",
+    );
   });
 
   it("refuses a region or a bucket that could change the URL a disk is reached at", () => {
@@ -632,7 +653,7 @@ describe("workspace storage access", () => {
         options: { s3Endpoint: "https://s3.example.com" },
       }),
     ).toThrow(
-      "config.options.s3Endpoint was removed; workspaces mount through the deployment's Byeol server",
+      "config.options.s3Endpoint was removed; workspaces mount through the deployment's file server",
     );
   });
 });
@@ -1020,7 +1041,7 @@ describe("own-bucket backends", () => {
     );
   });
 
-  it("builds the store Byeol is handed: scheme, Azure account, and no region to detect", () => {
+  it("builds the store the file server is handed: scheme, Azure account, and no region to detect", () => {
     expect(
       ownBucketStore(KEYS, "agents/", {
         accessKeyId: "id",
@@ -1128,11 +1149,11 @@ describe("own-bucket backends", () => {
   });
 });
 
-describe("workspace storage on Byeol", () => {
+describe("workspace storage on the file system", () => {
   it("refuses the removed disk storage with what to do instead", () => {
     expect(() =>
       normalizeWorkspaceConfig({ storage: { provider: "disk" } }),
-    ).toThrow('"disk" was removed: every workspace is a Byeol disk now');
+    ).toThrow('"disk" was removed: every workspace is a file system disk now');
   });
 
   it("leaves a retired disk by the null its refusal names, and by nothing less", () => {
@@ -1147,7 +1168,7 @@ describe("workspace storage on Byeol", () => {
     );
   });
 
-  it("mounts on the sandboxes that run byeol mount or read it over the file API, and on nothing else", () => {
+  it("mounts on the sandboxes that run file-system mount or read it over the file API, and on nothing else", () => {
     for (const provider of [
       "machine",
       "sandbox",
@@ -1161,12 +1182,14 @@ describe("workspace storage on Byeol", () => {
       expect(sandboxHoldsWorkspace({ provider: provider })).toBe(false);
   });
 
-  it("names one disk per namespace within Byeol's id rules", async () => {
+  it("names one disk per namespace within the file server's id rules", async () => {
     const base = "fs-5b8b6a7019251b79d388ec03c44dcc3751e6cddc";
-    const isolated = await byeolDiskId(`${base}/agent/fs-0123/users/fs-4567`);
-    expect(await byeolDiskId(base)).toBe(base);
+    const isolated = await fileSystemDiskId(
+      `${base}/agent/fs-0123/users/fs-4567`,
+    );
+    expect(await fileSystemDiskId(base)).toBe(base);
     expect(isolated).toMatch(/^[a-z0-9-]{1,64}$/);
     expect(isolated.startsWith(`${base}-`)).toBe(true);
-    expect(await byeolDiskId(`${base}/agent/fs-89ab`)).not.toBe(isolated);
+    expect(await fileSystemDiskId(`${base}/agent/fs-89ab`)).not.toBe(isolated);
   });
 });

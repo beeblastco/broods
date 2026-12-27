@@ -793,6 +793,67 @@ Spec.Sandbox.Cutover.unsaved_work_waits
                     since + Spec.Sandbox.Cutover.Drain.giveUpMs ≤
                       ((Spec.Sandbox.Cutover.Drain.system { }).final trace).now)
 
+Spec.Sandbox.Lifecycle.confirmed_upload_shown
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input) (d : Spec.Sandbox.Lifecycle.DiskId)
+  (f : Spec.Sandbox.Lifecycle.File),
+  Spec.Sandbox.Lifecycle.Effect.confirmed d f ∈ (Spec.Sandbox.Lifecycle.system { } w).effects trace →
+    Spec.Sandbox.Lifecycle.State.phase ((Spec.Sandbox.Lifecycle.system { } w).final trace) =
+        some Spec.Sandbox.Lifecycle.Phase.live →
+      ∃ slot,
+        ((Spec.Sandbox.Lifecycle.system { } w).final trace).slots d = some slot ∧ slot.trashed = false ∧ f ∈ slot.files
+
+Spec.Sandbox.Lifecycle.expiry_spares_a_restore
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (s : Spec.Sandbox.Lifecycle.State) (row : Spec.Sandbox.Lifecycle.Row),
+  s.row = some row →
+    row.trying = true → Spec.Sandbox.Lifecycle.step { } w s Spec.Sandbox.Lifecycle.Input.expire = (s, [])
+
+Spec.Sandbox.Lifecycle.fork_is_whole
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input)
+  (files shown : List Spec.Sandbox.Lifecycle.File) (d : Spec.Sandbox.Lifecycle.DiskId),
+  w.checkpoint = some files →
+    Spec.Sandbox.Lifecycle.Effect.shown 0 shown ∈
+        (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final trace)
+            (Spec.Sandbox.Lifecycle.Input.read d)).snd →
+      ∀ (f : Spec.Sandbox.Lifecycle.File), f ∈ files → f ∈ shown
+
+Spec.Sandbox.Lifecycle.late_delete_does_nothing
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input) (d : Spec.Sandbox.Lifecycle.DiskId)
+  (n : Nat) (purge : Bool),
+  Spec.Sandbox.Lifecycle.Msg.delete d n purge ∈ ((Spec.Sandbox.Lifecycle.system { } w).final trace).net →
+    Spec.Sandbox.Lifecycle.State.phase ((Spec.Sandbox.Lifecycle.system { } w).final trace) =
+        some Spec.Sandbox.Lifecycle.Phase.live →
+      (Spec.Sandbox.Lifecycle.arrive { } w ((Spec.Sandbox.Lifecycle.system { } w).final trace)
+            (Spec.Sandbox.Lifecycle.Msg.delete d n purge)).fst =
+        (Spec.Sandbox.Lifecycle.system { } w).final trace
+
+Spec.Sandbox.Lifecycle.purge_is_final
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace later : List Spec.Sandbox.Lifecycle.Input),
+  ((Spec.Sandbox.Lifecycle.system { } w).final trace).asked = true →
+    ∀ (i : Spec.Sandbox.Lifecycle.Input),
+      Spec.Sandbox.Lifecycle.State.phase ((Spec.Sandbox.Lifecycle.system { } w).final (trace ++ later)) ≠
+          some Spec.Sandbox.Lifecycle.Phase.live ∧
+        ∀ (e : Spec.Sandbox.Lifecycle.Effect),
+          e ∈ (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final (trace ++ later)) i).snd →
+            ∃ t, e = Spec.Sandbox.Lifecycle.Effect.opened t
+
+Spec.Sandbox.Lifecycle.revoked_token_is_dead
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input) (t : Spec.Sandbox.Lifecycle.Token),
+  t ∈ ((Spec.Sandbox.Lifecycle.system { } w).final trace).revoked →
+    Spec.Sandbox.Lifecycle.State.phase ((Spec.Sandbox.Lifecycle.system { } w).final trace) =
+        some Spec.Sandbox.Lifecycle.Phase.live →
+      (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final trace)
+            (Spec.Sandbox.Lifecycle.Input.connect t)).snd =
+        []
+
+Spec.Sandbox.Lifecycle.upload_lost_by_later_purge
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (before later : List Spec.Sandbox.Lifecycle.Input)
+  (i : Spec.Sandbox.Lifecycle.Input) (d : Spec.Sandbox.Lifecycle.DiskId) (f : Spec.Sandbox.Lifecycle.File),
+  Spec.Sandbox.Lifecycle.Effect.confirmed d f ∈
+      (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final before) i).snd →
+    (∀ (slot : Spec.Sandbox.Lifecycle.Slot),
+        ((Spec.Sandbox.Lifecycle.system { } w).final (before ++ i :: later)).slots d = some slot → ¬f ∈ slot.files) →
+      Spec.Sandbox.Lifecycle.Input.purge ∈ later ∨ Spec.Sandbox.Lifecycle.Input.expire ∈ later
+
 Spec.Sandbox.background_no_uniform_cap
   ∀ (n : Nat), (Spec.Sandbox.launchBurst 1 n (Spec.Sandbox.checkBurst 1 n { })).running = n
 
@@ -880,12 +941,17 @@ Spec.Top.delegationBounded
                         ∃ allowed,
                           p.subagents = some allowed ∧ (c.configAgent ∈ allowed ∨ c.configAgent = p.configAgent)
 
+Spec.Top.fairSlots
+  ∀ {L : Spec.Workers.Limits} {s : Spec.Workers.State} {x n : Spec.Workers.RunId} {slot : Nat},
+  Spec.Workers.Effect.started n slot ∈ (Spec.Workers.release L s x).snd →
+    ∀ (w : Spec.Workers.RunId), w ∈ s.pending → (s.free x).slotsHeld n.account ≤ (s.free x).slotsHeld w.account
+
 Spec.Top.noStarvation
   ∀ {L : Spec.Workers.Limits},
   0 < L.maxSlots →
     ∀ (r : Spec.Workers.RunId) (u k : Nat),
       Spec.Progress (Spec.Workers.system L) (fun x => True)
-        (fun s schedule => k + 1 ≤ Spec.Workers.slotsFreed L s schedule)
+        (fun s schedule => k + 1 ≤ Spec.Workers.turnsServed L r s schedule)
         (fun s => r ∈ s.pending ∧ List.idxOf r s.pending = k ∧ s.phase r = Spec.Workers.Phase.waiting u) fun s =>
         Spec.Workers.started u (s.phase r) = true
 
@@ -977,6 +1043,11 @@ Spec.Top.toolGated
                   chosen ∈ run.sandboxes ∧
                     e = Spec.Runtime.Effect.toolExecuted a run.context.principal.agent id run.root t chosen
 
+Spec.Workers.alone_is_first_come
+  ∀ {s : Spec.Workers.State} {next : Spec.Workers.RunId} {rest : List Spec.Workers.RunId},
+  (∀ (w : Spec.Workers.RunId), w ∈ next :: rest → w.account = next.account) →
+    Spec.Workers.fairest s (next :: rest) = some next
+
 Spec.Workers.capacity_bounded
   ∀ {L : Spec.Workers.Limits},
   0 < L.maxSlots →
@@ -996,14 +1067,25 @@ Spec.Workers.enqueue_keeps_waiting
   ∀ {L : Spec.Workers.Limits} {t : Spec.Workers.State} {q r : Spec.Workers.RunId} {used u k : Nat} {shed : Bool},
   q ≠ r →
     r ∈ t.pending →
-      List.idxOf r t.pending = k →
+      List.idxOf r t.pending ≤ k →
         t.phase r = Spec.Workers.Phase.waiting u →
           have after := (Spec.Workers.enqueue L t q used shed).fst;
-          r ∈ after.pending ∧ List.idxOf r after.pending = k ∧ after.phase r = Spec.Workers.Phase.waiting u
+          r ∈ after.pending ∧ List.idxOf r after.pending ≤ k ∧ after.phase r = Spec.Workers.Phase.waiting u
 
 Spec.Workers.enqueue_refuses
   ∀ {L : Spec.Workers.Limits} {t : Spec.Workers.State} {q x : Spec.Workers.RunId} {used : Nat} {shed : Bool},
   Spec.Workers.Effect.refused x ∈ (Spec.Workers.enqueue L t q used shed).snd → x = q ∧ shed = true
+
+Spec.Workers.freed_slot_goes_to_fewest
+  ∀ {L : Spec.Workers.Limits} {s : Spec.Workers.State} {x n : Spec.Workers.RunId} {slot : Nat},
+  Spec.Workers.Effect.started n slot ∈ (Spec.Workers.release L s x).snd →
+    ∀ (w : Spec.Workers.RunId), w ∈ s.pending → (s.free x).slotsHeld n.account ≤ (s.free x).slotsHeld w.account
+
+Spec.Workers.no_account_fills_the_pod
+  ∀ {L : Spec.Workers.Limits},
+  0 < L.maxSlots →
+    2 ≤ L.maxWorkers →
+      Spec.Always (Spec.Workers.system L) fun s => ∀ (a : Nat), Spec.Workers.State.slotsHeld s a < L.maxWorkers
 
 Spec.Workers.no_starvation
   ∀ {L : Spec.Workers.Limits},
@@ -1011,9 +1093,9 @@ Spec.Workers.no_starvation
     ∀ (r : Spec.Workers.RunId) (u k : Nat) (schedule : List Spec.Workers.Input) (s : Spec.Workers.State),
       Spec.Workers.Inv L s →
         r ∈ s.pending →
-          List.idxOf r s.pending = k →
+          List.idxOf r s.pending ≤ k →
             s.phase r = Spec.Workers.Phase.waiting u →
-              k + 1 ≤ Spec.Workers.slotsFreed L s schedule →
+              k + 1 ≤ Spec.Workers.turnsServed L r s schedule →
                 Spec.Workers.started u (((Spec.Workers.system L).runFrom s schedule).fst.phase r) = true
 
 Spec.Workers.non_vacuous
@@ -1026,14 +1108,14 @@ Spec.Workers.progress
   0 < L.maxSlots →
     ∀ (r : Spec.Workers.RunId) (u k : Nat),
       Spec.Progress (Spec.Workers.system L) (fun x => True)
-        (fun s schedule => k + 1 ≤ Spec.Workers.slotsFreed L s schedule)
+        (fun s schedule => k + 1 ≤ Spec.Workers.turnsServed L r s schedule)
         (fun s => r ∈ s.pending ∧ List.idxOf r s.pending = k ∧ s.phase r = Spec.Workers.Phase.waiting u) fun s =>
         Spec.Workers.started u (s.phase r) = true
 
 Spec.Workers.release_effects
   ∀ {L : Spec.Workers.Limits} {s : Spec.Workers.State} {r x : Spec.Workers.RunId} {slot : Nat},
   Spec.Workers.Inv L s →
-    Spec.Workers.Effect.started x slot ∈ (Spec.Workers.release s r).snd → 1 ≤ slot ∧ slot ≤ L.maxSlots
+    Spec.Workers.Effect.started x slot ∈ (Spec.Workers.release L s r).snd → 1 ≤ slot ∧ slot ≤ L.maxSlots
 
 Spec.Workers.release_moves_forward
   ∀ {L : Spec.Workers.Limits} {s : Spec.Workers.State} {x r : Spec.Workers.RunId} {n u k : Nat},
@@ -1041,13 +1123,17 @@ Spec.Workers.release_moves_forward
     s.phase x = Spec.Workers.Phase.running n →
       s.phase r = Spec.Workers.Phase.waiting u →
         r ∈ s.pending →
-          List.idxOf r s.pending = k →
-            have after := (Spec.Workers.release s x).fst;
-            if k = 0 then after.phase r = Spec.Workers.Phase.running (u + 1)
-            else r ∈ after.pending ∧ List.idxOf r after.pending = k - 1 ∧ after.phase r = Spec.Workers.Phase.waiting u
+          List.idxOf r s.pending ≤ k →
+            have after := (Spec.Workers.release L s x).fst;
+            have served := (s.free x).slotsHeld r.account = 0;
+            after.phase r = Spec.Workers.Phase.running (u + 1) ∨
+              r ∈ after.pending ∧
+                after.phase r = Spec.Workers.Phase.waiting u ∧
+                  List.idxOf r after.pending ≤ k ∧ (served → List.idxOf r after.pending + 1 ≤ k)
 
 Spec.Workers.release_never_refuses
-  ∀ (t : Spec.Workers.State) (r x : Spec.Workers.RunId), ¬Spec.Workers.Effect.refused x ∈ (Spec.Workers.release t r).snd
+  ∀ {L : Spec.Workers.Limits} (t : Spec.Workers.State) (r x : Spec.Workers.RunId),
+  ¬Spec.Workers.Effect.refused x ∈ (Spec.Workers.release L t r).snd
 
 Spec.Workers.shed_only_unplaced_first_dispatch
   ∀ {L : Spec.Workers.Limits} (s : Spec.Workers.State) (i : Spec.Workers.Input) (x : Spec.Workers.RunId),
@@ -1093,15 +1179,19 @@ Spec.Workers.waiting_step
   Spec.Workers.Inv L s →
     ∀ (i : Spec.Workers.Input),
       r ∈ s.pending →
-        List.idxOf r s.pending = k →
+        List.idxOf r s.pending ≤ k →
           s.phase r = Spec.Workers.Phase.waiting u →
             have after := (Spec.Workers.step L s i).fst;
-            if Spec.Workers.Frees L s i = true then
-              if k = 0 then Spec.Workers.started u (after.phase r) = true
-              else r ∈ after.pending ∧ List.idxOf r after.pending = k - 1 ∧ after.phase r = Spec.Workers.Phase.waiting u
-            else r ∈ after.pending ∧ List.idxOf r after.pending = k ∧ after.phase r = Spec.Workers.Phase.waiting u
+            Spec.Workers.started u (after.phase r) = true ∨
+              r ∈ after.pending ∧
+                after.phase r = Spec.Workers.Phase.waiting u ∧
+                  List.idxOf r after.pending ≤ k ∧
+                    (Spec.Workers.Serves L r s i = true → List.idxOf r after.pending + 1 ≤ k)
 
 Spec.Workers.work_conserving
   ∀ {L : Spec.Workers.Limits},
-  0 < L.maxSlots → Spec.Always (Spec.Workers.system L) fun s => s.pending ≠ [] → s.active = L.maxWorkers
+  0 < L.maxSlots →
+    Spec.Always (Spec.Workers.system L) fun s =>
+      ∀ (w : Spec.Workers.RunId),
+        w ∈ s.pending → s.active < L.maxWorkers → L.accountSlots ≤ Spec.Workers.State.slotsHeld s w.account
 

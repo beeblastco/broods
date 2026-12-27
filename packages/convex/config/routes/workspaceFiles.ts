@@ -5,10 +5,10 @@ import { randomToken, sha256Hex } from "../../model/accountSecrets";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import {
   NoIsolatedDiskError,
-  byeolDisk,
+  fileSystemDisk,
   isolatedFolderCandidates,
-  type ByeolDisk,
-} from "../../model/byeol";
+  type FileSystemDisk,
+} from "../../model/fileSystem";
 import {
   DOWNLOAD_ROUTE_PREFIX,
   UPLOAD_ROUTE_PREFIX,
@@ -53,10 +53,13 @@ export async function handleDownloadRedeemRoute(
   if (!resolved || resolved.kind === "upload")
     return jsonError(404, "Not found");
 
-  const workspace = await ctx.runQuery(internal.workspace.configs.getById, {
-    accountId: resolved.accountId,
-    workspaceId: resolved.workspaceId,
-  });
+  const workspace = await ctx.runQuery(
+    internal.runtimeLookups.workspaceConfigById,
+    {
+      accountId: resolved.accountId,
+      workspaceId: resolved.workspaceId,
+    },
+  );
   if (!workspace) return jsonError(404, "Not found");
   const file = await attachedDisk(
     ctx,
@@ -96,10 +99,13 @@ export async function handleWorkspaceLinkRoute(
   link: "download" | "upload",
 ): Promise<Response> {
   if (req.method !== "POST") return methodNotAllowed(["POST"]);
-  const workspace = await ctx.runQuery(internal.workspace.configs.getById, {
-    accountId: accountId,
-    workspaceId: workspaceId,
-  });
+  const workspace = await ctx.runQuery(
+    internal.runtimeLookups.workspaceConfigById,
+    {
+      accountId: accountId,
+      workspaceId: workspaceId,
+    },
+  );
   if (!workspace) return jsonError(404, "Workspace not found");
 
   const body = (await req.json()) as {
@@ -178,10 +184,13 @@ export async function handleWorkspaceFilesRoute(
   actor: AuditActor,
   workspaceId: string,
 ): Promise<Response> {
-  const workspace = await ctx.runQuery(internal.workspace.configs.getById, {
-    accountId: accountId,
-    workspaceId: workspaceId,
-  });
+  const workspace = await ctx.runQuery(
+    internal.runtimeLookups.workspaceConfigById,
+    {
+      accountId: accountId,
+      workspaceId: workspaceId,
+    },
+  );
   if (!workspace) return jsonError(404, "Workspace not found");
   const target = {
     accountId: accountId,
@@ -193,10 +202,10 @@ export async function handleWorkspaceFilesRoute(
     const path = new URL(req.url).searchParams.get("path");
     if (path) {
       return json({
-        url: await ctx.runAction(internal.aws.workspaceFiles.downloadUrl, {
-          ...target,
-          path: path,
-        }),
+        downloadPath: await ctx.runAction(
+          internal.aws.workspaceFiles.downloadPath,
+          { ...target, path: path },
+        ),
       });
     }
 
@@ -394,7 +403,7 @@ async function attachedDisk(
     storage: WorkspaceStorageConfig;
   },
   path: string,
-): Promise<{ disk: ByeolDisk; path: string }> {
+): Promise<{ disk: FileSystemDisk; path: string }> {
   const attach = async (): Promise<void> => {
     await ctx.runAction(internal.aws.workspaceFiles.attach, {
       ...ref,
@@ -404,8 +413,13 @@ async function attachedDisk(
   if (ref.storage.bucket) await attach();
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
   const reattach = ref.storage.bucket ? attach : undefined;
+  const settings = { saves: ref.storage.saves };
   for (const folder of isolatedFolderCandidates(path)) {
-    const disk = await byeolDisk(`${namespace}/${folder}`, reattach);
+    const disk = await fileSystemDisk(
+      `${namespace}/${folder}`,
+      reattach,
+      settings,
+    );
     if ((await disk.bytes()) !== null) {
       await disk.openImport(attach);
 
@@ -414,7 +428,7 @@ async function attachedDisk(
     if (process.env.LEGACY_WORKSPACE_BUCKET)
       throw new NoIsolatedDiskError(folder);
   }
-  const disk = await byeolDisk(namespace, reattach);
+  const disk = await fileSystemDisk(namespace, reattach, settings);
   await disk.openImport(attach);
 
   return { disk: disk, path: path };
@@ -424,7 +438,6 @@ function parseDownloadTtlSeconds(value: unknown): number | Response {
   if (value === undefined) return DEFAULT_DOWNLOAD_TOKEN_TTL_SECONDS;
   if (
     typeof value !== "number" ||
-    !Number.isFinite(value) ||
     !Number.isInteger(value) ||
     value < 1 ||
     value > MAX_DOWNLOAD_TOKEN_TTL_SECONDS

@@ -85,13 +85,13 @@ export class SandboxCapacityError extends Error {}
 
 export class SandboxGoneError extends Error {}
 
-/** A sandbox kept because its mount holds writes that could not be saved, `since` (Unix ms). */
+/** A sandbox kept because its mount holds writes that are not saved yet, `since` (Unix ms). */
 export class WorkspaceUnsavedError extends ClientError {
   readonly since: number;
 
   constructor(reason: string, since: number) {
     super(
-      `The sandbox was kept, because its workspace's last writes could not be saved: ${reason.trim() || "the mount did not say why"}. Release it again: an hour after the first try it is deleted without them`,
+      `The sandbox was kept, because its workspace's last writes are not saved yet: ${reason.trim() || "the mount did not say why"}. Release it again: an hour after the first try it is deleted without them`,
       "workspace_unsaved",
     );
     this.since = since;
@@ -286,6 +286,19 @@ export function configScopedKey(
 /** The workspace, or folder of one, that a reservation key names: folders and disks go by it. */
 export function keyNamespace(key: string): string {
   return key.replace(/^(fs-.+)@[^/@]+$/, "$1");
+}
+
+/**
+ * Called before a sandbox is made for `key`: refuses a workspace's key from a call that does not
+ * name the workspace, as nothing would be mounted and its writes would answer ok and be lost.
+ */
+export function assertNamesWorkspace(
+  request: SandboxReservationRef,
+  key: string,
+  refusal = "The sandbox ended. It starts again, with its workspace, at the agent's next use",
+): void {
+  if (!request.namespace && keyNamespace(key) !== key)
+    throw new ClientError(refusal, "conflict");
 }
 
 /** `keyNamespace` of a request that may name its workspace itself. */

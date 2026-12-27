@@ -4,7 +4,7 @@ import { z } from "zod";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { MAX_IMAGE_BYTES } from "../../shared/media-types.ts";
 import type { SandboxExecutorConfig } from "../sandbox/types.ts";
-import { tellNotice } from "../sandbox/byeol-session.ts";
+import { tellNotice } from "../sandbox/file-system-session.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import {
   agentOwnWorkspace,

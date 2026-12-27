@@ -173,7 +173,7 @@ private def deleteAccountAttachments (call : Json) : Prog Json := do
   Prog.effect "deleteS3Prefix" [bucket, pre]
 private def deleteWorkspaceFilesystems (call : Json) : Prog Json := do
   let mut total : JsonNumber := natNum 0
-  -- The managed workspaces' objects from before Byeol go first, the trash's included.
+  -- The managed workspaces' objects from before the file system go first, the trash's included.
   let _ ← Prog.effect "getStorage"
   let trashed ← Prog.effect "getStorage().workspaceConfigs.list" [Twin.callArg call 0, .bool true]
   for workspace in items (Twin.callArg call 1) ++ items trashed do
@@ -184,7 +184,7 @@ private def deleteWorkspaceFilesystems (call : Json) : Prog Json := do
       | _ => return ← Prog.unsupported "non-numeric deletion count"
   for workspace in items (Twin.callArg call 1) do
     let ns ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
-    let deleted ← Prog.effect "destroyByeolWorkspace" [ns]
+    let deleted ← Prog.effect "destroyFileSystemWorkspace" [ns]
     match deleted with | .num n => total := numAdd total n | _ => return ← Prog.unsupported "non-numeric deletion count"
   return .num total
 private def handleMcpServiceRoute (call : Json) : Prog Json := do
@@ -615,7 +615,7 @@ private def deleteAccountResponse (call : Json) : Prog Json := do
     return ← Prog.effect "errorResponse" [toJson (404 : Nat), .str "Account not found", obj [("code", .str "account_not_found")]]
   let some now := (← Prog.effect "Date.now").getInt?.toOption
     | Prog.unsupported "a clock that is not an integer"
-  let _ ← Prog.effect "revokeAccountWorkspaceTokens" [id, toJson (now / 1000 + 1)]
+  let _ ← Prog.effect "revokeAccountWorkspaceTokens" [id, toJson (now + 1)]
   let store := ("getStorage", ([] : List Json))
   let results ← settled (← Prog.all
     [("deleteAccountRuntimeData", [disabled]), store, ("getStorage().agents.removeAllForAccount", [id]),
@@ -647,6 +647,13 @@ private def compressMappedIpv4 (host : String) : Option String :=
 private def urlSafe (c : Char) : Bool :=
   c.isAlphanum || "-._~/:%".toList.contains c
 
+/-- A host the parser reads as an IPv4 number and may respell, such as `0x7f.1` or `127.0.0.1.`. -/
+private def respelledIpv4 (host : String) : Bool :=
+  let labels := host.splitOn "."
+  let quad := labels.length == 4 && labels.all fun label => label.toNat?.isSome
+  let last := ((labels.reverse.dropWhile String.isEmpty).headD "").toList
+  !quad && last.head?.any Char.isDigit
+
 /-- `new URL(value)` over the shapes the model covers: `scheme://host[:port][/path]`. -/
 private inductive ParsedUrl where
   | invalid
@@ -672,6 +679,7 @@ private def parseUrl (value : String) : ParsedUrl :=
         | [h, p] => (h, ":" ++ p)
         | _ => (lower, "")
     if port == ":443" || port == ":80" || port == ":21" then .other "default port" else
+    if respelledIpv4 hostRaw then .other "an IPv4 number in another spelling" else
     let hostname :=
       if startsWith hostRaw "[" then
         match compressMappedIpv4 (String.ofList (hostRaw.toList.drop 1).dropLast) with
@@ -710,7 +718,7 @@ private def routers : List Json :=
     [rule "/v1/sandboxes/terminal/ws", rule "/v1/machines/ws",
      rule s!"/v1/projects/{segment}/stages/{segment}/observability/ws",
      rule s!"/v1/(?:projects/{segment}/stages/{segment}/)?agents/{segment}/ws"],
-   router "byeol-files" "core" "none" [rule "/v1/byeol/.*[^/]"],
+   router "file-system-files" "core" "none" [rule "/v1/file-system/.*[^/]"],
    router "downloads" "core" "http"
     [rule s!"/v1/downloads/{segment}" ["GET", "HEAD"], rule s!"/v1/uploads/{segment}" ["PUT"]] true,
    router "config" "config" "http"
@@ -1104,7 +1112,7 @@ private def assertFileServerAnswers (call : Json) : Prog Json := do
     [field context "provider", key]
   if field reserved "mountRoot" == Twin.undefinedJson && field reserved "mountSub" == Twin.undefinedJson then
     return Twin.undefinedJson
-  let disk ← Prog.effect "byeolDisk" [← Prog.effect "keyNamespace" [key]]
+  let disk ← Prog.effect "fileSystemDisk" [← Prog.effect "keyNamespace" [key]]
   let _ ← Prog.effect "disk.summary"
   let _ := disk
   return Twin.undefinedJson

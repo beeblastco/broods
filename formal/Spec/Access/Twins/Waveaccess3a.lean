@@ -335,8 +335,9 @@ private def pinnedHeaders (source : Json) (host : String) : Option Json := do
   let names := given.map fun entry => entry.1.toLower
   if names.eraseDups.length != names.length then none
   let kept := given.filterMap fun entry =>
-    if entry.1.toLower == "host" then none else some (entry.1.toLower, entry.2)
-  let sorted := ((("host", str host) :: kept).toArray.qsort fun a b => a.1 < b.1).toList
+    if ["accept-encoding", "host"].contains entry.1.toLower then none
+    else some (entry.1.toLower, entry.2)
+  let sorted := ((("accept-encoding", str "identity") :: ("host", str host) :: kept).toArray.qsort fun a b => a.1 < b.1).toList
   some (Json.mkObj [("$headers", Json.arr (sorted.map fun entry =>
     Json.arr #[str entry.1, entry.2]).toArray)])
 
@@ -347,28 +348,55 @@ private def anyDenied (addresses : List Json) : Prog Bool := do
       return true
   return false
 
-/-- The pinned address: the cached one if live, otherwise a fresh checked lookup. -/
-private def pinnedAddress (hostname : String) (cached : Option Json) (signal : Json) : Prog (String × Option Json) := do
-  let live ← match cached with
-    | none => pure none
-    | some entry => do
-      let now ← Prog.effect "Date.now"
-      pure (if lessOrEqual (field entry "expiresAt") now then none else some entry)
-  match live with
-  | some entry => return (text (field entry "address"), none)
-  | none =>
-    let addresses := items (← Prog.effect "lookupUntilAborted" [str hostname, signal])
-    let some pinned := addresses.head?
-      | Prog.throwError "Error" s!"{hostname} did not resolve"
-    if ← anyDenied addresses then
-      Prog.throwError "Error" s!"{hostname} resolves to a private address"
+private def publicHostAddress (call : Json) : Prog Json := do
+  let hostname := text (Twin.callArg call 0)
+  let isPrivate ← Prog.effect "isPrivateHostname" [str hostname]
+  if truth isPrivate then
+    Prog.throwError "Error" s!"Refusing to reach private address {hostname}"
+  let old := items (field (Twin.moduleValue call "publicHosts") "$map")
+  let isHost (entry : Json) : Bool := Twin.arg entry 0 == str hostname
+  if let some known := old.find? isHost then
     let now ← Prog.effect "Date.now"
-    let raw := text (field pinned "address")
-    let address := if field pinned "family" == toJson (6 : Nat) then s!"[{raw}]" else raw
-    let expires := match now with
-      | .num n => Json.num (numAdd n (natNum 30000))
-      | _ => Json.null
-    return (address, some (Json.mkObj [("address", str address), ("expiresAt", expires)]))
+    if !lessOrEqual (field (Twin.arg known 1) "expiresAt") now then return Twin.arg known 1
+  let chars := hostname.toList
+  let chars := if chars.head? == some '[' then chars.tail else chars
+  let queried := String.ofList (if chars.getLast? == some ']' then chars.dropLast else chars)
+  let addresses := items (← Prog.effect "lookupUntilAborted" [str queried, Twin.callArg call 1])
+  let ipv4 := addresses.find? fun entry => field entry "family" == toJson (4 : Nat)
+  let some pinned := ipv4.or addresses.head?
+    | Prog.throwError "Error" s!"{hostname} did not resolve"
+  if ← anyDenied addresses then
+    Prog.throwError "Error" s!"{hostname} resolves to a private address"
+  let now ← Prog.effect "Date.now"
+  let expires := match now with
+    | .num n => Json.num (numAdd n (natNum 30000))
+    | _ => Json.null
+  let validated := Json.mkObj [("address", field pinned "address"), ("family", field pinned "family"),
+    ("expiresAt", expires)]
+  let old := if old.length >= 1024 then [] else old
+  let pair := toJson [str hostname, validated]
+  let next := if old.any isHost then old.map (fun entry => if isHost entry then pair else entry)
+    else old ++ [pair]
+  Waveaccess8a.setModule call "publicHosts" (Json.mkObj [("$map", toJson next)])
+  return validated
+
+/-- A compressed reply is refused, or answered without its body when it is empty or an error. -/
+private def uncompressed (call : Json) : Prog Json := do
+  let response := Twin.callArg call 0
+  let status := (field (field response "$response") "status").getNat?.toOption.getD 0
+  let headers := items (field (field response "$response") "headers")
+  let encoding := headers.find? fun entry => text (Twin.arg entry 0) == "content-encoding"
+  let value := (encoding.map fun entry => text (Twin.arg entry 1)).getD ""
+  let words := value.toLower.splitToList fun c => !(c.isAlphanum || c == '_')
+  if status == 204 || !words.any ["br", "compress", "deflate", "gzip", "zstd"].contains then
+    return response
+  let body ← Prog.effect "readCappedBody" [response, toJson (0 : Nat)]
+  if 200 ≤ status && status < 300 && !truth body then
+    Prog.throwError "Error" s!"{text (Twin.callArg call 1)} sent a compressed reply"
+  let kept := headers.filter fun entry =>
+    !["content-encoding", "content-length"].contains (text (Twin.arg entry 0))
+  return Json.mkObj [("$response", Json.mkObj
+    [("status", toJson status), ("headers", toJson kept), ("body", .null)])]
 
 private def publicHostFetch (call : Json) : Prog Json := do
   let input := Twin.callArg call 0
@@ -383,39 +411,29 @@ private def publicHostFetch (call : Json) : Prog Json := do
   let some url := parseHttpUrl href
     | Prog.unsupported "a URL outside the modelled http(s) forms"
   let hostname := url.hostname
-  let isPrivate ← Prog.effect "isPrivateHostname" [str hostname]
-  if truth isPrivate then
-    Prog.throwError "Error" s!"Refusing to reach private address {hostname}"
   let signal := match field init "signal" with
     | .null => Twin.undefinedJson
     | value => value
-  let cached := (items (field (Twin.moduleValue call "publicHosts") "$map")).find? fun entry =>
-    Twin.arg entry 0 == str hostname
-  let (address, validated) ← pinnedAddress hostname (cached.map fun entry => Twin.arg entry 1) signal
-  let old := items (field (Twin.moduleValue call "publicHosts") "$map")
-  let next := match validated with
-    | none => old
-    | some value =>
-      let old := if old.length >= 1024 then [] else old
-      let pair := toJson [str hostname, value]
-      if old.any (fun entry => Twin.arg entry 0 == str hostname) then
-        old.map (fun entry => if Twin.arg entry 0 == str hostname then pair else entry)
-      else old ++ [pair]
+  let pinned ← Prog.effect "publicHostAddress" [str hostname, signal]
+  let raw := text (field pinned "address")
+  let address := if field pinned "family" == toJson (6 : Nat) then s!"[{raw}]" else raw
   let some headers := pinnedHeaders (field init "headers") url.host
     | Prog.unsupported "headers in a form the model does not cover"
-  let overridden := ["headers", "redirect", "tls", "$keys", "$undefined"]
+  let overridden := ["decompress", "headers", "redirect", "tls", "$keys", "$undefined"]
   let passed := (entries init).filter fun entry => !overridden.contains entry.1
   let outcome ← Prog.attempt "fetch"
     [Json.mkObj [("$url", str (url.hrefAt address))],
      Json.mkObj (passed ++
-       [("headers", headers), ("redirect", str "error"),
-        ("tls", Json.mkObj [("serverName", str hostname)])])]
+       [("decompress", .bool false), ("headers", headers),
+         ("redirect", str (if field init "redirect" == str "manual" then "manual" else "error")),
+         ("tls", Json.mkObj [("serverName", str hostname)])])]
   match outcome with
-  | .ok response =>
-    Waveaccess8a.setModule call "publicHosts" (Json.mkObj [("$map", toJson next)])
-    return response
+  | .ok response => Prog.effect "uncompressed" [response, str hostname]
   | .threw error _ =>
-    let next := next.filter (fun entry => Twin.arg entry 0 != str hostname)
+    let old := items (field (Twin.moduleValue call "publicHosts") "$map")
+    if old.length >= 1024 then
+      return ← Prog.unsupported "whether publicHostAddress emptied the full map is not in the call"
+    let next := old.filter (fun entry => Twin.arg entry 0 != str hostname)
     Waveaccess8a.setModule call "publicHosts" (Json.mkObj [("$map", toJson next)])
     throw error
   | .pending => Prog.unsupported "fetch has not resolved"
@@ -644,7 +662,9 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/stageSessionTicket.ts#openStageSessionTicket" openStageSessionTicket,
    Twin.traced "packages/convex/model/userToken.ts#openUserToken" openUserToken,
    Twin.traced "packages/convex/model/userToken.ts#sealUserToken" sealUserToken,
+   Twin.traced "apps/core/src/shared/http.ts#publicHostAddress" publicHostAddress,
    Twin.traced "apps/core/src/shared/http.ts#publicHostFetch" publicHostFetch,
+   Twin.traced "apps/core/src/shared/http.ts#uncompressed" uncompressed,
    Twin.traced "apps/gateway/src/observability.ts#fetchTempoTrace" fetchTempoTrace,
    Twin.traced "apps/gateway/src/observability.ts#sendTrace" sendTrace,
    Twin.traced "apps/gateway/src/agent.ts#sendAgentTest" sendAgentTest,

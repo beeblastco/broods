@@ -11,7 +11,7 @@ Request flow: `src/server.ts` (one `Bun.serve`, routes by path) → `harness/int
 ## Where things are not
 
 - Route by path only, because Traefik does not pass the Host header (`passHostHeader: false` in `apps/edge/src/traefik.ts`).
-- Most CRUD is not in core. Account, agent, skills, MCP, workspace files, cron, workspace, sandbox config, policy and channel record CRUD live in the Convex config plane (`packages/convex/config/http.ts`), and Traefik sends those paths there (`apps/edge/src/routes.ts`). Core keeps the runtime side: invocation, skill and MCP bundle loads, workspace mounts and Byeol reads, sandbox lifecycle verbs, `/v1/cron-runs`, account-delete cleanup.
+- Most CRUD is not in core. Account, agent, skills, MCP, workspace files, cron, workspace, sandbox config, policy and channel record CRUD live in the Convex config plane (`packages/convex/config/http.ts`), and Traefik sends those paths there (`apps/edge/src/routes.ts`). Core keeps the runtime side: invocation, skill and MCP bundle loads, workspace mounts and file reads, sandbox lifecycle verbs, `/v1/cron-runs`, account-delete cleanup.
 - `src/shared/` is only for code both handlers use; harness-only code stays in `src/harness/`.
 - Never compile or import user code in core. `/v1/apply-runs` runs `bun install` and `broods deploy` in the `APPLY_SANDBOX` sandbox instead.
 - `/mcp` (`harness/mcp-tasks.ts`) is a stateless translator that replays through core's router as `POST /v1/runs` or `GET /v1/runs/{runId}`. Put run or auth rules in `integrations.ts`, never there.
@@ -20,7 +20,7 @@ Request flow: `src/server.ts` (one `Bun.serve`, routes by path) → `harness/int
 ## Runs and leases
 
 - Core runs a single replica: the machine registry and the worker queue are in memory. Scale by `MAX_INPROCESS_WORKERS` and pod size, never replicas.
-- Every run, channel turns and sync SSE runs included, goes through `dispatchInProcessWorker`. Never run the agent loop inline in a webhook: a burst would OOM the 1 GiB pod. A channel webhook awaits admission, then acks within `CHANNEL_ACK_BUDGET_MS`.
+- Every run, channel turns and sync SSE runs included, goes through `dispatchInProcessWorker`. Never run the agent loop inline in a webhook: a burst would OOM the 1 GiB pod. Pass the run's lease: a freed slot goes to the account with the fewest running, one account never holds the last slot, and runs without a lease count as one account. A channel webhook awaits admission, then acks within `CHANNEL_ACK_BUDGET_MS`.
 - Every lease take and give-back goes through `harness/ingress.ts` (`acceptIngress`, `takeNextIngress`, `releaseIngressOwner`, `recoverQueuedIngress`), because that is how the pod knows which leases it holds for SIGTERM recovery. A lease taken around it is locked 15 minutes on a restart.
 - The ingress drain mutates ownership: emit an owner-gated side effect before you dispatch the next ingress, never after.
 - Keep the SSE path alive when simplifying: handlers return a streaming Web `Response`, and work after the response goes through `ctx.waitUntil(...)`.
@@ -38,19 +38,19 @@ Request flow: `src/server.ts` (one `Bun.serve`, routes by path) → `harness/int
 
 ## Workspace mounts
 
-- Every workspace is a Byeol disk (`harness/sandbox/byeol-mount.ts`), and every sandbox drives its mount with `byeol session` through `harness/sandbox/byeol-session.ts`. Never guess a mount's state in shell: a new need is a flag of that command. The token rides only the env of `up`, an exec of its own, so it never reaches the agent's command or its `/proc` environ.
+- Every workspace is a file system disk (`harness/sandbox/file-system-mount.ts`), and every sandbox drives its mount with `file-system session` through `harness/sandbox/file-system-session.ts`. Never guess a mount's state in shell: a new need is a flag of that command. The token rides only the env of `up`, an exec of its own, so it never reaches the agent's command or its `/proc` environ.
 - Whatever runs in a sandbox runs inside `inSandbox`, and its script through `inWorkspace`, or it can write to the bare folder under the mount. A capture or a pause runs inside `closeSandbox`, a delete through `deleteSaved`. Never call one of these from inside another for the same sandbox.
 - A run's `notice` says writes were lost. Read it only with `tellNotice`, where a model or a person gets the text: that acknowledges it. Drop the result and it comes back with the next command.
-- A `lambda` MicroVM runs the same commands itself, from its image's `/run` hook on (`byeolMountTarget`).
-- A `worker` sandbox has no FUSE: its Worker reads the disk over `/v1/byeol` (`src/byeol-files.ts`), core's pass-through to Byeol's file API, with a per-command `aud: "files"` token for that disk and account (a mount token is refused there). That route is read before the body is turned into text, because uploads are bytes.
-- Core reads workspace files over Byeol's admin API only, never a bucket.
+- A `lambda` MicroVM runs the same commands itself, from its image's `/run` hook on (`fileSystemMountTarget`).
+- A `worker` sandbox has no FUSE: its Worker reads the disk over `/v1/file-system` (`src/file-system-files.ts`), core's pass-through to the file server's API, with a per-command `aud: "files"` token for that disk and account (a mount token is refused there). That route is read before the body is turned into text, because uploads are bytes.
+- Core reads workspace files over the file server's admin API only, never a bucket.
 
 ## Hosted MCP and isolates
 
 - `harness/frames.ts` is the NDJSON frame protocol shared with `apps/lambda`, `apps/cloudflare-mcp` and `hook-runner.ts`. `t` first and `id` second on every frame is load-bearing: the handler finds the terminal frame by byte prefix. Core and the runners roll together.
 - One invoke carries a batch keyed `accountId:agentId:sha256`, and the warm child is keyed the same, so two agents never share a child. A tenant bundle must build a fresh MCP server per request, because requests in a batch run concurrently and the SDK aborts every in-flight handler on a shared instance.
 - Placement: a `workersCompatible` row goes to Cloudflare when `CLOUDFLARE_MCP_URL` and `CLOUDFLARE_MCP_API_KEY` are set, the row is not pinned to Lambda, and the Worker has not answered 422 for that bundle in the last 10 minutes. Only an answer tagged `x-broods-nothing-ran` or a connection that never opened is rerun on Lambda; anything after the Worker answered is never retried, because a tool may have acted.
-- A tenant bundle is never imported from a `data:` URL (`createRequire` rejects it); `child-runner.mjs` serves it under a synthetic `file:` URL via `module.registerHooks`. The bundle arrives raw on fd 3. Secrets ride request headers; there is no `process.env` in the child.
+- A tenant bundle is never imported from a `data:` URL (`createRequire` rejects it); `child-runner.mjs` serves it under a synthetic `file:` URL via `module.registerHooks`. The bundle arrives raw on fd 3 and frames leave on fd 4, so a bundle's stdout never reaches the parser. Secrets ride request headers; there is no `process.env` in the child.
 - The MCP child's `cpuUsec` is metered as `type: "mcp-sandbox"`, never as the `lambda` sandbox provider, which would bill it as the agent's own MicroVM.
 - The isolate tier is neither Node nor a browser: a hook bundle reaches only `isolate/runner/web-globals.mjs` plus the timers, fetch and console in `runner.mjs`. Widen it together with `isIsolateSafeBundle` (`packages/convex/model/isolateSafety.ts`), or an upload check turns into a runtime ReferenceError. Never pre-fill the isolate pool; the pod has 1 GiB.
 - Keep MCP host code out of `src/harness/sandbox/`; the MicroVM sandbox is a different plane.

@@ -11,7 +11,7 @@ import {
   listCheckpoints,
   restoreCheckpoint,
 } from "../../model/workspaceCheckpoints";
-import { byeolDisk } from "../../model/byeol";
+import { fileSystemDisk } from "../../model/fileSystem";
 import { diskLimits } from "../../model/diskLimits";
 import {
   normalizeWorkspaceConfig,
@@ -71,7 +71,7 @@ export async function handleWorkspaceCheckpointsRoute(
   // Only the Node runtime can make a disk over its old files.
   if (!ref.storage.bucket) {
     const namespace = await workspaceNamespace(accountId, workspace._id);
-    const disk = await byeolDisk(
+    const disk = await fileSystemDisk(
       ref.folder ? `${namespace}/${ref.folder}` : namespace,
     );
     await disk.openImport(async (): Promise<void> => {

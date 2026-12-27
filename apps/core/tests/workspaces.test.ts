@@ -706,7 +706,7 @@ describe("resolveAgentRuntime", () => {
     expect(resolved.workspaces[1]?.sandbox).toBeUndefined();
   });
 
-  it("reads a read-only workspace through Byeol when the ref opts out with sandbox: null", async () => {
+  it("reads a read-only workspace through the file system when the ref opts out with sandbox: null", async () => {
     setStorageForTests({
       sandboxConfigs: { getById: async () => null },
       workspaceConfigs: {

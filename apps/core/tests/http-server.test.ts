@@ -1,10 +1,11 @@
-import { describe, expect, it, jest } from "bun:test";
+import { afterEach, describe, expect, it, jest, spyOn } from "bun:test";
 import type { CoreRequest, RequestContext } from "../src/shared/http.ts";
 import { drainInFlight, waitUntil } from "../src/shared/in-flight.ts";
 import {
   createRoute,
   routesToAccountManage,
   toCoreRequest,
+  warnHalfClosedNetwork,
   type CoreRouteHandlers,
 } from "../src/server.ts";
 
@@ -145,8 +146,47 @@ describe("waitUntil drain", () => {
   });
 });
 
+describe("warnHalfClosedNetwork", () => {
+  const CONNECTOR = "MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN";
+  const ADDRESS = "FILE_SYSTEM_CLOSED_MOUNT_ADDRESS";
+  const before = new Map(
+    [CONNECTOR, ADDRESS].map((name) => [name, process.env[name]]),
+  );
+
+  afterEach((): void => {
+    for (const [name, value] of before)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+  });
+
+  it.each([
+    [[CONNECTOR], [ADDRESS]],
+    [[ADDRESS], [CONNECTOR]],
+    [[], []],
+    [[CONNECTOR, ADDRESS], []],
+  ])("with %j set it names %j as missing", (set, missing): void => {
+    for (const name of [CONNECTOR, ADDRESS]) delete process.env[name];
+    for (const name of set) process.env[name] = "set";
+    const written = spyOn(process.stdout, "write").mockImplementation(
+      (): boolean => true,
+    );
+    try {
+      warnHalfClosedNetwork();
+
+      expect(
+        written.mock.calls.map(
+          ([line]) => (JSON.parse(String(line)) as { missing: string }).missing,
+        ),
+      ).toEqual(missing);
+    } finally {
+      written.mockRestore();
+    }
+  });
+});
+
 describe("createRoute", () => {
   const REQUEST_BUDGET_MS = 60_000;
+  const SIGNED_IN = "Bearer known";
 
   function routeWith(overrides: Partial<CoreRouteHandlers> = {}): {
     route: ReturnType<typeof createRoute>;
@@ -162,10 +202,10 @@ describe("createRoute", () => {
 
           return new Response("account");
         },
-        handleByeolFilesRequest: async (request) => {
-          calls.push(`byeol ${await request.text()}`);
+        handleFileSystemFilesRequest: async (request) => {
+          calls.push(`file-system ${await request.text()}`);
 
-          return new Response("byeol");
+          return new Response("file-system");
         },
         handleMediaRequest: async () => {
           calls.push("media");
@@ -188,8 +228,10 @@ describe("createRoute", () => {
 
           return new Response("harness");
         },
+        isSignedIn: async (request) =>
+          request.headers.authorization === SIGNED_IN,
         readiness: async () => ({ convex: "ok" }),
-        routesToByeolFiles: () => false,
+        routesToFileSystemFiles: () => false,
         routesToMedia: () => false,
         routesToMountTokens: () => false,
         routesToWorkspaceFiles: () => false,
@@ -225,18 +267,18 @@ describe("createRoute", () => {
     expect(calls).toEqual([]);
   });
 
-  it("hands a Byeol file call its unread body", async () => {
-    const { route, calls } = routeWith({ routesToByeolFiles: () => true });
+  it("hands a file server call its unread body", async () => {
+    const { route, calls } = routeWith({ routesToFileSystemFiles: () => true });
 
     await route(
-      new Request("http://core/v1/byeol/v1/disks/d/file?path=a", {
+      new Request("http://core/v1/file-system/v1/disks/d/file?path=a", {
         method: "PUT",
         body: "bytes",
       }),
       undefined,
     );
 
-    expect(calls).toEqual(["byeol bytes"]);
+    expect(calls).toEqual(["file-system bytes"]);
   });
 
   it("hands a workspace file call its unread body, and refuses a buffered body past 10 MiB", async () => {
@@ -367,15 +409,16 @@ describe("createRoute", () => {
       route(
         new Request("http://127.0.0.1/v1/webhooks/acct/slack", {
           method: "POST",
+          headers: { authorization: SIGNED_IN },
           body: "x".repeat(bytes),
         }),
         undefined,
       );
-    // The server takes 10 MiB a request: twelve of those and one more leave 16 KiB of budget.
+    // The server takes 10 MiB a request: nine of those and one more leave 16 KiB of budget.
     const mib = 1024 * 1024;
     const held = [
-      ...Array.from({ length: 12 }, () => post(10 * mib)),
-      post(8 * mib - 16 * 1024),
+      ...Array.from({ length: 9 }, () => post(10 * mib)),
+      post(6 * mib - 16 * 1024),
     ];
     while (calls.length < held.length) {
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -391,9 +434,77 @@ describe("createRoute", () => {
     release();
     await Promise.all(held);
 
-    expect(early).toEqual({ refused: 503, small: 200, calls: 14 });
+    expect(early).toEqual({ refused: 503, small: 200, calls: 11 });
     expect(refused.headers.get("retry-after")).toBe("5");
     expect((await post(10 * mib)).status).toBe(200);
+  });
+
+  it("keeps the signed-in callers' budget when stalled bodies come without a valid credential", async () => {
+    const { route, calls } = routeWith();
+    const mib = 1024 * 1024;
+    const uploads: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const stalled = Array.from({ length: 32 }, (_, i) =>
+      route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          headers: i % 2 ? { authorization: "Bearer made-up" } : {},
+          body: new ReadableStream<Uint8Array>({
+            start: function (controller): void {
+              uploads.push(controller);
+              controller.enqueue(new Uint8Array(4 * mib));
+            },
+          }),
+        }),
+        undefined,
+      ),
+    );
+    await Bun.sleep(20);
+    const post = (bytes: number, authorization?: string): Promise<Response> =>
+      route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          headers: authorization ? { authorization: authorization } : {},
+          body: "x".repeat(bytes),
+        }),
+        undefined,
+      );
+    const signedIn = await post(10 * mib, SIGNED_IN);
+    const madeUp = await post(mib, "Bearer made-up");
+    const webhook = await post(32 * 1024);
+    // Closed first so a failed assert cannot leave the uploads pending.
+    for (const upload of uploads)
+      try {
+        upload.close();
+      } catch {
+        // Refused, so core already cancelled it.
+      }
+    const answers = await Promise.all(stalled);
+
+    expect([signedIn.status, madeUp.status, webhook.status]).toEqual([
+      200, 503, 200,
+    ]);
+    expect(answers.filter(({ status }) => status === 503).length).toBe(24);
+    expect(calls.length).toBe(10);
+    expect((await post(10 * mib)).status).toBe(200);
+  });
+
+  it("answers a large body as one without a login when its credential cannot be checked", async () => {
+    const { route } = routeWith({
+      isSignedIn: async () => {
+        throw new Error("convex is away");
+      },
+    });
+
+    const response = await route(
+      new Request("http://127.0.0.1/v1/runs", {
+        method: "POST",
+        headers: { authorization: SIGNED_IN },
+        body: "x".repeat(1024 * 1024),
+      }),
+      undefined,
+    );
+
+    expect(response.status).toBe(200);
   });
 
   it("refuses a body that is still arriving at the read deadline", async () => {
@@ -415,6 +526,45 @@ describe("createRoute", () => {
       jest.advanceTimersByTime(60_000);
 
       expect((await response).status).toBe(408);
+      expect(calls).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("refuses a large body whose credential is still being checked at the read deadline", async () => {
+    jest.useFakeTimers();
+    try {
+      const checks: string[] = [];
+      const { route, calls } = routeWith({
+        isSignedIn: async (request) => {
+          checks.push(request.path);
+
+          return await new Promise<boolean>(() => {});
+        },
+      });
+      // Together past the budget of callers without a login, which must not turn a 408 into a 503.
+      const responses = Array.from({ length: 4 }, () =>
+        route(
+          new Request("http://127.0.0.1/v1/runs", {
+            method: "POST",
+            headers: { authorization: SIGNED_IN },
+            body: new ReadableStream<Uint8Array>({
+              start: function (controller): void {
+                controller.enqueue(new Uint8Array(9 * 1024 * 1024));
+              },
+            }),
+          }),
+          undefined,
+        ),
+      );
+      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      expect(checks).toEqual(Array(4).fill("/v1/runs"));
+      jest.advanceTimersByTime(60_000);
+
+      expect(
+        (await Promise.all(responses)).map(({ status }) => status),
+      ).toEqual([408, 408, 408, 408]);
       expect(calls).toEqual([]);
     } finally {
       jest.useRealTimers();

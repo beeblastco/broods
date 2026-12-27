@@ -15,7 +15,7 @@ import {
 
 const MACHINE_MOUNTS = join(homedir(), ".broods", "workspaces");
 
-// Each user's folder is its own Byeol disk, mounted on a machine sandbox in this process.
+// Each user's folder is its own file system disk, mounted on a machine sandbox in this process.
 export async function conversationFiles(context: VerifyContext): Promise<void> {
   const project = `files-${context.runId}`;
   const sync = new BroodsSyncClient({
@@ -90,8 +90,8 @@ export async function conversationFiles(context: VerifyContext): Promise<void> {
 
   const before = new Set(mountsUnder(MACHINE_MOUNTS));
   const path = process.env.PATH;
-  // The daemon runs in this process, so its shell finds `byeol` where the stack's binary is.
-  process.env.PATH = `${dirname(context.byeol.bin)}:${path}`;
+  // The daemon runs in this process, so its shell finds `file-system` where the stack's binary is.
+  process.env.PATH = `${dirname(context.fileSystem.bin)}:${path}`;
   const machine = await connectMachine(context, {
     computer: false,
     name: project,

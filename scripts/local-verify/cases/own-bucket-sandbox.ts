@@ -46,7 +46,7 @@ export async function ownBucketSandbox(context: VerifyContext): Promise<void> {
         text: "Say OK.",
       }),
   );
-  // e2b runs no `byeol mount`, so an e2b sandbox holds no workspace.
+  // e2b runs no `file-system mount`, so an e2b sandbox holds no workspace.
   assertStep(
     "an own-bucket workspace on an e2b sandbox is refused with the hint",
     status.status === "failed" &&

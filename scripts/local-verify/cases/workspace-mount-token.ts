@@ -36,8 +36,8 @@ export async function workspaceMountToken(
     "mount",
     name,
     writable,
-    "--byeol",
-    context.byeol.bin,
+    "--file-system",
+    context.fileSystem.bin,
   ]);
   try {
     const up = await pollUntil(
@@ -75,7 +75,7 @@ export async function workspaceMountToken(
       { name: "reader", readOnly: true },
     );
     const mounted = mountWithToken(
-      context.byeol.bin,
+      context.fileSystem.bin,
       reader.server,
       reader.token,
       readable,
@@ -185,7 +185,7 @@ function mountWithToken(
       encoding: "utf8",
       env: {
         ...process.env,
-        BYEOL_TOKEN: token,
+        FILE_SYSTEM_TOKEN: token,
       },
     },
   );

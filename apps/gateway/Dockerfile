@@ -17,19 +17,17 @@ COPY packages/convex/package.json ./packages/convex/
 COPY packages/broods/package.json ./packages/broods/
 RUN bun install --frozen-lockfile --ignore-scripts
 
-FROM ${BUN_IMAGE} AS builder
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/apps/core/node_modules ./apps/core/node_modules
-COPY --from=deps /app/apps/gateway/node_modules ./apps/gateway/node_modules
-COPY package.json bun.lock ./
+FROM deps AS builder
 COPY packages/broods ./packages/broods
 COPY apps/core/src/shared/env.ts ./apps/core/src/shared/env.ts
+COPY apps/core/src/shared/http.ts ./apps/core/src/shared/http.ts
+COPY apps/core/src/harness/isolate/runner/pinned-fetch.mjs ./apps/core/src/harness/isolate/runner/pinned-fetch.mjs
 COPY apps/core/src/shared/machine-socket.ts ./apps/core/src/shared/machine-socket.ts
 COPY apps/core/src/shared/nats.ts ./apps/core/src/shared/nats.ts
 COPY apps/core/src/shared/readiness.ts ./apps/core/src/shared/readiness.ts
 COPY packages/convex/model/requestId.ts ./packages/convex/model/requestId.ts
 COPY packages/convex/model/apiError.ts ./packages/convex/model/apiError.ts
+COPY packages/convex/model/clientError.ts ./packages/convex/model/clientError.ts
 COPY packages/convex/model/httpJson.ts ./packages/convex/model/httpJson.ts
 COPY packages/convex/model/serviceBridge.ts ./packages/convex/model/serviceBridge.ts
 COPY apps/edge/src/origins.ts ./apps/edge/src/origins.ts

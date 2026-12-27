@@ -1,6 +1,6 @@
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import { workspaceMemoryHarnessEnabled } from "../../shared/domain/workspace-config.ts";
-import { workspaceDisk } from "../sandbox/byeol-mount.ts";
+import { workspaceDisk } from "../sandbox/file-system-mount.ts";
 import {
   resolveWorkspace,
   workspaceParamSchema,

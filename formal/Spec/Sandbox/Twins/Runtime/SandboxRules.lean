@@ -28,7 +28,7 @@ def platformOptionKeys : List String := ["reservationKey", "workspaceRoot"]
 def bootHint : String := "set config.snapshot to pick what the sandbox boots from"
 
 /-- `MOUNT_HINT`. -/
-def mountHint : String := "workspaces mount through the deployment's Byeol server"
+def mountHint : String := "workspaces mount through the deployment's file server"
 
 /-- `RETIRED_MOUNT_OPTIONS` then `RETIRED_OPTIONS[provider]`, in `Object.entries` order. -/
 def retiredOptions (provider : String) : List (String × String) :=
@@ -700,12 +700,6 @@ def sandboxRulesTwins : List Spec.Twin :=
       if truthy (get row "projectId") && truthy (get row "stageId") then
         pure (Json.mkObj [("projectId", get row "projectId"), ("stageId", get row "stageId")])
       else pure (.str "account"),
-    twin "packages/convex/model/workspaceRules.ts#assertStorageEndpoint" fun args => do
-      match Spec.Twin.arg args 0, Spec.Twin.arg args 1 with
-      | .str value, .str label =>
-        assertStorageEndpoint value label
-        pure .null
-      | _, _ => unsup "endpoint or label is not a string",
     twin "packages/convex/model/workspaceRules.ts#isClusterEndpoint" fun args => do
       match Spec.Twin.arg args 0 with
       | .str value => pure (.bool (← isClusterEndpoint value))

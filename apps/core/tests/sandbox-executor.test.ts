@@ -21,13 +21,13 @@ import {
 import { parseLogStream } from "../../lambda/sandbox-log-forwarder.mjs";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import type { SandboxExecResponse } from "../src/shared/domain/sandbox-config.ts";
-import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
+import * as fileSystemMounts from "../src/harness/sandbox/file-system-mount.ts";
 import {
   tellNotice,
   withOwed,
   type WorkspaceNotice,
   WRITES_LOST_EXIT,
-} from "../src/harness/sandbox/byeol-session.ts";
+} from "../src/harness/sandbox/file-system-session.ts";
 import * as planLimits from "../src/harness/plan-limits.ts";
 import * as sandboxAuditEvents from "../src/shared/convex/sandbox-audit-events.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
@@ -35,13 +35,13 @@ import * as s3 from "../src/shared/s3.ts";
 import {
   guestSession,
   inMount,
-  runWithoutByeol,
+  runWithoutFileSystem,
   sessionStdout,
-  startFakeByeol,
+  startFakeFileSystem,
   startScriptHost,
-  type FakeByeol,
+  type FakeFileSystem,
   type ScriptHost,
-} from "./helpers/byeol.ts";
+} from "./helpers/file-system.ts";
 import { settleOnFakeClock } from "./helpers/fake-clock.ts";
 import { requestBodyText, requestUrl } from "./helpers/http.ts";
 import type { SandboxExecRequest } from "../src/shared/domain/sandbox-config.ts";
@@ -160,9 +160,11 @@ const vercelStopMock = mock(async () => {});
 const vercelDeleteMock = mock(async () => {});
 const vercelExtendTimeoutMock = mock(async (_duration: number) => {});
 const vercelUpdateMock = mock(async (_params: Record<string, unknown>) => {});
+const vercelSnapshotDeleteMock = mock(async (): Promise<void> => {});
 const vercelSnapshotMock = mock(async (_options?: { expiration?: number }) => ({
   snapshotId: "snap_captured",
   status: "created",
+  delete: vercelSnapshotDeleteMock,
 }));
 let vercelSession: {
   createdAt: Date;
@@ -355,14 +357,14 @@ const microvmSendMock = mock(
   },
 );
 const originalFetch = globalThis.fetch;
-let byeol: FakeByeol & { url: string };
+let fileSystem: FakeFileSystem & { url: string };
 let microvmMountLive = true;
 let microvmDrainExit = 0;
 // Mount checks that answer "not mounted" first, as from a VM still running its `/run` hook.
 let microvmMountPendingChecks = 0;
 const microvmFetchMock = mock(
   async (url: string, init?: RequestInit & { body?: string }) => {
-    if (url.startsWith(byeol.url)) return await originalFetch(url, init);
+    if (url.startsWith(fileSystem.url)) return await originalFetch(url, init);
     // The create-time mount assertion answers "mounted", so tests assert on their own payload.
     const body = init?.body;
     const mounted = typeof body === "string" && body.includes("mountpoint -q ");
@@ -515,6 +517,7 @@ await mock.module("../src/harness/sandbox/instance-store.ts", () => ({
 }));
 
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
+  listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: setSandboxInstanceSpecsMock,
   recordSandboxBurst: recordSandboxBurstMock,
   removeSandboxInstance: removeSandboxInstanceMock,
@@ -552,7 +555,7 @@ await mock.module("@aws-sdk/client-sts", () => ({
 }));
 
 // Null by default: an unregistered provider image, which every provider boots.
-// byeol-mount.test.ts covers the target itself; here it only has to reach the VM.
+// file-system-mount.test.ts covers the target itself; here it only has to reach the VM.
 const MOUNT_TARGET = {
   server: "127.0.0.1:7001",
   tls: false,
@@ -560,22 +563,26 @@ const MOUNT_TARGET = {
   token: "v1.mount-token",
 };
 let mountTargetSpy: ReturnType<
-  typeof spyOn<typeof byeolMounts, "byeolMountTarget">
+  typeof spyOn<typeof fileSystemMounts, "fileSystemMountTarget">
 >;
 let revokeSpy: ReturnType<
-  typeof spyOn<typeof byeolMounts, "revokeSandboxTokens">
+  typeof spyOn<typeof fileSystemMounts, "revokeSandboxTokens">
 >;
 let findSnapshotSpy: ReturnType<
   typeof spyOn<typeof sandboxSnapshots, "findSandboxSnapshot">
 >;
 
 beforeEach(() => {
-  byeol = { ...startFakeByeol(), url: "" };
-  byeol.url = process.env.BYEOL_URL ?? "";
-  mountTargetSpy = spyOn(byeolMounts, "byeolMountTarget").mockResolvedValue(
-    MOUNT_TARGET,
-  );
-  revokeSpy = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
+  fileSystem = { ...startFakeFileSystem(), url: "" };
+  fileSystem.url = process.env.FILE_SYSTEM_URL ?? "";
+  mountTargetSpy = spyOn(
+    fileSystemMounts,
+    "fileSystemMountTarget",
+  ).mockResolvedValue(MOUNT_TARGET);
+  revokeSpy = spyOn(
+    fileSystemMounts,
+    "revokeSandboxTokens",
+  ).mockResolvedValue();
   findSnapshotSpy = spyOn(
     sandboxSnapshots,
     "findSandboxSnapshot",
@@ -618,6 +625,7 @@ beforeEach(() => {
   daytonaGetError = undefined;
   daytonaUpdateLifecycleMock.mockClear();
   vercelSnapshotMock.mockClear();
+  vercelSnapshotDeleteMock.mockClear();
   daytonaCreateMock.mockClear();
   daytonaClientOptionsSeen = [];
   vercelRunCommandMock.mockClear();
@@ -661,7 +669,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  byeol.stop();
+  fileSystem.stop();
   jest.useRealTimers();
   globalThis.fetch = originalFetch;
   findSnapshotSpy.mockRestore();
@@ -783,7 +791,7 @@ describe("createSandboxExecutor", () => {
       namespace: NS,
       root: "/mnt/workspaces",
     });
-    expect(payload.workspace.byeol).toEqual(MOUNT_TARGET);
+    expect(payload.workspace.fileSystem).toEqual(MOUNT_TARGET);
     expect(mountTargetSpy.mock.calls[0]?.[1]).toBe(NS);
     // The run-hook mount must be live before user code runs, or its writes land on local disk.
     const calls = microvmFetchMock.mock.calls;
@@ -804,7 +812,7 @@ describe("createSandboxExecutor", () => {
       workspace_root: "/mnt/workspaces",
       timeout_ms: 30000,
     });
-    // Before the VM is terminated, the mount's writes reach Byeol, or the run fails.
+    // Before the VM is terminated, the mount's writes reach the file server, or the run fails.
     expect(calls.at(-1)![0]).toEndWith("/workspace/end");
     // The boot token names a fresh session, revoked once the VM is gone.
     const sub = mountTargetSpy.mock.calls[0]?.[3];
@@ -2731,13 +2739,25 @@ describe("createSandboxExecutor", () => {
     ]);
   });
 
+  const CLOSED_ROUTE = {
+    MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN:
+      "arn:aws:lambda:us-east-1:123456789012:network-connector:file-system",
+    FILE_SYSTEM_CLOSED_MOUNT_ADDRESS: "tls://file-system-closed.test:7070",
+  };
+
   it.each([
     { network: undefined, named: "network (deny-all)" },
+    {
+      network: undefined,
+      named: "network (deny-all) reaches the workspace file server only over",
+      route: true,
+    },
     { network: { mode: "restricted" }, named: "network (restricted)" },
     { network: { mode: "allow-all" }, named: undefined },
   ])(
-    "names a closed network when the workspace does not mount: $network",
-    async ({ network, named }) => {
+    "names a closed network when the workspace does not mount: $network, own route $route",
+    async ({ network, named, route }) => {
+      if (route) Object.assign(process.env, CLOSED_ROUTE);
       jest.useFakeTimers();
       storedSandboxExternalId = null;
       microvmMountLive = false;
@@ -2762,6 +2782,7 @@ describe("createSandboxExecutor", () => {
         (): string => "resolved",
         (error: Error): string => error.message,
       );
+      for (const name of Object.keys(CLOSED_ROUTE)) delete process.env[name];
 
       expect(failure).toContain("mount is not live");
       expect(failure.includes('network: { mode: "allow-all" }')).toBe(!!named);
@@ -3407,6 +3428,84 @@ describe("createSandboxExecutor", () => {
     ]);
   });
 
+  const SHARED_EGRESS =
+    "arn:aws:lambda:us-east-1:123456789012:network-connector:vpc-egress";
+
+  it.each([
+    {
+      name: "a closed one with a workspace takes the file server's network",
+      network: undefined,
+      namespace: NS,
+      env: CLOSED_ROUTE,
+      connectors: [CLOSED_ROUTE.MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN],
+      address: CLOSED_ROUTE.FILE_SYSTEM_CLOSED_MOUNT_ADDRESS,
+    },
+    {
+      name: "a restricted one with a workspace does too",
+      network: { mode: "restricted" },
+      namespace: NS,
+      env: CLOSED_ROUTE,
+      connectors: [CLOSED_ROUTE.MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN],
+      address: CLOSED_ROUTE.FILE_SYSTEM_CLOSED_MOUNT_ADDRESS,
+    },
+    {
+      name: "a closed one without a workspace stays fully closed",
+      network: undefined,
+      namespace: undefined,
+      env: CLOSED_ROUTE,
+      connectors: [SHARED_EGRESS],
+      address: undefined,
+    },
+    {
+      name: "an open one keeps the internet and the public address",
+      network: { mode: "allow-all" },
+      namespace: NS,
+      env: CLOSED_ROUTE,
+      connectors: undefined,
+      address: undefined,
+    },
+    {
+      name: "a connector without its address is no route",
+      network: undefined,
+      namespace: NS,
+      env: { ...CLOSED_ROUTE, FILE_SYSTEM_CLOSED_MOUNT_ADDRESS: undefined },
+      connectors: [SHARED_EGRESS],
+      address: undefined,
+    },
+  ])(
+    "picks the network of a MicroVM: $name",
+    async ({ network, namespace, env, connectors, address }) => {
+      Object.assign(process.env, env);
+      for (const [name, value] of Object.entries(env))
+        if (value === undefined) delete process.env[name];
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const executor = createSandboxExecutor({
+        provider: "lambda",
+        network: network,
+      });
+
+      await executor
+        .run({
+          code: "echo ok",
+          namespace: namespace,
+          workspaceRoot: "/mnt/workspaces",
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        })
+        .finally((): void => {
+          for (const name of Object.keys(CLOSED_ROUTE))
+            delete process.env[name];
+        });
+
+      expect(microvmRunInput().egressNetworkConnectors).toEqual(connectors);
+      expect(mountTargetSpy.mock.calls.map((call) => call[4]?.address)).toEqual(
+        namespace ? [address] : [],
+      );
+    },
+  );
+
   it("refuses a restricted allowlist instead of silently launching on the shared connector", async () => {
     const {
       createSandboxExecutor,
@@ -3580,14 +3679,14 @@ describe("createSandboxExecutor", () => {
     expect(e2bDisconnectMock).toHaveBeenCalledTimes(1);
   });
 
-  it("runs Daytona commands as-is and mounts the workspace's Byeol disk in a setup command", async () => {
+  it("runs Daytona commands as-is and mounts the workspace's file system disk in a setup command", async () => {
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
     const executor = createSandboxExecutor({
       provider: "daytona",
       envVars: { MY_API_BASE: "https://api.example.com" },
-      snapshot: "fuse-byeol",
+      snapshot: "fuse-file-system",
       options: { workspaceRoot: "/mnt/workspaces" },
     });
 
@@ -3604,9 +3703,9 @@ describe("createSandboxExecutor", () => {
       provider: "daytona",
       stdout: "ok\n",
     });
-    // Deny-all by default, yet the sandbox reaches the Byeol host it mounts from.
+    // Deny-all by default, yet the sandbox reaches the file server host it mounts from.
     expect(daytonaCreateMock).toHaveBeenCalledWith(
-      "fuse-byeol",
+      "fuse-file-system",
       expect.objectContaining({
         env: { MY_API_BASE: "https://api.example.com" },
         networkPolicy: { blockAll: true, allowCidrs: ["127.0.0.1/32"] },
@@ -3615,10 +3714,10 @@ describe("createSandboxExecutor", () => {
     const mountPath = `'/mnt/workspaces/${NS}/agent/fs-agent'`;
     const mount = daytonaRunMock.mock.calls[0];
     expect(mount?.[0]).toBe(
-      `exec byeol session up --json --server '127.0.0.1:7001' ${mountPath}`,
+      `exec file-system session up --json --server '127.0.0.1:7001' ${mountPath}`,
     );
     expect(Object.keys((mount?.[1] as { env: object }).env)).toEqual([
-      "BYEOL_TOKEN",
+      "FILE_SYSTEM_TOKEN",
     ]);
     // The env reaches the command too: reconnect builds no create options to carry an edit.
     expect(daytonaRunMock).toHaveBeenCalledWith(
@@ -3630,7 +3729,7 @@ describe("createSandboxExecutor", () => {
     );
     // The mount ships and stops after the command, before the sandbox is deleted.
     expect(String(daytonaRunMock.mock.calls.at(-1)?.[0])).toContain(
-      "exec byeol session down --stop-users 10 ",
+      "exec file-system session down --stop-users 10 ",
     );
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
     // The deleted sandbox's tokens are revoked off the call's clock.
@@ -3643,7 +3742,7 @@ describe("createSandboxExecutor", () => {
     const runDefault = daytonaRunMock.getMockImplementation()!;
     daytonaRunMock.mockImplementation(async (command: string) => {
       if (command.includes("echo boom")) throw new Error("daytona exec lost");
-      const drain = command.includes("byeol session down ");
+      const drain = command.includes("file-system session down ");
 
       return {
         reason: "exited",
@@ -3656,7 +3755,7 @@ describe("createSandboxExecutor", () => {
 
     const error = await createSandboxExecutor({
       provider: "daytona",
-      snapshot: "fuse-byeol",
+      snapshot: "fuse-file-system",
     })
       .run({
         code: "echo boom",
@@ -3670,7 +3769,7 @@ describe("createSandboxExecutor", () => {
 
     expect(String(error)).toContain("daytona exec lost");
     expect(String(error)).toContain(
-      "the workspace's last writes may not be saved: /ws: NOT SHIPPED",
+      "the workspace's last writes may not be saved, so look before you run this again: /ws: NOT SHIPPED",
     );
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
     await drainInFlight();
@@ -3705,12 +3804,12 @@ describe("createSandboxExecutor", () => {
 
     const scripts = daytonaRunMock.mock.calls
       .map(([script]) => String(script))
-      .filter((script) => script.includes("byeol"));
+      .filter((script) => script.includes("file-system"));
     expect(scripts.length).toBeGreaterThanOrEqual(3);
     for (const script of scripts) expect(script).toContain("'/data/ws");
   });
 
-  it("drains every Byeol mount of a started Daytona sandbox before release deletes it", async () => {
+  it("drains every file system mount of a started Daytona sandbox before release deletes it", async () => {
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
@@ -3724,13 +3823,80 @@ describe("createSandboxExecutor", () => {
     });
 
     const drain = daytonaRunMock.mock.calls.findIndex(([code]) =>
-      String(code).includes("byeol session down "),
+      String(code).includes("file-system session down "),
     );
     expect(drain).toBeGreaterThanOrEqual(0);
     expect(daytonaRunMock.mock.invocationCallOrder[drain]!).toBeLessThan(
       daytonaDeleteMock.mock.invocationCallOrder[0]!,
     );
   });
+
+  it("enforces a restricted domain list on Daytona, with the file server's name beside a mount", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    process.env.FILE_SYSTEM_MOUNT_ADDRESS = "tls://localhost:7443";
+    const executor = createSandboxExecutor({
+      provider: "daytona",
+      network: {
+        mode: "restricted",
+        allowDomains: ["api.example.com", "*.pypi.org"],
+        allowCidrs: ["1.1.1.1/32"],
+      },
+    });
+    const request = {
+      code: "echo hi",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    };
+
+    await executor.run(request);
+    await executor.run({ ...request, namespace: NS });
+
+    expect(
+      daytonaCreateMock.mock.calls.map(([, options]): unknown => options),
+    ).toMatchObject([
+      {
+        networkPolicy: {
+          blockAll: true,
+          allowCidrs: ["1.1.1.1/32"],
+          allowDomains: ["api.example.com", "*.pypi.org"],
+        },
+      },
+      {
+        networkPolicy: {
+          blockAll: true,
+          allowCidrs: ["1.1.1.1/32", "127.0.0.1/32"],
+          allowDomains: ["api.example.com", "*.pypi.org", "localhost"],
+        },
+      },
+    ]);
+  });
+
+  it.each([80, 443])(
+    "refuses a Daytona sandbox with a domain list and a workspace mounted on port %d before it is made",
+    async (port) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      process.env.FILE_SYSTEM_MOUNT_ADDRESS = `tls://localhost:${port}`;
+      const executor = createSandboxExecutor({
+        provider: "daytona",
+        network: { mode: "restricted", allowDomains: ["api.example.com"] },
+      });
+      const request = {
+        code: "echo hi",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      };
+
+      await expect(executor.run({ ...request, namespace: NS })).rejects.toThrow(
+        `cannot mount a workspace on port ${port}`,
+      );
+      expect(daytonaCreateMock).not.toHaveBeenCalled();
+      expect((await executor.run(request)).ok).toBe(true);
+    },
+  );
 
   it("turns Daytona's idle stop back on at the first call with no live job", async () => {
     const {
@@ -4061,7 +4227,7 @@ describe("createSandboxExecutor", () => {
         persistent: false,
         // The 30 s call plus room for its setup.
         timeout: 330_000,
-        // A workspace run mounts, so the Byeol host joins the allow list.
+        // A workspace run mounts, so the file server host joins the allow list.
         networkPolicy: {
           allow: ["api.example.com"],
           subnets: { allow: ["10.0.0.0/8", "127.0.0.1/32"] },
@@ -4078,7 +4244,7 @@ describe("createSandboxExecutor", () => {
     // The mount ships and stops after the command, before the session is stopped.
     expect(vercelRunCommandMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        args: ["-lc", expect.stringContaining("byeol session down ")],
+        args: ["-lc", expect.stringContaining("file-system session down ")],
       }),
     );
     expect(vercelStopMock).toHaveBeenCalledTimes(1);
@@ -4114,7 +4280,7 @@ describe("createSandboxExecutor", () => {
         })
         .finally(() => vercelRunCommandMock.mockImplementation(runDefault)),
     ).rejects.toThrow("vercel exec lost");
-    expect(vercelCommandIncludes("byeol session down ")).toBe(true);
+    expect(vercelCommandIncludes("file-system session down ")).toBe(true);
     expect(vercelStopMock).toHaveBeenCalledTimes(1);
   });
 
@@ -4158,7 +4324,7 @@ describe("createSandboxExecutor", () => {
     },
   );
 
-  it("drains every Byeol mount of a running Vercel sandbox before release deletes it", async () => {
+  it("drains every file system mount of a running Vercel sandbox before release deletes it", async () => {
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
@@ -4170,7 +4336,7 @@ describe("createSandboxExecutor", () => {
       options: { token: "tok", teamId: "team_1", projectId: "prj_1" },
     }).release({ reservationKey: "reservation-1", expectedExternalId: "kept" });
 
-    expect(vercelCommandIncludes("byeol session down ")).toBe(true);
+    expect(vercelCommandIncludes("file-system session down ")).toBe(true);
     expect(vercelRunCommandMock.mock.invocationCallOrder[0]!).toBeLessThan(
       vercelDeleteMock.mock.invocationCallOrder[0]!,
     );
@@ -4193,7 +4359,9 @@ describe("createSandboxExecutor", () => {
 
     const envs = vercelRunCommandMock.mock.calls
       .map((call): object | undefined => call[0].env as object | undefined)
-      .filter((env): boolean => env !== undefined && !("BYEOL_TOKEN" in env));
+      .filter(
+        (env): boolean => env !== undefined && !("FILE_SYSTEM_TOKEN" in env),
+      );
     expect(envs.length).toBeGreaterThanOrEqual(2);
     for (const env of envs) {
       expect(env).toMatchObject({ FOO: "bar" });
@@ -4217,17 +4385,18 @@ describe("createSandboxExecutor", () => {
     return vercelRunCommandMock.mock.calls
       .map((call): Record<string, unknown> => call[0])
       .find((params): boolean =>
-        JSON.stringify(params.args).includes("byeol session up "),
+        JSON.stringify(params.args).includes("file-system session up "),
       );
   }
 
   it("mounts a Vercel workspace on a token only the mount command sees", async () => {
     const { VercelSandboxExecutor } =
       await import("../src/harness/sandbox/vercel-executor.ts");
-    process.env.BYEOL_MOUNT_ADDRESS = "tls://byeol.example.com:7443";
+    process.env.FILE_SYSTEM_MOUNT_ADDRESS =
+      "tls://file-system.example.com:7443";
     mountTargetSpy.mockResolvedValueOnce({
       ...MOUNT_TARGET,
-      server: "byeol.example.com:7443",
+      server: "file-system.example.com:7443",
       tls: true,
     });
     const executor = new VercelSandboxExecutor(vercelMountConfig());
@@ -4242,16 +4411,18 @@ describe("createSandboxExecutor", () => {
 
     const create = vercelCreateMock.mock.calls[0]?.[0];
     expect(create).toHaveProperty("networkPolicy", {
-      allow: ["byeol.example.com"],
+      allow: ["file-system.example.com"],
     });
     const mount = vercelMountCommand();
     expect(mount).toHaveProperty(
       ["args", 1],
-      `exec byeol session up --json --server 'byeol.example.com:7443' --tls '/mnt/workspaces/${NS}'`,
+      `exec file-system session up --json --server 'file-system.example.com:7443' --tls '/mnt/workspaces/${NS}'`,
     );
-    expect(mount).toHaveProperty("env", { BYEOL_TOKEN: MOUNT_TARGET.token });
+    expect(mount).toHaveProperty("env", {
+      FILE_SYSTEM_TOKEN: MOUNT_TARGET.token,
+    });
     expect(vercelRunCommandMock.mock.calls.at(-1)?.[0]).not.toHaveProperty(
-      "env.BYEOL_TOKEN",
+      "env.FILE_SYSTEM_TOKEN",
     );
   });
   it("keeps Vercel job markers off the workspace mount", async () => {
@@ -4523,6 +4694,38 @@ describe("createSandboxExecutor", () => {
     expect(daytonaCaptureImageMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["daytona", "vercel"])(
+    "a %s copy leaves no token alive that could be in it",
+    async (provider) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      storedSandboxExternalId = "sbx-1";
+      fileSystem.disks.set(NS, new Map());
+      const executor = createSandboxExecutor({
+        ...persistentVercelConfig(),
+        provider: provider,
+        ...(provider === "vercel" ? {} : { options: {} }),
+      });
+
+      await executor.snapshot({ namespace: NS });
+      expect(fileSystem.settings.get(NS)?.subBefore?.["sbx-1"]).toBeGreaterThan(
+        0,
+      );
+
+      spyOn(fileSystemMounts, "endSandboxTokens").mockRejectedValueOnce(
+        new Error("away"),
+      );
+      await expect(executor.snapshot({ namespace: NS })).rejects.toThrow(
+        "Nothing was captured",
+      );
+      expect(
+        daytonaImageDeleteMock.mock.calls.length +
+          vercelSnapshotDeleteMock.mock.calls.length,
+      ).toBe(1);
+    },
+  );
+
   it("lists exactly the providers whose executor can capture a snapshot", async () => {
     const { providerExecutor } = require("../src/harness/sandbox/index.ts");
     const { SANDBOX_PROVIDERS, SNAPSHOT_SANDBOX_PROVIDERS } =
@@ -4551,6 +4754,7 @@ describe("createSandboxExecutor", () => {
     vercelSnapshotMock.mockImplementationOnce(async () => ({
       snapshotId: "snap_failed",
       status: "failed",
+      delete: vercelSnapshotDeleteMock,
     }));
 
     await expect(
@@ -4814,10 +5018,11 @@ describe("createSandboxExecutor", () => {
     ]);
   });
 
-  it("releases a reserved sandbox without resuming it", async () => {
+  it("releases a reserved sandbox without a workspace without resuming it", async () => {
     const { VercelSandboxExecutor } =
       await import("../src/harness/sandbox/vercel-executor.ts");
     const executor = new VercelSandboxExecutor(persistentVercelConfig());
+    storedMounts = {};
     storedSandboxExternalId = "fp-p-stored-abc123";
 
     await executor.release({ namespace: NS });
@@ -4934,6 +5139,49 @@ describe("background job scripts", () => {
     expect(status).toContain("done 137");
     expect(status).toContain("kill -0");
   });
+
+  it("reports the exit code of a job checked while it is ending", async (): Promise<void> => {
+    const { parseJobStatus, statusScript } =
+      await import("../src/harness/sandbox/jobs.ts");
+    const dir = await mkdtemp(join(tmpdir(), "job-status-"));
+    try {
+      const file = (ext: string): string => join(dir, `job_x.${ext}`);
+      const check = async (setup: string): Promise<unknown> =>
+        parseJobStatus(
+          "job_x",
+          await Bun.$`bash -c ${`${setup}\n${statusScript(dir, "job_x")}`}`.text(),
+        );
+      await writeFile(file("running"), "");
+      await writeFile(file("exit"), "");
+      await writeFile(file("pid"), `${process.pid}`);
+      const running = { jobId: "job_x", state: "running" };
+
+      expect(await check("")).toEqual(running);
+
+      // An empty pid file gets a moment to fill; one that stays empty is a dead job.
+      await rm(file("exit"));
+      await writeFile(file("pid"), "");
+      const fills = `sleep() { echo ${process.pid} > ${file("pid")}; }`;
+      expect(await check(fills)).toEqual(running);
+      await writeFile(file("pid"), "");
+      expect(await check("sleep() { :; }")).toEqual({
+        jobId: "job_x",
+        state: "failed",
+        exitCode: 137,
+      });
+
+      // The job writes its code and is gone by the time the check looks for its process.
+      await writeFile(file("pid"), "1");
+      const ends = `kill() { echo 0 > ${file("exit")}; rm ${file("running")}; return 1; }`;
+      expect(await check(ends)).toEqual({
+        jobId: "job_x",
+        state: "completed",
+        exitCode: 0,
+      });
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
 });
 
 describe("lifecycle script", () => {
@@ -4992,7 +5240,7 @@ describe("isSandboxGoneError", () => {
   });
 
   it.each([
-    "exec: byeol: not found",
+    "exec: file-system: not found",
     "ls: cannot access '/x': No such file or directory",
     "Status code 401 is not ok: The network was not found",
     "MicroVM /workspace/end failed (404): not found",
@@ -5301,6 +5549,70 @@ describe("persistent acquire teardown", () => {
   );
 });
 
+describe("a workspace's sandbox that ended, used by its key alone", () => {
+  const gone = Object.assign(new Error("no such sandbox"), { statusCode: 404 });
+  const cases = [
+    {
+      provider: "lambda",
+      end: (): void => {
+        microvmGetResponses = [{ state: "TERMINATED" }];
+      },
+      created: (): number =>
+        microvmSendMock.mock.calls.filter(
+          (call) => call[0]._type === "RunMicrovm",
+        ).length,
+      options: {},
+    },
+    {
+      provider: "daytona",
+      end: (): void => {
+        daytonaGetError = gone;
+      },
+      created: (): number => daytonaCreateMock.mock.calls.length,
+      options: { workspaceRoot: "/mnt/workspaces" },
+    },
+    {
+      provider: "vercel",
+      end: (): void => {
+        vercelGetMock.mockImplementationOnce(async () => {
+          throw gone;
+        });
+      },
+      created: (): number => vercelCreateMock.mock.calls.length,
+      options: { token: "tok", teamId: "team_1", projectId: "prj_1" },
+    },
+  ];
+
+  it.each(cases)(
+    "$provider makes no sandbox without the workspace",
+    async ({ provider, end, created, options }) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const sandbox: SandboxExecutor = createSandboxExecutor({
+        provider: provider,
+        persistent: true,
+        options: options,
+      });
+      const request = {
+        code: "echo kept > a.txt",
+        reservationKey: `${NS}@sb_1`,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      };
+      storedSandboxExternalId = "sbx-ended";
+      end();
+
+      await expect(sandbox.run(request)).rejects.toThrow("agent's next use");
+      // Kept, so the sweep that ends expired reservations still finds it.
+      expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+      storedSandboxExternalId = null;
+      await expect(sandbox.run(request)).rejects.toThrow("agent's next use");
+      expect(created()).toBe(0);
+    },
+  );
+});
+
 // The scripts run for real, on keys made as production makes them: both kinds look alike.
 describe("a persistent sandbox's scripts", () => {
   let host: ScriptHost;
@@ -5414,6 +5726,48 @@ describe("a persistent sandbox's scripts", () => {
       await expect(
         sandbox.run(call({ reservationKey: CHILD_NS })),
       ).rejects.toThrow("is not mounted");
+    },
+  );
+});
+
+describe("reservation refresh on reuse", () => {
+  const cases = [
+    { provider: "e2b", options: { workspaceRoot: "/workspace" } },
+    { provider: "daytona", options: { workspaceRoot: "/mnt/workspaces" } },
+    {
+      provider: "vercel",
+      options: { token: "tok", teamId: "team_1", projectId: "prj_1" },
+    },
+  ];
+
+  it.each(cases)(
+    "runs a $provider command without waiting for the refresh",
+    async ({ provider, options }) => {
+      storedSandboxExternalId = `${provider}-stored`;
+      const save = Promise.withResolvers<void>();
+      saveSandboxInstanceMock.mockImplementationOnce(() => save.promise);
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const run = createSandboxExecutor({
+        provider: provider,
+        persistent: true,
+        network: { mode: "allow-all" },
+        options: options,
+      }).run({
+        code: "echo ok",
+        namespace: NS,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      const outcome = await Promise.race([
+        run.then(() => "ran"),
+        Bun.sleep(1_000).then(() => "waited"),
+      ]);
+      save.resolve();
+
+      expect(outcome).toBe("ran");
+      expect(saveSandboxInstanceMock).toHaveBeenCalledTimes(1);
     },
   );
 });
@@ -5556,7 +5910,7 @@ describe("a release whose workspace cannot be saved", () => {
   >;
 
   beforeEach(() => {
-    byeol.disks.set(NS, new Map());
+    fileSystem.disks.set(NS, new Map());
     auditSpy = spyOn(
       sandboxAuditEvents,
       "recordSandboxAuditEvent",
@@ -5572,7 +5926,7 @@ describe("a release whose workspace cannot be saved", () => {
       failDrain(provider);
 
       await expect(release(provider)).rejects.toThrow(
-        "its workspace's last writes could not be saved: /ws: the server does not answer",
+        "its workspace's last writes are not saved yet: /ws: the server does not answer",
       );
       expect(deletes()).toBe(0);
       expect(revokeSpy).not.toHaveBeenCalled();
@@ -5618,7 +5972,7 @@ describe("a release whose workspace cannot be saved", () => {
   );
 
   it.each(["daytona", "vercel", "lambda"])(
-    "%s is deleted with nothing said when byeol answers saved, whatever it says of other mounts",
+    "%s is deleted with nothing said when file-system answers saved, whatever it says of other mounts",
     async (provider) => {
       tellNotice(withOwed(NS, {}));
       failDrain(provider, 0);
@@ -5630,14 +5984,104 @@ describe("a release whose workspace cannot be saved", () => {
     },
   );
 
+  describe("of a sandbox the provider stopped", () => {
+    const stop = (provider: string): void => {
+      daytonaState = "stopped";
+      vercelSession = { ...vercelSession, status: "stopped" };
+      if (provider === "lambda")
+        microvmGetResponses = [
+          {
+            state: "SUSPENDED",
+            endpoint: "microvm-1.lambda-microvm.us-east-1.on.aws",
+          },
+        ];
+    };
+    const starts = (): number =>
+      daytonaStartMock.mock.calls.length +
+      vercelGetMock.mock.calls.filter(([options]) => options.resume === true)
+        .length +
+      microvmSendMock.mock.calls.filter(
+        ([command]) => command._type === "ResumeMicrovm",
+      ).length;
+
+    it.each(["daytona", "vercel", "lambda"])(
+      "%s starts it to end its mounts, and says which writes were lost",
+      async (provider) => {
+        tellNotice(withOwed(NS, {}));
+        failDrain(provider, WRITES_LOST_EXIT);
+        stop(provider);
+        await release(provider);
+
+        expect(starts()).toBe(1);
+        expect(deletes()).toBe(1);
+        expect(auditSpy).toHaveBeenCalledTimes(1);
+        expect(tellNotice(withOwed(NS, {}))).toContain(
+          "deleted before everything was saved",
+        );
+      },
+    );
+
+    it.each(["daytona", "vercel", "lambda"])(
+      "%s is deleted unstarted when it had no workspace or its files go too",
+      async (provider) => {
+        for (const extra of [
+          { mountRoot: undefined, mountSub: undefined },
+          { discard: true },
+        ]) {
+          stop(provider);
+          await release(provider, extra);
+        }
+
+        expect(starts()).toBe(0);
+        expect(deletes()).toBe(2);
+        expect(auditSpy).not.toHaveBeenCalled();
+      },
+    );
+
+    it("is kept for an hour when it does not start, then deleted with the loss told", async () => {
+      tellNotice(withOwed(NS, {}));
+      stop("daytona");
+      daytonaStartMock.mockRejectedValue(new Error("no capacity"));
+      try {
+        await expect(release("daytona")).rejects.toThrow(
+          "are not saved yet: no capacity",
+        );
+        expect(deletes()).toBe(0);
+
+        await release("daytona", {
+          unsavedSince: Date.now() - 60 * 60 * 1000 - 1,
+        });
+      } finally {
+        daytonaStartMock.mockImplementation(async () => {});
+      }
+
+      expect(deletes()).toBe(1);
+      expect(auditSpy).toHaveBeenCalledTimes(1);
+      expect(tellNotice(withOwed(NS, {}))).toContain("no capacity");
+    });
+
+    it("is deleted at once with the loss told when it failed for good", async () => {
+      tellNotice(withOwed(NS, {}));
+      daytonaState = "error";
+      await release("daytona");
+
+      expect(starts()).toBe(0);
+      expect(deletes()).toBe(1);
+      expect(auditSpy).toHaveBeenCalledTimes(1);
+      expect(tellNotice(withOwed(NS, {}))).toContain(
+        "it failed and cannot be started",
+      );
+    });
+  });
+
   it("writes an audit event for a failure no API caller sees", async () => {
     failDrain("daytona");
-    await expect(release("daytona")).rejects.toThrow("could not be saved");
+    await expect(release("daytona")).rejects.toThrow("are not saved yet");
     expect(auditSpy).not.toHaveBeenCalled();
 
     failDrain("daytona");
     await expect(release("daytona", { accountId: "acct_1" })).rejects.toThrow(
-      "could not be saved",
+      "are not saved yet",
     );
     expect(auditSpy.mock.calls[0]?.[0]).toMatchObject({
       reservationKey: NS,
@@ -5648,12 +6092,12 @@ describe("a release whose workspace cannot be saved", () => {
 
   it("goes on when the disk is gone or the session is revoked, as nothing can ship any more", async () => {
     failDrain("daytona");
-    byeol.disks.delete(NS);
+    fileSystem.disks.delete(NS);
     await release("daytona");
     expect(deletes()).toBe(1);
 
-    byeol.disks.set(NS, new Map());
-    await fetch(`${byeol.url}/v1/disks/${NS}/revoke`, {
+    fileSystem.disks.set(NS, new Map());
+    await fetch(`${fileSystem.url}/v1/disks/${NS}/revoke`, {
       method: "POST",
       body: JSON.stringify({ sub: "session-1" }),
     });
@@ -5662,7 +6106,7 @@ describe("a release whose workspace cannot be saved", () => {
     expect(deletes()).toBe(2);
   });
 
-  describe("in an image without byeol", () => {
+  describe("in an image without file-system", () => {
     let root: string;
     const sandbox = (provider: string): SandboxExecutor => {
       const {
@@ -5673,15 +6117,15 @@ describe("a release whose workspace cannot be saved", () => {
     };
 
     beforeEach(() => {
-      root = mkdtempSync(join(tmpdir(), "no-byeol-"));
+      root = mkdtempSync(join(tmpdir(), "no-file-system-"));
       vercelSession = { ...vercelSession, status: "running" };
       daytonaRunMock.mockImplementation(async (script) => ({
         reason: "exited",
-        ...runWithoutByeol(script),
+        ...runWithoutFileSystem(script),
         output: "",
       }));
       vercelRunCommandMock.mockImplementation(async (params) => {
-        const ran = runWithoutByeol((params.args as string[])[1]!);
+        const ran = runWithoutFileSystem((params.args as string[])[1]!);
 
         return {
           exitCode: ran.exitCode,
@@ -5712,7 +6156,9 @@ describe("a release whose workspace cannot be saved", () => {
     it.each(["daytona", "vercel"])(
       "%s is kept, never taken for gone, once a workspace was mounted in it",
       async (provider) => {
-        mkdirSync(join(root, NS, "agent", ".one.byeol"), { recursive: true });
+        mkdirSync(join(root, NS, "agent", ".one.file-system"), {
+          recursive: true,
+        });
 
         await expect(release(provider, { mountRoot: root })).rejects.toThrow(
           "The sandbox was kept",

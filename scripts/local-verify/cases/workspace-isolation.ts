@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { byeolDiskToken } from "../../../apps/core/src/harness/sandbox/byeol-mount.ts";
+import { fileSystemDiskToken } from "../../../apps/core/src/harness/sandbox/file-system-mount.ts";
 import { isolatedWorkspaceNamespace } from "../../../apps/core/src/shared/workspaces.ts";
 import type { AccountWorkspace } from "../../../packages/broods/src/account.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
@@ -111,9 +111,9 @@ async function isolatedFolderListed(
   });
   const folder = namespace.slice(base.length + 1);
   const env = {
-    BYEOL_URL: context.byeol.url,
-    BYEOL_ADMIN_SECRET: context.byeol.adminSecret,
-    BYEOL_TOKEN_SECRET: context.byeol.tokenSecret,
+    FILE_SYSTEM_URL: context.fileSystem.url,
+    FILE_SYSTEM_ADMIN_SECRET: context.fileSystem.adminSecret,
+    FILE_SYSTEM_TOKEN_SECRET: context.fileSystem.tokenSecret,
   };
   const saved = Object.fromEntries(
     Object.keys(env).map((name) => [name, process.env[name]]),
@@ -122,14 +122,14 @@ async function isolatedFolderListed(
   const scratch = mkdtempSync(join(tmpdir(), "broods-isolated-"));
   const mountPath = join(scratch, "mount");
   try {
-    const { disk } = await byeolDiskToken(undefined, namespace, 60, {
+    const { disk } = await fileSystemDiskToken(undefined, namespace, 60, {
       aud: "mount",
     });
-    const mount = mountDisk(context.byeol, disk, mountPath);
+    const mount = mountDisk(context.fileSystem, disk, mountPath);
     writeFileSync(join(mountPath, "note.txt"), AGENT_NOTE);
     const shippedMs = await seenIn(
       async () =>
-        (await adminClient(context.byeol).read(disk, "note.txt")) ===
+        (await adminClient(context.fileSystem).read(disk, "note.txt")) ===
         AGENT_NOTE,
     );
     const listed = (await context.account.listWorkspaceFiles(workspaceId)).map(

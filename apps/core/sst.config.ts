@@ -347,6 +347,39 @@ export default $config({
         })
       : null;
 
+    // Deletes without a VersionId only add a delete marker, so old versions need an expiry.
+    const versionCleanupRule = {
+      id: "expire-noncurrent-versions",
+      status: "Enabled",
+      filter: {},
+      noncurrentVersionExpiration: { noncurrentDays: 30 },
+      expiration: { expiredObjectDeleteMarker: true },
+      abortIncompleteMultipartUpload: { daysAfterInitiation: 7 },
+    };
+    const snapshotStagingRule = {
+      id: "expire-snapshot-staging",
+      status: "Enabled",
+      filter: { prefix: "sandbox-snapshots/" },
+      expiration: { days: 1 },
+      noncurrentVersionExpiration: { noncurrentDays: 1 },
+    };
+    for (const [name, bucket, rules] of [
+      [
+        "Filesystem",
+        filesystemBucket,
+        [versionCleanupRule, snapshotStagingRule],
+      ],
+      ["Skills", skillsBucket, [versionCleanupRule]],
+      ["ToolBundles", toolBundlesBucket, [versionCleanupRule]],
+      ["MicrovmArtifacts", microvmArtifactsBucket, [versionCleanupRule]],
+    ] as const) {
+      if (!bucket) continue;
+      new aws.s3.BucketLifecycleConfiguration(`${name}Lifecycle`, {
+        bucket: bucket.name,
+        rules: [...rules],
+      });
+    }
+
     const microvmRoleTrustPolicy = JSON.stringify({
       Version: "2012-10-17",
       Statement: [
@@ -503,7 +536,8 @@ export default $config({
     }
 
     // Deliberately NAT-less: deny-all / restricted sandboxes reach only the managed bucket, over
-    // the free gateway endpoint, and not Byeol. A NAT costs per AZ and gives back the internet.
+    // the free gateway endpoint, and not the file server. A NAT costs per AZ and gives back the
+    // internet.
     const sandboxNetwork = enableMicrovmPrereqs
       ? new sst.aws.Vpc("SandboxNetwork", { az: 2 })
       : null;
@@ -1111,7 +1145,7 @@ export default $config({
               "bun.lock",
               "packages/convex/model/accountSecrets.ts",
               "packages/convex/model/apiError.ts",
-              "packages/convex/model/byeol.ts",
+              "packages/convex/model/fileSystem.ts",
               "packages/convex/model/clientError.ts",
               "packages/convex/model/httpJson.ts",
             ],

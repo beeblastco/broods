@@ -132,9 +132,26 @@ def nonEmpty (v : Value) : Option String :=
   | .str s => if (Spec.Js.trim s).isEmpty then some "must be a non-empty string" else none
   | _ => some "must be a non-empty string"
 
-def privateIpv4 (a b : Nat) : Bool :=
+def privateIpv4 (a b c : Nat) : Bool :=
   a == 0 || a == 10 || a == 127 || (a == 100 && b ≥ 64 && b ≤ 127) ||
-  (a == 169 && b == 254) || (a == 172 && b ≥ 16 && b ≤ 31) || (a == 192 && b == 168)
+  (a == 169 && b == 254) || (a == 172 && b ≥ 16 && b ≤ 31) ||
+  (a == 192 && (b == 168 || (b == 0 && c == 0))) || (a == 198 && (b == 18 || b == 19)) || a ≥ 224
+
+/-- `Number.parseInt(host, 16)`, for a host without a sign or `0x`: `none` is `NaN`. -/
+def firstHexGroup (host : String) : Option Nat :=
+  let digit (c : Char) : Option Nat :=
+    if c.isDigit then some (c.toNat - '0'.toNat)
+    else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+    else none
+  match host.toList.takeWhile (fun c => (digit c).isSome) with
+  | [] => none
+  | digits => some (digits.foldl (fun value c => value * 16 + (digit c).getD 0) 0)
+
+def privateIpv6 (host : String) : Bool :=
+  let isPublic := match firstHexGroup host with
+    | some group => group > 0 && group < 0xfc00
+    | none => false
+  !isPublic || host.startsWith "64:ff9b:" || host.startsWith "2002:"
 
 /-- `/^\[/` in `replace(/^\[|\]$/g, "")`. -/
 def dropOpen (chars : List Char) : List Char :=
@@ -162,9 +179,8 @@ def privateHostname (hostname : String) : Bool :=
     let parts := host.splitOn "."
     if parts.length == 4 && parts.all (fun p => !p.isEmpty && p.length ≤ 3 && p.toList.all Char.isDigit)
     then privateIpv4 ((parts[0]?.getD "").toNat?.getD 0) ((parts[1]?.getD "").toNat?.getD 0)
-    else if host.contains ':' then
-      host == "::" || host == "::1" || host.startsWith "::ffff:" || host.startsWith "fc" ||
-      host.startsWith "fd" || ["fe8", "fe9", "fea", "feb"].any (fun pre => host.startsWith pre)
+      ((parts[2]?.getD "").toNat?.getD 0)
+    else if host.contains ':' then privateIpv6 host
     else false
 
 /-- WHATWG URL parse result is an explicit input, never a DNS lookup. -/

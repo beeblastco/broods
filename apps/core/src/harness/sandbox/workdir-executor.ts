@@ -7,7 +7,7 @@ import {
 } from "@mv37/workdir";
 import { optionalEnv } from "../../shared/env.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
-import { assertPublicHttpsUrl } from "../../shared/http.ts";
+import { assertPublicHttpsUrl, publicHostFetch } from "../../shared/http.ts";
 import { waitUntil } from "../../shared/in-flight.ts";
 import { logWarn } from "../../shared/log.ts";
 import { stripTrailingSlashes } from "../../shared/paths.ts";
@@ -20,6 +20,7 @@ import {
   outlivedMaxLifetime,
   resolveSandboxLifecycle,
 } from "../../shared/sandbox.ts";
+import type { TerminalTicket } from "../../shared/terminal-ticket.ts";
 import {
   claimSandboxInstance,
   deleteSandboxInstance,
@@ -36,12 +37,12 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  byeolHostCidr,
-  byeolMountHost,
+  fileSystemHostCidr,
+  fileSystemMountHost,
   revokeSandboxTokens,
-} from "./byeol-mount.ts";
+} from "./file-system-mount.ts";
 import {
-  clearSessions,
+  captureSandbox,
   closeSandbox,
   flushSessions,
   inSandbox,
@@ -50,8 +51,8 @@ import {
   type SandboxSessions,
   workspacePoint,
   WRITES_LOST_EXIT,
-} from "./byeol-session.ts";
-import { deleteSaved, releaseTarget } from "./release-drain.ts";
+} from "./file-system-session.ts";
+import { deleteSaved, releaseTarget, SANDBOX_FAILED } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -71,6 +72,7 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   EXEC_GRACE_MS,
   answerAfter,
   assertSnapshotBootable,
@@ -82,6 +84,7 @@ import {
   SandboxCapacityError,
   SandboxGoneError,
   keyNamespace,
+  requestNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -93,12 +96,22 @@ const DEFAULT_WORKSPACE_ROOT = "/mnt/workspaces";
 const AUTO_STOP_MIN_SECONDS = 30;
 const AUTO_STOP_MAX_SECONDS = 60 * 60;
 
-// workdir refuses a second resume while one runs (409), so parallel calls share it.
-// Core runs one replica, so an in-memory map sees every caller.
+// workdir refuses a second resume while one runs (409), so parallel calls of this pod share it. A
+// call of a second pod during a deploy fails with that 409 and can be repeated.
 const resumesInFlight = new Map<string, Promise<void>>();
 
 // The SDK sets no request timeout, so a hung host would hold a tool call until fetch gives up.
 const RECONNECT_BUDGET_MS = 60_000;
+
+interface WorkdirErrorBody {
+  error?: { code?: string; message?: string };
+}
+
+type WorkdirHttpRequest = (
+  method: string,
+  path: string,
+  body?: unknown,
+) => Promise<unknown>;
 
 interface WorkdirPtyToken {
   token: string;
@@ -385,7 +398,10 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           workdirSessions(sandbox, this.#workspaceRoot(), reserved.mountRoot),
         );
         if (flushed.exitCode !== 0 && flushed.exitCode !== WRITES_LOST_EXIT)
-          throw new Error(flushed.output);
+          throw new ClientError(
+            `The sandbox was not suspended, because its workspace is not saved yet. Try again: ${flushed.output}`,
+            "service_unavailable",
+          );
       }
       await sandbox.pause();
     });
@@ -408,23 +424,22 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "no reserved workdir sandbox to snapshot for this workspace",
         "not_found",
       );
-    const data = await closeSandbox(reserved.externalId, async () => {
-      const sandbox = await this.#reconnect(reserved.externalId);
-      await clearSessions(
-        workdirSessions(sandbox, this.#workspaceRoot(), reserved.mountRoot),
-      );
+    const { externalId, mountRoot } = reserved;
+    const sandbox = await this.#client.sandboxes.get(externalId);
 
-      return (await sandbox.snapshot()) as Record<string, unknown>;
-    });
-    const snapshotId = configString(data.id) ?? configString(data.snapshot_id);
-    if (!snapshotId) throw new Error("workdir snapshot did not return an id");
-    const externalImageId =
-      configString(data.image_id) ?? configString(data.image);
-
-    return {
-      snapshotId: snapshotId,
-      ...(externalImageId ? { externalImageId: externalImageId } : {}),
-    };
+    return await captureSandbox(
+      externalId,
+      mountRoot === undefined ? undefined : requestNamespace(request),
+      async () =>
+        workdirSessions(
+          await this.#reconnect(externalId),
+          this.#workspaceRoot(),
+          mountRoot,
+        ),
+      async () => snapshotResult(await sandbox.snapshot()),
+      (copy) =>
+        this.#client.images.delete(copy.externalImageId ?? copy.snapshotId),
+    );
   }
 
   async getInstanceInfo(
@@ -462,12 +477,16 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "sandbox",
         externalId,
         this.#config.controlPlane?.accountId,
-        async (): Promise<SandboxSessions | undefined> => {
+        async (start) => {
           await sandbox.refresh();
+          const state = mapWorkdirState(sandbox.state);
+          if (state !== "running") {
+            if (!start || state === "terminating") return undefined;
+            if (state === "error") return SANDBOX_FAILED;
+            await this.#reconnect(externalId);
+          }
 
-          return mapWorkdirState(sandbox.state) === "running"
-            ? workdirSessions(sandbox, this.#workspaceRoot(), mountRoot)
-            : undefined;
+          return workdirSessions(sandbox, this.#workspaceRoot(), mountRoot);
         },
         async (): Promise<void> => {
           // workdir keeps the record of a deleted sandbox and refuses a second delete.
@@ -613,6 +632,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         resolveSandboxLifecycle(this.#config.lifecycle),
         reserved.claimedAt,
       );
+    if (expired || !reserved) assertNamesWorkspace(request, ns);
     if (expired) {
       // Not caught: a failed delete would leak the old sandbox once the new one claims the key.
       await this.release({
@@ -649,6 +669,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       } catch (error) {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
         if (!isSandboxGoneError(error)) throw error;
+        assertNamesWorkspace(request, ns);
         await this.release({
           namespace: request.namespace,
           reservationKey: ns,
@@ -797,6 +818,8 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 function workdirConnection(config: SandboxExecutorConfig): {
   baseUrl: string;
   apiKey: string;
+  // The account named the host, not the operator, so only a public address may answer.
+  customHost: boolean;
 } {
   const options = config.options ?? {};
   const customBaseUrl = configString(options.workdirUrl);
@@ -819,6 +842,7 @@ function workdirConnection(config: SandboxExecutorConfig): {
   return {
     baseUrl: baseUrl,
     apiKey: customApiKey ?? optionalEnv("WORKDIR_API_KEY") ?? "",
+    customHost: customBaseUrl !== undefined,
   };
 }
 
@@ -826,11 +850,11 @@ function workdirConnection(config: SandboxExecutorConfig): {
 export async function workdirTerminalTarget(
   config: SandboxExecutorConfig,
   externalId: string,
-): Promise<{ url: string; authorization: string }> {
-  const { baseUrl, apiKey } = workdirConnection(config);
+): Promise<Pick<TerminalTicket, "url" | "authorization" | "customHost">> {
+  const { baseUrl, apiKey, customHost } = workdirConnection(config);
   const sandboxUrl = `${stripTrailingSlashes(baseUrl)}/v1/sandboxes/${encodeURIComponent(externalId)}`;
   const response = await inSandbox(externalId, () =>
-    fetch(`${sandboxUrl}/pty-token`, {
+    (customHost ? publicHostFetch : fetch)(`${sandboxUrl}/pty-token`, {
       method: "POST",
       headers: { authorization: `Bearer ${apiKey}` },
       redirect: "manual",
@@ -858,16 +882,44 @@ export async function workdirTerminalTarget(
   return {
     url: `${sandboxUrl.replace(/^http/, "ws")}/pty`,
     authorization: `Bearer ${minted.token}`,
+    ...(customHost ? { customHost: true } : {}),
   };
 }
 
 function workdirClient(config: SandboxExecutorConfig): Client {
-  const { baseUrl, apiKey } = workdirConnection(config);
+  const { baseUrl, apiKey, customHost } = workdirConnection(config);
+  const client = new Client(baseUrl, apiKey);
+  if (customHost) {
+    // The SDK takes no fetch: this is its own request over `publicHostFetch`.
+    const http: { request: WorkdirHttpRequest } = client["http"];
+    http.request = async (method, path, body): Promise<unknown> => {
+      const response = await publicHostFetch(
+        `${stripTrailingSlashes(baseUrl)}${path}`,
+        {
+          method: method,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      const text = await response.text();
+      if (response.ok) return text ? JSON.parse(text) : {};
+      const { error } = JSON.parse(text || "{}") as WorkdirErrorBody;
 
-  return new Client(baseUrl, apiKey);
+      throw new SandboxError(
+        response.status,
+        error?.code ?? "error",
+        error?.message ?? text,
+      );
+    };
+  }
+
+  return client;
 }
 
-// A workspace sandbox always reaches the Byeol server it mounts from.
+// A workspace sandbox always reaches the file server it mounts from.
 function workdirNetwork(
   network: SandboxNetworkConfig | undefined,
   mounts: boolean,
@@ -876,15 +928,15 @@ function workdirNetwork(
   if (network.mode === "allow-all") return { egress: "default" };
   const listed: Omit<SandboxNetworkConfig, "mode"> =
     network.mode === "deny-all" ? {} : network;
-  const byeol = mounts ? byeolMountHost() : undefined;
+  const fileSystem = mounts ? fileSystemMountHost() : undefined;
   const domains = [
     ...(listed.allowDomains ?? []),
-    ...(byeol && !byeol.ip ? [byeol.host] : []),
+    ...(fileSystem && !fileSystem.ip ? [fileSystem.host] : []),
   ];
   const allow = [
     ...domains.map((value) => ({ type: "domain", value: value })),
     ...(listed.allowCidrs ?? []),
-    ...(byeol?.ip ? [byeolHostCidr(byeol)] : []),
+    ...(fileSystem?.ip ? [fileSystemHostCidr(fileSystem)] : []),
   ];
   if (allow.length === 0) return { egress: "none" };
 
@@ -939,6 +991,18 @@ function resumeWithClock(sandbox: Sandbox): Promise<void> {
 
 function clockScript(): string {
   return `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`;
+}
+
+function snapshotResult(data: Record<string, unknown>): SandboxSnapshotResult {
+  const snapshotId = configString(data.id) ?? configString(data.snapshot_id);
+  if (!snapshotId) throw new Error("workdir snapshot did not return an id");
+  const externalImageId =
+    configString(data.image_id) ?? configString(data.image);
+
+  return {
+    snapshotId: snapshotId,
+    ...(externalImageId ? { externalImageId: externalImageId } : {}),
+  };
 }
 
 // `mountRoot` is set for a sandbox made for a workspace, whatever root the config names now.

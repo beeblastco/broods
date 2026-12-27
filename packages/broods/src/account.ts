@@ -39,7 +39,7 @@ import type {
   ConnectionStartResult,
   ConnectionType,
 } from "../../convex/model/connections.ts";
-import type { ByeolDiskSummary } from "../../convex/model/byeol.ts";
+import type { FileSystemDiskSummary } from "../../convex/model/fileSystem.ts";
 
 export { BroodsApiError };
 
@@ -128,7 +128,7 @@ export interface AccountWorkspace {
   status?: WorkspaceStatus | null;
 }
 
-export type WorkspaceStatus = ByeolDiskSummary;
+export type WorkspaceStatus = FileSystemDiskSummary;
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -174,7 +174,7 @@ export interface WorkspaceMountToken {
   revokedAt?: number;
 }
 
-/** The token is shown once; `server` and `tls` are what `byeol mount` dials. */
+/** The token is shown once; `server` and `tls` are what `file-system mount` dials. */
 export interface CreatedWorkspaceMountToken extends WorkspaceMountToken {
   token: string;
   server: string;
@@ -1475,21 +1475,22 @@ export class BroodsAccountClient {
     return result.results;
   }
 
+  /** A link to one file that anyone holding it can download for five minutes. Null when missing. */
   async getWorkspaceFileUrl(
     workspaceId: string,
     path: string,
   ): Promise<string | null> {
     const query = `?path=${encodeURIComponent(path)}`;
-    const result = await this.request<{ url: string }>(
+    const result = await this.request<{ downloadPath: string }>(
       "GET",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/files${query}`,
     );
 
-    return result?.url ?? null;
+    return result ? `${this.baseUrl}${result.downloadPath}` : null;
   }
 
   /**
-   * A token that mounts the workspace from any machine with `byeol mount`, read-write or
+   * A token that mounts the workspace from any machine with `file-system mount`, read-write or
    * read-only, for up to 24 hours (the default). Off unless the deployment opens its mount
    * address to outside clients. A role needs `workspaces:read`, and write too for read-write.
    */

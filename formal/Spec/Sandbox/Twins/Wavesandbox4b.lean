@@ -59,6 +59,7 @@ private def ignoring (fn : String) (args : List Json) : Prog Unit := do
 /-- The `try`/`catch` of a provider's release: only a gone sandbox is forgotten. -/
 private def goneOr (body : Prog Unit) : Prog Unit :=
   Prog.catchFail body fun error => do
+    if !undef (field error "$unsupported") then return ← Prog.fail error
     let gone ← Prog.effect "isSandboxGoneError" [error]
     if truthy gone then pure () else Prog.fail error
 
@@ -133,7 +134,7 @@ private def workdirResume (call : Json) : Prog Json := do
   return sandbox
 
 /-- `WorkdirSandboxExecutor.release`: the state is read again once no command can start the sandbox, and
-a running one's mounts are saved before the delete. -/
+its mounts are saved before the delete, a stopped one started for it. -/
 private def workdirRelease (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
@@ -147,11 +148,14 @@ private def workdirRelease (call : Json) : Prog Json := do
     let _ ← Wavesandbox4a.deletesSaved
       [Wavesandbox4a.withKeyAndRoot request key (field target "mountRoot"), jsStr "sandbox", externalId,
         accountOf cfg] sandbox
-      (do
+      (fun start => do
         let fresh ← Prog.effect "sandbox.refresh"
-        if (← Prog.effect "mapWorkdirState" [workdirState fresh]) == jsStr "running" then
-          let _ ← Prog.effect "workdirSessions"
-            [fresh, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
+        let state ← Prog.effect "mapWorkdirState" [workdirState fresh]
+        if state != jsStr "running" then
+          if !start || state == jsStr "terminating" || state == jsStr "error" then return fresh
+          return ← Prog.unsupported "L33 hides how the private reconnect of a stopped sandbox ends"
+        let _ ← Prog.effect "workdirSessions"
+          [fresh, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
         return fresh)
       fun last => do
         if (← Prog.effect "mapWorkdirState" [workdirState last]) != jsStr "terminating" then
@@ -178,6 +182,12 @@ private def sessionGetPortUrl (call : Json) : Prog Json := do
   let previewKey := sessionField call "previewKey"
   if !truthy previewKey then return ← fail "Workdir Harness port exposure requires an API key"
   let exposed ← Prog.effect "this.#sandbox.exposePort" [field options "port"]
+  if truthy (sessionField call "customHost") then
+    let _ ← Prog.effect "assertPublicHttpsUrl" [exposed, jsStr "The workdir port URL"]
+    if field options "protocol" == jsStr "http" then
+      return ← fail "A port of the account's own workdir host needs TLS"
+    let authority := (((str exposed).splitOn "://").getD 1 "").splitOn "/" |>.headD ""
+    let _ ← Prog.effect "publicHostAddress" [jsStr ((authority.splitOn ":").headD "")]
   let parts := (str exposed).splitOn "://"
   match parts with
   | [scheme, rest] =>
@@ -208,6 +218,8 @@ private def driverSession (call : Json) (sandbox : Json) : Prog Json := do
   let opts := driverOptions call
   let env ← Prog.effect "stringRecord" [field (field opts "config") "envVars"]
   let previewKey ← Prog.effect "workdirPreviewKey" [field opts "config"]
+  let customUrl ← Prog.effect "configString"
+    [field (field (field opts "config") "options") "workdirUrl"]
   let dir := field opts "defaultWorkingDirectory"
   let ports := field opts "ports"
   Prog.effect "new WorkdirHarnessSession" [obj
@@ -216,7 +228,7 @@ private def driverSession (call : Json) (sandbox : Json) : Prog Json := do
      ("description", jsStr ("Broods Workdir sandbox " ++ str (field sandbox "id"))),
      ("defaultWorkingDirectory", if nullish dir then jsStr "/workspace" else dir),
      ("env", env), ("ports", if nullish ports then .arr #[] else ports),
-     ("previewKey", previewKey), ("shared", toJson (field opts "shared" == toJson true))]]
+     ("previewKey", previewKey), ("customHost", toJson (!undef customUrl)), ("shared", toJson (field opts "shared" == toJson true))]]
 
 private def optionalSignal (options : Json) : List (String × Json) :=
   if truthy (field options "abortSignal") then [("abortSignal", field options "abortSignal")] else []
@@ -464,7 +476,7 @@ private def workerMeter (cfg request duration : Json) : Prog Unit := do
 
 private def minNat (a b : Nat) : Nat := if a < b then a else b
 
-/-- `#workspace`: the Worker reaches the disk through core's `/v1/byeol` pass-through, with a token
+/-- `#workspace`: the Worker reaches the disk through core's `/v1/file-system` pass-through, with a token
 that lasts as long as the call can. -/
 private def workerWorkspace (id : String) (cfg request cwd : Json) (timeoutMs : Nat) :
     Prog (Option Json) := do
@@ -478,11 +490,11 @@ private def workerWorkspace (id : String) (cfg request cwd : Json) (timeoutMs : 
     Prog.throwError "Error" "A worker sandbox's workspace needs the run's account"
   let attribution ← Prog.effect "mountAttribution" [cfg, request]
   let ttl := (timeoutMs + 15000 + 999) / 1000
-  let minted ← Prog.effect "byeolDiskToken"
+  let minted ← Prog.effect "fileSystemDiskToken"
     [field cfg "storage", ns, toJson ttl,
      Json.mkObj [("aud", jsStr "files"), ("account", account), ("sub", jsStr id)], attribution]
   return some (Json.mkObj
-    [("path", cwd), ("url", jsStr s!"{str baseUrl}/v1/byeol"),
+    [("path", cwd), ("url", jsStr s!"{str baseUrl}/v1/file-system"),
      ("disk", field minted "disk"), ("token", field minted "token")])
 
 /-- `#exec`. A Worker answer of 409, 413 or 500 (`RAN_STATUSES`) means the isolate ran, so it is
@@ -531,6 +543,9 @@ private def workerRun (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let startedAt ← Prog.effect "Date.now"
   let key ← Prog.effect "sandboxReservationKey" [request, cfg]
+  if truthy key then
+    let _ ← Prog.effect "assertNamesWorkspace" [request, key,
+      jsStr "A worker sandbox has its workspace only while a command of its agent runs, so only its agent can run one"]
   let reserved ←
     if field cfg "persistent" == toJson true && !undef key then
       Prog.effect "reservePlatformSandbox" [jsStr "worker", accountOf cfg, key]
@@ -575,7 +590,7 @@ private def e2bAcquire (cfg request : Json) : Prog Json := do
         (do
           let options ← Prog.effect "e2bApiOptions" [cfg]
           let sandbox ← Prog.effect "Sandbox.connect" [externalId, options]
-          ignoring "saveSandboxInstance" [jsStr "e2b", ns, externalId, accountOf cfg]
+          Prog.spawn "saveSandboxInstance" [jsStr "e2b", ns, externalId, accountOf cfg]
           Prog.spawn "queueMirrorUpsert"
             [Tools.mirrorUpsert plane (jsStr "e2b") ns externalId (field request "metadata") none]
           pure (some sandbox))
@@ -713,7 +728,7 @@ def twins : List Spec.Twin :=
    Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.snapshot") e2bSnapshot,
    Twin.traced (sandboxSource "workdir-executor" "WorkdirSandboxExecutor.resumeHarnessReservation") workdirResume,
    Twin.traced (sandboxSource "workdir-executor" "WorkdirSandboxExecutor.release") workdirRelease,
-   Twin.traced (sandboxSource "byeol-session" "withFullNote")
+   Twin.traced (sandboxSource "file-system-session" "withFullNote")
      (fun call => pure (jsStr (Tools.withFullNote (str (Twin.callArg call 0))))),
    Twin.traced (sandboxSource "workdir-harness-driver" "workdirError") workdirError,
    Twin.traced (sandboxSource "workdir-harness-driver" "WorkdirHarnessSession.stop")

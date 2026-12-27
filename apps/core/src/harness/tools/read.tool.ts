@@ -10,12 +10,12 @@ import {
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import { ByeolFileTooLargeError } from "@broods/convex/model/byeol";
+import { FileSystemFileTooLargeError } from "@broods/convex/model/fileSystem";
 import { contentTypeForPath } from "../../shared/media-types.ts";
 import { acceptsNativeMedia } from "../channel-media.ts";
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
 import type { AgentConfig } from "../../shared/domain/agent-config.ts";
-import { tellNotice } from "../sandbox/byeol-session.ts";
+import { tellNotice } from "../sandbox/file-system-session.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import {
   transcribeAudio,
@@ -132,7 +132,7 @@ async function spokenContents(
   // Unreadable: the line reader reports the missing file in the agent's usual words.
   const bytes = await workspaceMediaBytes(ws, rel).catch(
     (cause: unknown): undefined => {
-      if (cause instanceof ByeolFileTooLargeError) {
+      if (cause instanceof FileSystemFileTooLargeError) {
         toolError(
           `Error: ${rel} is over the ${cause.maxBytes / 1024 / 1024} MB of audio the read tool transcribes`,
         );

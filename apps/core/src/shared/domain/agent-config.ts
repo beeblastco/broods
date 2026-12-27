@@ -208,7 +208,9 @@ export interface AgentProviderSettings {
 export interface AgentWorkspaceRef {
   name: string;
   workspaceId: string;
-  /** Unset inherits the default; `null` is read-only, read through Byeol without a mount. */
+  /**
+   * Unset inherits the default; `null` is read-only, read through the file system without a mount.
+   */
   sandbox?: string | null;
 }
 

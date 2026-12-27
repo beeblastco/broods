@@ -4,6 +4,7 @@ import {
   CreateMicrovmImageCommand,
   CreateMicrovmShellAuthTokenCommand,
   GetMicrovmCommand,
+  type GetMicrovmCommandOutput,
   GetMicrovmImageCommand,
   GetMicrovmImageVersionCommand,
   LambdaMicrovms,
@@ -56,11 +57,11 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  byeolMountTarget,
+  fileSystemMountTarget,
   MOUNT_TOKEN_REWRITE_SECONDS,
   revokeSandboxTokens,
-  type ByeolMountTarget,
-} from "./byeol-mount.ts";
+  type FileSystemMountTarget,
+} from "./file-system-mount.ts";
 import {
   closeSandbox,
   inSandbox,
@@ -70,7 +71,7 @@ import {
   type ShellResult,
   toldNotice,
   type WorkspaceNotice,
-} from "./byeol-session.ts";
+} from "./file-system-session.ts";
 import { snapshotCapture } from "./microvm-snapshot.ts";
 import { deleteSaved, releaseTarget } from "./release-drain.ts";
 import { mountAttribution } from "./s3-mount.ts";
@@ -101,6 +102,7 @@ import {
   queueMirrorWrite,
 } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   assertSnapshotBootable,
   configuredSandboxSpecs,
   configString,
@@ -146,7 +148,7 @@ const LOG_STREAM_MAC_LENGTH = 16;
 // a push rewrites that file as often as a mount script would, so a VM in use stays ahead of expiry.
 const MOUNT_TOKEN_REFRESH_MS = MOUNT_TOKEN_REWRITE_SECONDS * 1000;
 const MOUNT_TOKEN_PATH = "/workspace/token";
-// Over what ending one mount takes: stopping its users and `SESSION_WAIT_SECONDS`.
+// Over what the image waits: 33 s for a command that still mounts, then 30 s for the save.
 const DRAIN_TIMEOUT_SECONDS = 70;
 
 const MOUNT_ASSERT_BUDGET_MS = 30_000;
@@ -778,13 +780,13 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       PROVIDER,
       microvmId,
       this.#config.controlPlane?.accountId,
-      () => this.#runningSessions(microvmId, mounts),
+      (start) => this.#runningSessions(microvmId, mounts, start),
       async (): Promise<void> => {
         if (!(await this.#terminate(microvmId)))
           throw new Error(`failed to terminate MicroVM ${microvmId}`);
       },
     );
-    // Last: the image's /terminate hook may still ship for longer than Byeol then allows.
+    // Last: the image's /terminate hook may still ship for longer than the file server then allows.
     if (mountSub)
       await revokeSandboxTokens(
         request.namespace ?? keyNamespace(key),
@@ -990,6 +992,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         // Recreate only a VM gone for good. Replacing a still-allocated (e.g. suspended) one
         // leaks it and burns the MicroVM memory quota until nothing can launch.
         if (!isSandboxGoneError(error)) throw error;
+        assertNamesWorkspace(request, key);
         await deleteSandboxInstance(
           PROVIDER,
           key,
@@ -1004,6 +1007,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
             ),
           );
       }
+    } else {
+      assertNamesWorkspace(request, key);
     }
     const created = await this.#runMicrovm(request);
     try {
@@ -1081,8 +1086,6 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     return entry;
   }
 
-  // A resumed VM is not polled to RUNNING: its endpoint outlives suspend and #exec retries the
-  // proxy's 502/503 while it restores. Only a record with no endpoint waits.
   async #reconnect(
     reserved: SandboxReservationRecord,
     reservationKey: string,
@@ -1101,24 +1104,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         `MicroVM ${microvmId} runs ${info.imageArn}, not the sandbox's image`,
       );
     }
-    if (info.state === "SUSPENDED" || info.state === "SUSPENDING") {
-      await this.#client.send(
-        new ResumeMicrovmCommand({ microvmIdentifier: microvmId }),
-      );
-      const deadline = Date.now() + WARMUP_BUDGET_MS;
-      let wait = WARMUP_RETRY_MIN_DELAY_MS;
-      while (
-        !info.endpoint &&
-        !isTerminalMicrovmState(info.state) &&
-        Date.now() < deadline
-      ) {
-        await Bun.sleep(wait);
-        wait = Math.min(wait * 2, WARMUP_RETRY_MAX_DELAY_MS);
-        info = await this.#client.send(
-          new GetMicrovmCommand({ microvmIdentifier: microvmId }),
-        );
-      }
-    }
+    if (isSuspendedMicrovmState(info.state))
+      info = await this.#resumed(microvmId, info);
     // GetMicrovm still answers for a terminal VM; re-checked as one can end while we wait.
     if (isTerminalMicrovmState(info.state)) {
       throw new MicrovmGoneError(`MicroVM ${microvmId} is ${info.state}`);
@@ -1168,8 +1155,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     }
   }
 
-  // Its mount keeps the `sub` made here for as long as the VM lives: Byeol takes a mount that
-  // comes back under another one for a new writer, and drops what it had not shipped.
+  // Its mount keeps the `sub` made here for as long as the VM lives: the file server takes a mount
+  // that comes back under another one for a new writer, and drops what it had not shipped.
   async #runMicrovm(
     request: SandboxRunRequest,
   ): Promise<MicrovmTarget & { logStream: string }> {
@@ -1250,7 +1237,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
             MAX_MICROVM_DURATION_SECONDS,
           )
         : Math.min(request.timeoutSeconds + 60, MAX_MICROVM_DURATION_SECONDS),
-      ...this.#networkConnectors(persistent),
+      ...this.#networkConnectors(persistent, Boolean(runHookPayload)),
       ...(runHookPayload ? { runHookPayload: runHookPayload } : {}),
     };
   }
@@ -1276,7 +1263,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     return `${name}/${mac}`;
   }
 
-  // The image's `/run` hook mounts the disk on this token; core's Byeol secrets never reach the VM.
+  // The image's `/run` hook mounts the disk on this token; core's file server secrets never reach
+  // the VM.
   async #runHookPayload(
     request: SandboxRunRequest,
     mountSub: string | undefined,
@@ -1287,7 +1275,11 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       workspace: {
         namespace: localNamespace(request),
         root: this.#workspaceRoot(),
-        byeol: await this.#mountTarget(request.namespace, request, mountSub),
+        fileSystem: await this.#mountTarget(
+          request.namespace,
+          request,
+          mountSub,
+        ),
       },
     });
   }
@@ -1296,19 +1288,33 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     namespace: string,
     request: SandboxRunRequest,
     sub: string,
-  ): Promise<ByeolMountTarget> {
-    return byeolMountTarget(
+  ): Promise<FileSystemMountTarget> {
+    return fileSystemMountTarget(
       this.#config.storage,
       namespace,
       mountAttribution(this.#config, request),
       sub,
+      { address: this.#closedRoute()?.address },
     );
+  }
+
+  // The deployment's closed network that reaches the file server and nothing else, and the server's
+  // address there. An open sandbox has no use for it.
+  #closedRoute(): { connector: string; address: string } | undefined {
+    if (this.#config.network?.mode === "allow-all") return undefined;
+    const connector = optionalEnv("MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN");
+    const address = optionalEnv("FILE_SYSTEM_CLOSED_MOUNT_ADDRESS");
+
+    return connector && address
+      ? { connector: connector, address: address }
+      : undefined;
   }
 
   // Fail closed without the egress connector: the service default is open internet. Connectors
   // are fixed at RunMicrovm, so a reserved VM takes SHELL_INGRESS up front for the terminal.
   #networkConnectors(
     persistent: boolean,
+    mounts: boolean,
   ): Pick<
     RunMicrovmRequest,
     "egressNetworkConnectors" | "ingressNetworkConnectors"
@@ -1324,7 +1330,9 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       : {};
     const network = this.#config.network ?? { mode: "deny-all" as const };
     if (network.mode === "allow-all") return ingress;
-    const egress = optionalEnv("MICROVM_EGRESS_NETWORK_CONNECTOR_ARN");
+    const egress =
+      (mounts && this.#closedRoute()?.connector) ||
+      optionalEnv("MICROVM_EGRESS_NETWORK_CONNECTOR_ARN");
     if (!egress) {
       throw new Error(
         `MicroVM sandbox cannot enforce ${network.mode} egress without MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`,
@@ -1342,12 +1350,14 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     return { ...ingress, egressNetworkConnectors: [egress] };
   }
 
-  // The closed egress connector may have no route to Byeol, which the guest sees as a dead mount.
+  // A closed network without a working route to the file server is a dead mount to the guest.
   #closedNetworkHint(): string {
     const mode = this.#config.network?.mode ?? "deny-all";
 
-    return mode === "allow-all"
-      ? ""
+    if (mode === "allow-all") return "";
+
+    return this.#closedRoute()
+      ? `. This sandbox's network (${mode}) reaches the workspace file server only over the deployment's closed network, which its operator should check: until it works, use network: { mode: "allow-all" } or another sandbox provider`
       : `. This sandbox's network (${mode}) may have no way to the workspace file server: use network: { mode: "allow-all" } or another sandbox provider`;
   }
 
@@ -1646,7 +1656,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     }
 
     throw new Error(
-      `MicroVM workspace mount is not live at ${workDir}; the sandbox would write to local disk instead of its Byeol disk${this.#closedNetworkHint()}`,
+      `MicroVM workspace mount is not live at ${workDir}; the sandbox would write to local disk instead of its file system disk${this.#closedNetworkHint()}`,
     );
   }
 
@@ -1867,27 +1877,60 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     };
   }
 
-  // Nothing for a VM that is gone, or suspended: its /suspend hook shipped what the mount held.
+  // Nothing for a VM that is gone. A suspended one is resumed when `start`: Lambda does not say
+  // whether its /suspend hook saved what the mount held.
   async #runningSessions(
     microvmId: string,
     mounts: ReservedMounts,
+    start: boolean,
   ): Promise<SandboxSessions | undefined> {
     try {
-      const info = await this.#client.send(
+      let info = await this.#client.send(
         new GetMicrovmCommand({ microvmIdentifier: microvmId }),
       );
+      if (isSuspendedMicrovmState(info.state) && start)
+        info = await this.#resumed(microvmId, info);
+      else if (info.state !== "RUNNING") return undefined;
+      if (isTerminalMicrovmState(info.state)) return undefined;
+      if (!info.endpoint)
+        throw new Error(`MicroVM ${microvmId} has no endpoint`);
 
-      return info.state === "RUNNING" && info.endpoint
-        ? this.#sessions({
-            microvmId: microvmId,
-            endpoint: info.endpoint,
-            mountRoot: this.#mountRoot(mounts),
-          })
-        : undefined;
+      return this.#sessions({
+        microvmId: microvmId,
+        endpoint: info.endpoint,
+        mountRoot: this.#mountRoot(mounts),
+      });
     } catch (error) {
       if (isSandboxGoneError(error)) return undefined;
       throw error;
     }
+  }
+
+  // A resumed VM is not polled to RUNNING: its endpoint outlives suspend and #exec retries the
+  // proxy's 502/503 while it restores. Only a record with no endpoint waits.
+  async #resumed(
+    microvmId: string,
+    suspended: GetMicrovmCommandOutput,
+  ): Promise<GetMicrovmCommandOutput> {
+    await this.#client.send(
+      new ResumeMicrovmCommand({ microvmIdentifier: microvmId }),
+    );
+    let info = suspended;
+    const deadline = Date.now() + WARMUP_BUDGET_MS;
+    let wait = WARMUP_RETRY_MIN_DELAY_MS;
+    while (
+      !info.endpoint &&
+      !isTerminalMicrovmState(info.state) &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(wait);
+      wait = Math.min(wait * 2, WARMUP_RETRY_MAX_DELAY_MS);
+      info = await this.#client.send(
+        new GetMicrovmCommand({ microvmIdentifier: microvmId }),
+      );
+    }
+
+    return info;
   }
 
   // Ends a VM on another image. False for one that cannot save its writes, or whose command goes
@@ -1907,7 +1950,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         PROVIDER,
         microvmId,
         this.#config.controlPlane?.accountId,
-        () => this.#runningSessions(microvmId, mounts),
+        (start) => this.#runningSessions(microvmId, mounts, start),
         async (): Promise<void> => {
           await this.#terminate(microvmId);
         },
@@ -2024,6 +2067,10 @@ function evictToCap<T extends { expiresAt: number }>(
 // HOME and TMPDIR for an exec the guest would otherwise give a throwaway home.
 function homeEnv(home: string | undefined): Record<string, string> {
   return home ? { HOME: home, TMPDIR: "/tmp" } : {};
+}
+
+function isSuspendedMicrovmState(state: MicrovmState | undefined): boolean {
+  return state === "SUSPENDED" || state === "SUSPENDING";
 }
 
 function isTerminalMicrovmState(state: MicrovmState | undefined): boolean {

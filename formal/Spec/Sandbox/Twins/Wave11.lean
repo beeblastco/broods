@@ -371,11 +371,15 @@ private def release (call : Json) : Prog Json := do
         let _ ← Wavesandbox4a.deletesSaved
           [Wavesandbox4a.withKeyAndRoot request key (field target "mountRoot"), daytona, externalId,
             accountOf cfg] sandbox
-          (do
+          (fun start => do
             let now ← Prog.effect "client.get" [externalId]
-            if field now "state" == jsStr "started" then
-              let _ ← Prog.effect "daytonaSessions"
-                [now, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
+            let state := field now "state"
+            if state != jsStr "started" && (!start ||
+                [jsStr "destroying", jsStr "destroyed", jsStr "error"].contains state) then return now
+            if state != jsStr "started" then
+              return ← Prog.unsupported "L33 hides how the private reconnect of a stopped sandbox ends"
+            let _ ← Prog.effect "daytonaSessions"
+              [now, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
             return now)
           fun _ => do
             let _ ← Prog.effect "client.delete" [externalId])
@@ -390,13 +394,9 @@ private def release (call : Json) : Prog Json := do
 /-- `SNAPSHOT_TIMEOUT_SECONDS`. -/
 private def snapshotTimeoutSeconds : Nat := 300
 
-/-- `snapshot`'s capture: every mount is saved and cleared from the disk, then the image is taken. -/
-private def capture (cfg sandbox mountRoot name : Json) : Prog Unit := do
-  let sessions ← Prog.effect "daytonaSessions"
-    [sandbox, jsStr (Wavesandbox4a.rootInCallback cfg), mountRoot]
-  let _ ← Prog.effect "clearSessions" [sessions]
+/-- `snapshot`'s capture: the image is taken, and deleted when it does not become ready. -/
+private def capture (name : Json) : Prog Unit := do
   let image ← Prog.effect "sandbox.captureImage" [Json.mkObj [("name", name)]]
-  let _ ← Prog.effect "daytonaClient" [cfg]
   let read ← Prog.attempt "client.images .get"
     [field image "id",
      Json.mkObj [("wait", jsStr "ready"), ("timeoutSeconds", toJson snapshotTimeoutSeconds)]]
@@ -421,7 +421,15 @@ private def snapshot (call : Json) : Prog Json := do
   let uuid ← Prog.effect "randomUUID"
   let name := jsStr ("broods-" ++ str uuid)
   let (sandbox, _, mountRoot) ← reserved cfg (Twin.callArg call 0)
-  let _ ← Wavesandbox4a.runsLast "closeSandbox" [field sandbox "id"] (capture cfg sandbox mountRoot name)
+  let _ ← Prog.effect "daytonaClient" [cfg]
+  let _ ← Wavesandbox4a.capturesSandbox (field sandbox "id")
+    (← Wavesandbox4a.capturedWorkspace (Twin.callArg call 0) mountRoot)
+    (do
+      let _ ← Prog.effect "daytonaSessions"
+        [sandbox, jsStr (Wavesandbox4a.rootInCallback cfg), mountRoot])
+    (capture name)
+    (fun imageId => do
+      let _ ← Prog.effect "client.images.delete" [imageId]) "capture"
   return Json.mkObj [("snapshotId", name)]
 
 /-- `#jobContext`. -/
@@ -468,49 +476,13 @@ private def wdStopJob (call : Json) : Prog Json := do
   let stdout ← wdShell script
   Prog.effect "parseJobStatus" [field request "jobId", stdout]
 
-private def cfSource (name : String) : String :=
-  "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor." ++ name
-
-private def cfLabel : Json := jsStr "cloudflare sandbox bridge"
-
-/-- `CLOUDFLARE_INSTANCE_TYPES[size].name`. -/
-private def cfInstance : String → Option String
-  | "tiny" | "xsmall" => some "standard-1"
-  | "small" => some "standard-2"
-  | "medium" => some "standard-3"
-  | "large" => some "standard-4"
-  | _ => none
-
-/-- `#exec` for the warm-up command: reserved, 30 second timeout, 1 KiB of output. -/
-private def cfWarmExec (cfg id : Json) : Prog Unit := do
-  let connection ← Prog.effect "cloudflareConnection"
-  let env ← Prog.effect "mergeSandboxEnv" [field cfg "envVars"]
-  let lifecycle ← Prog.effect "resolveSandboxLifecycle" [field cfg "lifecycle"]
-  let size := match field cfg "size" with
-    | .str name => name
-    | _ => "xsmall"
-  let instanceName ← match cfInstance size with
-    | some name => pure name
-    | none => Prog.unsupported "an unknown size"
-  let _ ← Prog.effect "callPlatformWorker"
-    [connection, cfLabel, jsStr s!"/v1/sandboxes/{str id}/exec", jsStr "POST",
-     Json.mkObj
-       [("argv", .arr #[jsStr "true"]), ("env", env), ("timeoutMs", toJson (30000 : Nat)),
-        ("outputLimitBytes", toJson (1024 : Nat)),
-        ("idleTimeoutSeconds", field lifecycle "idleTimeoutSeconds"),
-        ("enableInternet", toJson (field (field cfg "network") "mode" == jsStr "allow-all")),
-        ("instance", jsStr instanceName)],
-     toJson (90000 : Nat)]
-  let text ← Prog.effect "response.text"
-  let _ ← Prog.effect "parseExecResponse" [text, cfLabel]
-
 private def source (name : String) : String :=
   "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor." ++ name
 
 private def wdSource (name : String) : String :=
   "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor." ++ name
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (source "jobStatus") jobStatus,
    Twin.traced (source "jobLogs") jobLogs,

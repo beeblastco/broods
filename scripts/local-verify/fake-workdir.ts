@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { sandboxByeolEnv, unmountWorkspace } from "./harness.ts";
+import { sandboxFileSystemEnv, unmountWorkspace } from "./harness.ts";
 
 export interface FakeWorkdir {
   /** Each sandbox by id. A deleted one stays. */
@@ -14,14 +14,14 @@ export interface FakeWorkdir {
   ran: { cmd: string; exit_code: number; stdout: string; stderr: string }[];
   /** The folder sandboxes keep their workspaces under. */
   root: string;
-  /** Set while the image of every sandbox has no byeol. */
-  withoutByeol: boolean;
+  /** Set while the image of every sandbox has no file-system. */
+  withoutFileSystem: boolean;
   stop: () => void;
 }
 
 export function startFakeWorkdir(
   port: number,
-  byeolBin: string,
+  fileSystemBin: string,
   mounts: () => string[],
 ): FakeWorkdir {
   const root = mkdtempSync(join(tmpdir(), "broods-workdir-"));
@@ -29,7 +29,7 @@ export function startFakeWorkdir(
     sandboxes: new Map(),
     ran: [],
     root: root,
-    withoutByeol: false,
+    withoutFileSystem: false,
     stop: (): void => {
       void server.stop(true);
       for (const mount of mounts().filter((path) => path.startsWith(root)))
@@ -52,9 +52,9 @@ export function startFakeWorkdir(
         const body = (await request.json()) as ExecBody;
         const result = await exec(
           sandbox.dir,
-          fake.withoutByeol
+          fake.withoutFileSystem
             ? { PATH: "/usr/bin:/bin" }
-            : sandboxByeolEnv(byeolBin),
+            : sandboxFileSystemEnv(fileSystemBin),
           body,
         );
         fake.ran.push({ cmd: body.cmd, ...result });

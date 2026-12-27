@@ -10,15 +10,15 @@ const { destroyed } = vi.hoisted(() => ({
   destroyed: vi.fn(async (_namespace: string): Promise<number> => 1),
 }));
 
-vi.mock("../model/byeol", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../model/byeol")>()),
-  destroyByeolWorkspace: destroyed,
+vi.mock("../model/fileSystem", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../model/fileSystem")>()),
+  destroyFileSystemWorkspace: destroyed,
 }));
 
 const modules = import.meta.glob("../**/*.ts");
 
-// An own bucket's disk goes too: Byeol forgets it, and its files stay in that bucket.
-test("project deletion drops the Byeol disks of every workspace it held", async () => {
+// An own bucket's disk goes too: the file server forgets it, and its files stay in that bucket.
+test("project deletion drops the file system disks of every workspace it held", async () => {
   vi.useFakeTimers();
 
   try {

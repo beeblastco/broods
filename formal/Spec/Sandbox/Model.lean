@@ -16,8 +16,8 @@ def providerName : Provider → String
   | .daytona => "daytona" | .vercel => "vercel" | .cloudflare => "cloudflare"
   | .worker => "worker" | .machine => "machine" | .custom => "custom"
 
-/-- packages/convex/model/sandboxProviders.ts: `byeol mount` in the shell (lambda from its image's
-`/run` hook), or Byeol's file API for worker. In `WORKSPACE_MOUNT_SANDBOX_PROVIDERS` order, which
+/-- packages/convex/model/sandboxProviders.ts: `file-system mount` in the shell (lambda from its image's
+`/run` hook), or the file server's API for worker. In `WORKSPACE_MOUNT_SANDBOX_PROVIDERS` order, which
 the hint prints. -/
 def mountProviders : List Provider :=
   [.machine, .sandbox, .daytona, .vercel, .worker, .lambda]

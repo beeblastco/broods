@@ -1,9 +1,8 @@
 import Spec.Sandbox.Twins.Wavesandbox4a
+import Spec.Sandbox.Twins.Wavesandbox8a
 import Spec.Twin
 
 /-!
-Twins for the functions listed in `.lake/worklist/assign3/sandbox3a.tsv`.
-
 The recorder cannot see `#private` fields, so a method whose effects carry `#config`, `#env`, `#shared`
 or `#reservationKey` has no twin here.
 -/
@@ -124,7 +123,7 @@ private def replaceFirst (data old new_ : String) : String :=
   | [] => data
   | first :: rest => if rest.isEmpty then data else first ++ new_ ++ old.intercalate rest
 
-/-- `editOnDisk`: the edit script's rules, run in core on the file read from Byeol. -/
+/-- `editOnDisk`: the edit script's rules, run in core on the file read from the file server. -/
 private def editOnDisk (call : Json) : Prog Json := do
   let ws := Twin.callArg call 0
   let rel := str (Twin.callArg call 1)
@@ -150,7 +149,7 @@ private def editOnDisk (call : Json) : Prog Json := do
       obj [("mode", toJson "keep"), ("ifVersion", field read "version")]] with
   | .ok _ => pure ()
   | .threw error _ =>
-    -- `ByeolChangedError`: the only refusal with this message.
+    -- `FileSystemChangedError`: the only refusal with this message.
     if str (field (field error "$error") "message") ==
         "the file changed since it was read; read it again and retry" then
       let message ← Prog.effect "changedMessage" [toJson rel]
@@ -244,7 +243,9 @@ private def workdirSuspend (call : Json) : Prog Json := do
         [sandbox, toJson root, mountRoot]]
       let code := field flushed "exitCode"
       if code != toJson (0 : Nat) && code != toJson (3 : Nat) then
-        let _ ← Prog.throwError (α := Json) "Error" (str (field flushed "output"))
+        let _ ← Prog.fail (α := Json) (← Prog.effect "new ClientError"
+          [.str s!"The sandbox was not suspended, because its workspace is not saved yet. Try again: {str (field flushed "output")}",
+            .str "service_unavailable"])
     let _ ← Prog.effect "sandbox.pause"
   return undef
 
@@ -257,11 +258,24 @@ private def workdirResume (call : Json) : Prog Json := do
 
 /-- `WorkdirSandboxExecutor.snapshot`. -/
 private def workdirSnapshot (call : Json) : Prog Json := do
-  let some _ ← reserved call
+  let some row ← reserved call
     | Prog.fail (← Prog.effect "new ClientError"
         [toJson "no reserved workdir sandbox to snapshot for this workspace", toJson "not_found"])
-  -- `#drain` decides inside it whether the capture runs, and the recording does not show that.
-  Prog.unsupported "the capture runs inside withoutMounts"
+  let mountRoot := field row "mountRoot"
+  let id := field row "externalId"
+  let sandbox ← Prog.effect "this.#client.sandboxes.get" [id]
+  Wavesandbox4a.capturesSandbox id (← Wavesandbox4a.capturedWorkspace (Twin.callArg call 0) mountRoot)
+    (do
+      if str (sandboxState sandbox) != "running" then
+        return ← Prog.unsupported "L33 hides how the private reconnect of a stopped sandbox ends"
+      let _ ← Prog.effect "workdirSessions"
+        [sandbox, toJson (Wavesandbox4a.rootInCallback (Twin.field (Twin.self call) "#config")), mountRoot])
+    (do
+      let _ ← Prog.effect "snapshotResult" [← Prog.effect "sandbox.snapshot"])
+    (fun copy => do
+      let image := field copy "externalImageId"
+      let _ ← Prog.effect "this.#client.images.delete"
+        [if isUndef image then field copy "snapshotId" else image])
 
 /-- `WorkdirSandboxExecutor.getInstanceInfo`. -/
 private def workdirInstanceInfo (call : Json) : Prog Json := do
@@ -733,12 +747,11 @@ private def workdirDriver : String := sandboxDir ++ "workdir-harness-driver.ts#W
 private def microvmDriver : String := sandboxDir ++ "microvm-harness-driver.ts#MicrovmHarnessSession."
 private def s3 : String := core ++ "shared/s3.ts#"
 private def machineSocket : String := core ++ "shared/machine-socket.ts#"
-private def utils : String := sandboxDir ++ "utils.ts#"
 private def instances : String := core ++ "shared/convex/sandbox-instances.ts#"
 private def snapshots : String := core ++ "shared/convex/sandbox-snapshots.ts#"
 private def store : String := sandboxDir ++ "instance-store.ts#"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (core ++ "harness/tools/edit.tool.ts#editOnDisk") editOnDisk,
    Twin.traced (core ++ "shared/sandbox-snapshot-builds.ts#refreshBuildingSnapshots")

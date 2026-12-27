@@ -134,6 +134,7 @@ def waitJson : Wait → Json
   | .file => toJson ["file"]
 
 def sweepJson : Sweep → Json
+  | .inUse => toJson ["status"]
   | .look b => toJson ["folders", settingText b]
   | .keys b => toJson ["keys", settingText b]
   | .list _ _ => toJson ["list"]
@@ -294,10 +295,11 @@ def vector (name : String) (settings : Proc → Settings) (old : List Object) (s
 /-- `n` answers without a fault. -/
 def answers (id n : Nat) : List Step := List.replicate n (.input (.answer id .ok))
 
-/-- A cleanup's first requests, or its next ones, without a fault. -/
+/-- The next requests of a cleanup, without a fault. -/
 def sweeps (n : Nat) : List Step := List.replicate n (.input (.sweep 0 .ok))
 
-def cleanup (f : Option Folder) (n : Nat) : List Step := .input (.cleanup 0 f) :: sweeps n
+def cleanup (f : Option Folder) (n : Nat) : List Step :=
+  .input (.cleanup 0 f) :: sweeps (if f.isSome then n + 1 else n)
 
 /-- Three tries whose delete does not go through. -/
 def failing : List Step := (List.replicate 3 (sweeps 2 ++ [.input (.sweep 0 .lost)])).flatten
@@ -327,7 +329,7 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
     ("no old file, then one", forgotten, [],
       call 0 .core [] .list ++ call 0 .core [] .mount ++ [.input (.oldPut ⟨[.name 5], 1⟩), .input (.purge [])] ++
         call 0 .core [] .mount ++ [.input (.restart .core), .input (.purge [])] ++ call 0 .core [] .mount),
-    ("Byeol without the bucket, then with it", both, all,
+    ("The file server without the bucket, then with it", both, all,
       [.input (.begin 0 .core [] .mount none)] ++ answers 0 2 ++ [.input (.answer 0 .away)] ++
         call 0 .convex [] .list ++ [.input (.purge [])] ++ [.input (.begin 0 .core [] .list none)] ++
         answers 0 3 ++ [.input (.answer 0 .away)] ++ call 0 .core [] .list (some .convex)),
@@ -369,6 +371,9 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
     ("a conversation opens again while its end runs", both, all,
       call 0 .core ending .mount ++ cleanup (some ending) 2 ++ call 0 .core ending .mount ++ sweeps 1 ++
         [.input (.purge ending)] ++ call 0 .convex ending .list ++ sweeps 1 ++ call 0 .core ending .mount),
+    ("an end that never hears who writes to its folder", both, all,
+      call 0 .core ending .mount ++ [.input (.cleanup 0 (some ending)), .input (.sweep 0 .lost)] ++
+        [.input (.cleanup 0 (some ending)), .input (.sweep 0 .late)] ++ call 0 .core ending .mount),
     ("core stops in the middle of an end", both, all,
       call 0 .core ending .mount ++ cleanup (some ending) 3 ++ [.input (.restart .core)] ++
         call 0 .core ending .mount ++ cleanup (some ending) 4),
@@ -392,6 +397,7 @@ def drainStep : Drain.Input → List (String × Json)
   | .ended e => [("op", "ended"), ("end", toJson (endText e))]
   | .delete works => [("op", "delete"), ("works", toJson works)]
   | .release r => [("op", "release"), ("discard", toJson r.discard), ("running", toJson r.running),
+      ("leaving", toJson r.leaving),
       ("root", toJson r.root), ("sub", toJson r.sub), ("canShip", toJson r.canShip), ("fresh", toJson r.fresh),
       ("marks", toJson r.marks), ("account", toJson r.account), ("owner", toJson r.owner)]
 
@@ -409,7 +415,7 @@ def randomDrain (seed : Nat) (s : Drain.State) : Drain.Input :=
   let b := next a
   let bit := fun (n odds : Nat) => pick (Nat.repeat next n b) odds != 0
   let release := Drain.Input.release {
-    discard := !bit 0 12, running := bit 1 10, root := bit 2 4, sub := bit 3 2,
+    discard := !bit 0 12, running := bit 1 4, leaving := !bit 9 12, root := bit 2 4, sub := bit 3 2,
     canShip := from_ (Nat.repeat next 4 b) [some true, some true, some true, some false, none],
     fresh := !bit 5 6, marks := bit 6 8, account := bit 7 2, owner := bit 8 4 }
   let ended := Drain.Input.ended (from_ a [.saved, .lost, .failed, .failed, .failed, .silent, .silent])

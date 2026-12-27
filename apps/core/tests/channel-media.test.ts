@@ -23,7 +23,10 @@ import {
 } from "../src/shared/media-ticket.ts";
 import { unreadableMediaNote } from "../src/shared/media-types.ts";
 import type { S3Access, S3ObjectHead } from "../src/shared/s3.ts";
-import { startFakeByeol, type FakeByeol } from "./helpers/byeol.ts";
+import {
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "./helpers/file-system.ts";
 import {
   resetStorageForTests,
   setStorageForTests,
@@ -122,7 +125,7 @@ const {
 const { startLegacyImport } = await import("../src/shared/legacy-import.ts");
 
 const ORIGINAL_ENV = { ...process.env };
-let byeol: FakeByeol;
+let fileSystem: FakeFileSystem;
 const ORIGINAL_FETCH = globalThis.fetch;
 const ACCOUNT = "acct_1";
 const PNG_BYTES = Buffer.from(
@@ -131,7 +134,7 @@ const PNG_BYTES = Buffer.from(
 );
 
 beforeEach(async () => {
-  byeol = startFakeByeol();
+  fileSystem = startFakeFileSystem();
   process.env.AWS_REGION = "us-east-1";
   process.env.FILESYSTEM_BUCKET_NAME = "filesystem-bucket";
   await startLegacyImport();
@@ -164,7 +167,7 @@ beforeEach(async () => {
 });
 
 afterEach(async (): Promise<void> => {
-  byeol.stop();
+  fileSystem.stop();
   await flushUsage();
   process.env = { ...ORIGINAL_ENV };
   globalThis.fetch = ORIGINAL_FETCH;
@@ -225,7 +228,7 @@ describe("ingestInboundAttachments", () => {
     // One copy on the workspace disk, one in the attachment store a workspace clean-up misses.
     expect(writeS3ObjectMock).toHaveBeenCalledTimes(1);
     const [[workspacePath, workspaceBody] = []] = [
-      ...(byeol.disks.get(workspace().namespace) ?? []),
+      ...(fileSystem.disks.get(workspace().namespace) ?? []),
     ];
     const [, storeKey] = writeS3ObjectMock.mock.calls[0]!;
     expect(workspacePath).toStartWith("media/");
@@ -273,7 +276,7 @@ describe("ingestInboundAttachments", () => {
 
     expect(writeS3ObjectMock).toHaveBeenCalledTimes(1);
     const [storeBucket, , , storeOptions] = writeS3ObjectMock.mock.calls[0]!;
-    expect(byeol.plain.get(workspace().namespace)).toEqual({
+    expect(fileSystem.plain.get(workspace().namespace)).toEqual({
       plain: {
         store: "s3://acme/agents",
         region: "eu-west-1",
@@ -286,7 +289,7 @@ describe("ingestInboundAttachments", () => {
       },
     });
     expect(
-      [...(byeol.disks.get(workspace().namespace)?.keys() ?? [])][0],
+      [...(fileSystem.disks.get(workspace().namespace)?.keys() ?? [])][0],
     ).toStartWith("media/");
     expect(storeBucket).toBe("filesystem-bucket");
     expect(storeOptions?.access).toBeUndefined();
@@ -810,7 +813,7 @@ describe("rehydrateStoredMedia", () => {
   // The provider refetches a prompt link on every model step, so the turn reads it once.
   it("hands the model a sealed link's bytes, read once per link", async (): Promise<void> => {
     setStorageForTests(storageWithWorkspace());
-    byeol.disks.set(
+    fileSystem.disks.set(
       workspace().namespace,
       new Map([["media/ef56/0-image-1.jpeg", new Uint8Array([1, 2, 3])]]),
     );

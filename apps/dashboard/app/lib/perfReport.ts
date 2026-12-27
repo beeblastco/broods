@@ -4,7 +4,6 @@
 const ENDPOINT = "/api/telemetry";
 // sendBeacon caps a body at ~64 KB, and a long-task storm must not beacon without limit.
 const MAX_BATCH = 32;
-const MAX_BUFFERED = 128;
 const FLUSH_DELAY_MS = 10_000;
 
 // e2e/perf fails a page over this. CI cold loads take 850 to 1000 ms (JS, then one Convex
@@ -86,7 +85,6 @@ export function reportPerf(
     at: Date.now(),
   });
 
-  if (buffer.length > MAX_BUFFERED) buffer = buffer.slice(-MAX_BUFFERED);
   if (buffer.length >= MAX_BATCH) {
     flushPerf();
 

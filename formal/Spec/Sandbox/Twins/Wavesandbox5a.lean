@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/sandbox5a.tsv`.
--/
-
 namespace Spec.Sandbox.Wavesandbox5a
 
 open Lean Spec
@@ -131,9 +127,6 @@ def resolveAgentRuntime (call : Json) : Prog Json := do
 
 private def isNullish (value : Json) : Bool :=
   isUndefined value || value == .null
-
-private def orElse (value fallback : Json) : Json :=
-  if isNullish value then fallback else value
 
 private def base64Value (c : Char) : Option Nat :=
   if 'A' ≤ c ∧ c ≤ 'Z' then some (c.toNat - 'A'.toNat)
@@ -320,7 +313,7 @@ def sandboxFetch (call : Json) : Prog Json := do
 private def bridgeSource (name : String) : String :=
   "apps/cloudflare-sandbox/src/index.ts#" ++ name
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/shared/workspaces.ts#resolveAgentRuntime" resolveAgentRuntime,
    Twin.traced (bridgeSource "readCapped") readCapped,

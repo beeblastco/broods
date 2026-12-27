@@ -12,6 +12,8 @@ const HELD_RESULT = /async_tool_(resume|read|child)hold_[0-9a-f-]{36}/;
 const DELIVERED = "CRASHPAYLOAD-";
 /** A provider key with it gets this model on every stack, and no answer from a real one. */
 export const FAKE_MODEL_KEY = "fake-model";
+// Where `fake-microvm.ts` says its VMs are; AWS serves them on https, the stand-in on its port.
+const MICROVM_ENDPOINT = /^https:\/\/([\w-]+)\.microvm\.localhost(\/.*)$/;
 const ASKED = /ASK_TOOL:(\w+):([\w+/=]+)/;
 // `ASYNC_STATUS:<ms>:<id>` reads a result after <ms>; `SUBAGENT:<agentId>:<prompt>` delegates.
 const STATUS_READ = /ASYNC_STATUS:(\d+):(async_tool_[\w-]+)/;
@@ -34,24 +36,6 @@ export interface MessagesRequest {
 
 const realFetch = globalThis.fetch;
 
-// Core's S3 reads (skills, attachments) find nothing here, so a perf turn runs with no AWS.
-// Only as the stack's preload: an importer would keep the listener open.
-if (TRACE_PATH) {
-  const emptyS3 = Bun.serve({
-    port: 0,
-    fetch: (): Response =>
-      new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 }),
-  });
-  Object.assign(process.env, {
-    AWS_ACCESS_KEY_ID: "local",
-    AWS_ENDPOINT_URL_S3: emptyS3.url.href,
-    AWS_REGION: "us-east-1",
-    AWS_SECRET_ACCESS_KEY: "local",
-    // Not DNS-safe, so the SDK addresses it by path on the local endpoint.
-    FILESYSTEM_BUCKET_NAME: "broods_local",
-  });
-}
-
 globalThis.fetch = Object.assign(
   async (
     input: string | URL | Request,
@@ -72,6 +56,12 @@ globalThis.fetch = Object.assign(
 
       return fakeModel(request);
     }
+    const vm = MICROVM_ENDPOINT.exec(url);
+    if (vm)
+      return realFetch(
+        `${process.env.AWS_ENDPOINT_URL_LAMBDA_MICROVMS}/guest/${vm[1]}${vm[2]}`,
+        init,
+      );
     if (TRACE_PATH && CONVEX_URL && url.startsWith(CONVEX_URL)) {
       const fn = /"path":"([^"]+)"/.exec(body)?.[1] ?? new URL(url).pathname;
       appendFileSync(

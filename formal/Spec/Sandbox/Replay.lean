@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Spec.Sandbox.Model
 import Spec.Sandbox.Cutover.Replay
+import Spec.Sandbox.Lifecycle.Replay
 
 namespace Spec.Sandbox.Replay
 open Lean
@@ -41,10 +42,12 @@ def rules : IO Unit := do
           ("second", toJson second), ("row", toJson s3.row), ("mirror", toJson s3.mirror),
           ("physical", toJson s3.physical)]).compress
 
-/-- `cutover <count> <length> <seed>` prints the switch to Byeol, nothing the rules above. -/
+/-- `cutover <count> <length> <seed>` prints the switch to the file server, `lifecycle` with the same a workspace's
+deletes, restores and forks, nothing the rules above. -/
 def run (args : List String) : IO Unit := do
   match args with
   | ["cutover", count, length, seed] => Cutover.Replay.run count.toNat! length.toNat! seed.toNat!
+  | ["lifecycle", count, length, seed] => Lifecycle.Replay.run count.toNat! length.toNat! seed.toNat!
   | _ => rules
 
 end Spec.Sandbox.Replay

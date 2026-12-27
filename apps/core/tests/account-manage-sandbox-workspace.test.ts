@@ -1,8 +1,21 @@
-import { sessionStdout } from "./helpers/byeol.ts";
-import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { oweNotice } from "../src/harness/sandbox/byeol-session.ts";
+import { sessionStdout } from "./helpers/file-system.ts";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
+import { oweNotice } from "../src/harness/sandbox/file-system-session.ts";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
-import { coreRequest, requestBodyText, responseJson } from "./helpers/http.ts";
+import {
+  coreRequest,
+  requestBodyText,
+  responseJson,
+  stubPublicDns,
+} from "./helpers/http.ts";
 import { resetPlanLimitsForTests } from "../src/harness/plan-limits.ts";
 import {
   getStorage,
@@ -30,8 +43,7 @@ import { workspaceNamespace } from "../src/shared/workspaces.ts";
 import { verifyTerminalToken } from "../../cloudflare-sandbox/src/terminal-token.ts";
 
 const ACCOUNT_ID = "acct_test";
-const BYEOL_URL = "https://byeol.example.com";
-const AUTH = { authorization: "Bearer bask_test" };
+const FILE_SYSTEM_URL = "https://file-system.example.com";
 const ORIGINAL_SERVICE_AUTH_SECRET = process.env.SERVICE_AUTH_SECRET;
 const ORIGINAL_ADMIN_ACCOUNT_SECRET = process.env.ADMIN_ACCOUNT_SECRET;
 const ORIGINAL_TERMINAL_TICKET_SECRET = process.env.TERMINAL_TICKET_SECRET;
@@ -52,12 +64,13 @@ let ptyTokenAuthorizations: string[] = [];
 let ptyTokenRedirects: RequestInit["redirect"][] = [];
 
 let fileServerDown = false;
-process.env.BYEOL_URL = BYEOL_URL;
-process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
+process.env.FILE_SYSTEM_URL = FILE_SYSTEM_URL;
+process.env.FILE_SYSTEM_ADMIN_SECRET =
+  "admin-secret-0123456789abcdef0123456789";
 let fetchCalls: FetchCall[] = [];
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
-    if (String(url).startsWith(BYEOL_URL)) {
+    if (String(url).startsWith(FILE_SYSTEM_URL)) {
       if (fileServerDown)
         throw new TypeError(`Unable to connect to ${String(url)}`);
 
@@ -100,6 +113,11 @@ const fetchMock = mock(
         stderr: "stderr text",
       });
     }
+
+    if (method === "POST" && path === "/v1/sandboxes")
+      return fetchResponse({ id: "sbx_new", state: "running", image: "base" });
+    if (method === "POST" && path === "/v1/sandboxes/sbx_new/exec")
+      return fetchResponse({ exit_code: 0, stdout: "", stderr: "" });
 
     return fetchResponse({ error: { code: "not_found", message: path } }, 404);
   },
@@ -157,6 +175,7 @@ const removeSandboxInstanceMock = mock(
   ): Promise<void> => {},
 );
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
+  listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: mock(async (): Promise<void> => {}),
   sandboxInstanceIsControllable: mock(async () => registryOwnsReservation),
   setSandboxInstanceStatus: mock(async () => {}),
@@ -216,7 +235,14 @@ const { WorkerSandboxExecutor } =
 const { WorkdirSandboxExecutor } =
   await import("../src/harness/sandbox/workdir-executor.ts");
 
+let restoreDns: () => void;
+
+beforeEach((): void => {
+  restoreDns = stubPublicDns();
+});
+
 afterEach(() => {
+  restoreDns();
   if (ORIGINAL_SERVICE_AUTH_SECRET === undefined)
     delete process.env.SERVICE_AUTH_SECRET;
   else process.env.SERVICE_AUTH_SECRET = ORIGINAL_SERVICE_AUTH_SECRET;
@@ -255,37 +281,6 @@ afterEach(() => {
 });
 
 describe("account-manage sandbox endpoints", () => {
-  it("no longer serves sandbox config CRUD routes (moved to the Convex config plane)", async () => {
-    setStorageForTests(createFakeStorage());
-
-    for (const [method, path] of [
-      ["GET", "/v1/sandboxes"],
-      ["POST", "/v1/sandboxes"],
-      ["GET", "/v1/sandboxes/sb_1"],
-      ["PATCH", "/v1/sandboxes/sb_1"],
-      ["DELETE", "/v1/sandboxes/sb_1"],
-    ] as const) {
-      const response = await handler(
-        createEvent(method, path, AUTH, method === "GET" ? undefined : {}),
-      );
-      expect(response.status).toBe(403);
-      expect(await responseJson(response)).toMatchObject({
-        error: { message: "Forbidden" },
-      });
-    }
-
-    process.env.ADMIN_ACCOUNT_SECRET = "admin-secret";
-    const adminResponse = await handler(
-      createEvent("GET", "/v1/accounts/acct_test/sandboxes", {
-        authorization: "Bearer admin-secret",
-      }),
-    );
-    expect(adminResponse.status).toBe(404);
-    expect(await responseJson(adminResponse)).toMatchObject({
-      error: { message: "Not found" },
-    });
-  });
-
   it("rejects unauthenticated sandbox requests", async () => {
     setStorageForTests(createFakeStorage());
     const response = await handler(createEvent("GET", "/v1/sandboxes"));
@@ -551,7 +546,7 @@ describe("account-manage sandbox endpoints", () => {
         ?.body,
     ).toMatchObject({
       // Reserved for a workspace, so nothing runs beside it.
-      cmd: expect.stringMatching(/byeol session exec .*exit 7/),
+      cmd: expect.stringMatching(/file-system session exec .*exit 7/),
     });
   });
 
@@ -636,7 +631,7 @@ describe("account-manage sandbox endpoints", () => {
 
     expect(response.status).toBe(503);
     expect(body).toContain("the file server is down or cannot be reached");
-    expect(body).not.toContain("byeol.example.com");
+    expect(body).not.toContain("file-system.example.com");
     expect(fetchCalls.some((call) => call.path.endsWith("/exec"))).toBe(false);
 
     // A sandbox made for no workspace needs no file server.
@@ -645,6 +640,33 @@ describe("account-manage sandbox endpoints", () => {
       claimedAt: Date.now(),
     });
     try {
+      expect((await exec("scratch")).status).toBe(200);
+    } finally {
+      getSandboxReservationRecordMock.mockResolvedValue(RESERVED);
+    }
+  });
+
+  it("refuses an exec for a workspace whose sandbox ended, as a new one would not have its files", async () => {
+    const workspace = "fs-0123456789abcdef0123456789abcdef01234567";
+    try {
+      for (const reserved of [{ ...RESERVED, externalId: "sbx_gone" }, null]) {
+        getSandboxReservationRecordMock.mockResolvedValue(reserved);
+        const response = await exec(`${workspace}@sb_1`);
+
+        expect(await responseJson(response)).toMatchObject({
+          error: { message: expect.stringContaining("agent's next use") },
+        });
+        expect(response.status).toBe(409);
+      }
+      expect(
+        fetchCalls.some(
+          (call) => call.method === "POST" && call.path === "/v1/sandboxes",
+        ),
+      ).toBe(false);
+      // Kept, so the sweep that ends expired reservations still finds it.
+      expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+
+      // A sandbox of no workspace holds nothing a new one lacks.
       expect((await exec("scratch")).status).toBe(200);
     } finally {
       getSandboxReservationRecordMock.mockResolvedValue(RESERVED);
@@ -764,6 +786,7 @@ describe("account-manage sandbox endpoints", () => {
     expect(openTerminalTicket(token, "terminal-secret")).toMatchObject({
       url: "wss://own-workdir.example.com/v1/sandboxes/sbx_handler/pty",
       authorization: `Bearer ${PTY_TOKEN}`,
+      customHost: true,
     });
     expect(ptyTokenAuthorizations).toEqual(["Bearer own-key"]);
     expect(ptyTokenRedirects).toEqual(["manual"]);
@@ -1075,11 +1098,7 @@ function workdirTerminal(
 }
 
 function fetchResponse(payload: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status: status,
-    text: async () => JSON.stringify(payload),
-  } as unknown as Response;
+  return Response.json(payload, { status: status });
 }
 
 function fakeAccount(): {

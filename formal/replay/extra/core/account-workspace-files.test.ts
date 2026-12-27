@@ -6,7 +6,7 @@ interface SentCommand {
 }
 
 const sent: SentCommand[] = [];
-let byeol: FakeByeol | undefined;
+let fileSystem: FakeFileSystem | undefined;
 
 function commandClass(
   name: string,
@@ -65,9 +65,9 @@ const { setStorageForTests } =
   await import("../../../../apps/core/src/shared/storage.ts");
 const { workspaceNamespace } =
   await import("../../../../apps/core/src/shared/workspaces.ts");
-const { startFakeByeol } =
-  await import("../../../../apps/core/tests/helpers/byeol.ts");
-type FakeByeol = ReturnType<typeof startFakeByeol>;
+const { startFakeFileSystem } =
+  await import("../../../../apps/core/tests/helpers/file-system.ts");
+type FakeFileSystem = ReturnType<typeof startFakeFileSystem>;
 
 process.env["CONVEX_URL"] ??= "https://convex.test";
 process.env["CONVEX_DEPLOY_KEY"] ??= "prod:test|key";
@@ -113,13 +113,13 @@ afterEach((): void => {
   query.mockReset();
   mutate.mockReset();
   setStorageForTests(null);
-  byeol?.stop();
-  byeol = undefined;
+  fileSystem?.stop();
+  fileSystem = undefined;
   for (const name of [
-    "BYEOL_URL",
-    "BYEOL_ADMIN_SECRET",
-    "BYEOL_TOKEN_SECRET",
-    "BYEOL_MOUNT_ADDRESS",
+    "FILE_SYSTEM_URL",
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "FILE_SYSTEM_TOKEN_SECRET",
+    "FILE_SYSTEM_MOUNT_ADDRESS",
   ])
     delete process.env[name];
   if (previousBucket === undefined)
@@ -130,12 +130,12 @@ afterEach((): void => {
 describe("account workspace filesystems", (): void => {
   test("each workspace's disk and its isolated disks are destroyed", async (): Promise<void> => {
     delete process.env["FILESYSTEM_BUCKET_NAME"];
-    byeol = startFakeByeol();
+    fileSystem = startFakeFileSystem();
     const own = workspaceNamespace("acct_files", "ws_own");
     const managed = workspaceNamespace("acct_files", "ws_managed");
     const other = workspaceNamespace("acct_other", "ws_own");
     for (const id of [own, `${own}-0123456789abcdef0123`, managed, other])
-      byeol.disks.set(id, new Map([["a.txt", new Uint8Array([1])]]));
+      fileSystem.disks.set(id, new Map([["a.txt", new Uint8Array([1])]]));
     install([
       {
         workspaceId: "ws_own",
@@ -147,27 +147,27 @@ describe("account workspace filesystems", (): void => {
     const summary = await deleteAccountRuntimeData(ACCOUNT as never);
 
     expect(summary.filesystemObjectsDeleted).toBe(3);
-    expect([...byeol.disks.keys()]).toEqual([other]);
+    expect([...fileSystem.disks.keys()]).toEqual([other]);
     expect(sent).toEqual([]);
   });
 
-  test("an account with no workspaces asks Byeol nothing", async (): Promise<void> => {
+  test("an account with no workspaces asks the file server nothing", async (): Promise<void> => {
     delete process.env["FILESYSTEM_BUCKET_NAME"];
-    byeol = startFakeByeol();
+    fileSystem = startFakeFileSystem();
     install([]);
 
     const summary = await deleteAccountRuntimeData(ACCOUNT as never);
 
     expect(summary.filesystemObjectsDeleted).toBe(0);
-    expect(byeol.requests).toEqual([]);
+    expect(fileSystem.requests).toEqual([]);
   });
 
-  test("a deployment with no Byeol server cannot delete a workspace", async (): Promise<void> => {
+  test("a deployment with no file server cannot delete a workspace", async (): Promise<void> => {
     delete process.env["FILESYSTEM_BUCKET_NAME"];
     install([{ workspaceId: "ws_managed", config: {} }]);
 
     await expect(deleteAccountRuntimeData(ACCOUNT as never)).rejects.toThrow(
-      "This deployment has no Byeol server",
+      "This deployment has no file server",
     );
   });
 });

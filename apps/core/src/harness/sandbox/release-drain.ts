@@ -1,10 +1,11 @@
-// What a sandbox's Byeol mounts still hold ships before the sandbox is deleted, or it is kept.
+// What a sandbox's file system mounts still hold ships before the sandbox is deleted, or it is
+// kept.
 
 import { recordSandboxAuditEvent } from "../../shared/convex/sandbox-audit-events.ts";
 import { runtime } from "../../shared/convex/runtime.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { logWarn } from "../../shared/log.ts";
-import { mountCanShip } from "./byeol-mount.ts";
+import { mountCanShip } from "./file-system-mount.ts";
 import {
   closeSandbox,
   endSessions,
@@ -12,50 +13,72 @@ import {
   WRITES_LOST_EXIT,
   type SandboxSessions,
   type SessionEnd,
-} from "./byeol-session.ts";
+} from "./file-system-session.ts";
 import { getSandboxReservationRecord } from "./instance-store.ts";
 import type {
+  ReservedMounts,
   SandboxProvider,
   SandboxReleaseRequest,
   SandboxReservationRecord,
 } from "./types.ts";
-import { requestNamespace, WorkspaceUnsavedError } from "./utils.ts";
+import {
+  isSandboxGoneError,
+  requestNamespace,
+  WorkspaceUnsavedError,
+} from "./utils.ts";
 
+/**
+ * Asked once no command can start the sandbox. One that does not run is started when `start` and
+ * else answers nothing, as does one that is being deleted.
+ */
+export type OpenSessions = (
+  start: boolean,
+) => Promise<SandboxSessions | SessionEnd | undefined>;
+
+/** The end of the mounts of a sandbox that never runs again. */
+export const SANDBOX_FAILED: SessionEnd = {
+  exitCode: WRITES_LOST_EXIT,
+  output:
+    "it failed and cannot be started, so what it had not saved is gone with it",
+};
 // Past it a sandbox that cannot save is deleted, so nobody pays for one that never goes.
 const UNSAVED_GIVE_UP_MS = 60 * 60 * 1000;
 
 /**
- * Deletes a sandbox once what its mounts hold is saved. `open`, asked once no command can start it,
- * answers nothing when it does not run. Throws `WorkspaceUnsavedError` and deletes nothing while a
- * retry could still save the writes; lost ones leave an audit event and a notice. With `waits` a
- * running command is not stopped, and one that goes on refuses the delete as a conflict.
+ * Deletes a sandbox once what its mounts hold is saved. Throws `WorkspaceUnsavedError` and deletes
+ * nothing while a retry could still save the writes; lost ones leave an audit event and a notice.
+ * With `waits` a running command is not stopped, and one that goes on refuses the delete as a
+ * conflict.
  */
 export async function deleteSaved(
   request: SandboxReleaseRequest & { reservationKey: string },
   provider: SandboxProvider,
   externalId: string,
   ownerId: string | undefined,
-  open: () => Promise<SandboxSessions | undefined>,
+  open: OpenSessions,
   remove: () => Promise<void>,
   waits = false,
 ): Promise<void> {
   const key = request.reservationKey;
   if (request.discard) return await remove();
+  const mounted = hadWorkspace(request);
   await closeSandbox(
     externalId,
     async (): Promise<void> => {
-      const sessions = await open();
-      if (sessions)
-        await drain(request, key, provider, externalId, ownerId, () =>
-          endSessions(sessions),
-        );
+      const opened = open(mounted);
+      // One that does not start may still hold writes, one that is gone holds none.
+      await opened.catch((error: unknown): void => {
+        if (!mounted || isSandboxGoneError(error)) throw error;
+      });
+      await drain(request, key, provider, externalId, ownerId, async () =>
+        endOpened(await opened),
+      );
       await remove();
     },
     waits
       ? undefined
       : async (): Promise<void> => {
-          const sessions = await open();
-          if (sessions) await endSessions(sessions);
+          await endOpened(await open(false));
         },
   );
 }
@@ -78,6 +101,18 @@ export async function releaseTarget(
   };
 }
 
+async function endOpened(
+  opened: Awaited<ReturnType<OpenSessions>>,
+): Promise<SessionEnd> {
+  if (!opened) return { exitCode: 0, output: "" };
+
+  return "shell" in opened ? await endSessions(opened) : opened;
+}
+
+function hadWorkspace(mounts: ReservedMounts): boolean {
+  return mounts.mountRoot !== undefined || mounts.mountSub !== undefined;
+}
+
 async function drain(
   request: SandboxReleaseRequest,
   key: string,
@@ -95,7 +130,7 @@ async function drain(
     reason = output;
   } catch (error) {
     reason = toErrorMessage(error);
-    if (request.mountRoot === undefined && request.mountSub === undefined) {
+    if (!hadWorkspace(request)) {
       logWarn("deleting a sandbox without a workspace that does not answer", {
         provider: provider,
         externalId: externalId,
@@ -129,7 +164,7 @@ async function drain(
       actor: { source: "service" },
       errorMessage:
         kept?.message ??
-        `Deleted with workspace writes that were not saved, which are lost (${lost ? "they were gone before the release, or lay outside the workspace and are deleted with the sandbox" : canShip ? "saving them failed for an hour" : "the workspace's disk or the sandbox's access to it is gone"}): ${reason}`,
+        `Deleted with workspace writes that were not saved, which are lost (${lost ? "they were gone before the release, or lay outside the workspace and are deleted with the sandbox" : canShip ? "they were not saved within an hour" : "the workspace's disk or the sandbox's access to it is gone"}): ${reason}`,
     });
   if (kept) throw kept;
   oweNotice(

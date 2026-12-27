@@ -1,5 +1,6 @@
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
-import { listByeolDisks } from "../../../packages/convex/model/byeol.ts";
+import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
+import { listFileSystemDisks } from "../../../packages/convex/model/fileSystem.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,21 +13,25 @@ import {
 import { adminClient, mountDisk, seenIn } from "./workspace-sharing.ts";
 
 const NOTE = "kept through the trash\n";
-// Byeol ends a live connection whose token was revoked within its 5 s token grace.
+// The file server ends a live connection whose token was revoked within its 5 s token grace.
 const TOKEN_GRACE_MS = 5_000;
 
-// A deleted workspace's disk sits in Byeol's trash, a restore brings the same workspace and its
-// files back, and a purge deletes the disk, from the trash too.
+type DiskPlace = "live" | "trash" | "gone";
+
+// A deleted workspace's disk sits in the file server's trash, a restore brings the same workspace
+// and its files back, and a purge deletes the disk, from the trash too. A delete that comes late
+// takes nothing, and a deploy that prunes a workspace is a delete like any other.
 export async function workspaceTrash(context: VerifyContext): Promise<void> {
   const key = `trash-${context.runId}`;
   const account = context.account;
-  const server = { url: context.byeol.url, bearer: context.byeol.adminSecret };
+  const server = {
+    url: context.fileSystem.url,
+    bearer: context.fileSystem.adminSecret,
+  };
   const { accountId } = await account.getAccount();
-  const where = async (
-    workspaceId: string,
-  ): Promise<"live" | "trash" | "gone"> => {
+  const where = async (workspaceId: string): Promise<DiskPlace> => {
     const disk = await workspaceNamespace(accountId, workspaceId);
-    const { disks, trash } = await listByeolDisks(server);
+    const { disks, trash } = await listFileSystemDisks(server);
     if (disks.includes(disk)) return "live";
 
     return disk in trash ? "trash" : "gone";
@@ -62,7 +67,7 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
     deletedAt: trashed?.deletedAt ?? null,
   };
   assertStep(
-    "a deleted workspace reads as gone and lists in the trash, and its disk is in Byeol's trash",
+    "a deleted workspace reads as gone and lists in the trash, and its disk is in the file server's trash",
     deleted.disk === "trash" &&
       deleted.get === null &&
       !deleted.listed &&
@@ -95,7 +100,27 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
     JSON.stringify(back),
   );
 
+  // The delete took fence 1 and the restore 2: this is that delete's request, once more.
+  const late = await fetch(
+    `${server.url}/v1/disks/${await workspaceNamespace(accountId, workspaceId)}?fence=1`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${server.bearer}` },
+    },
+  );
+  const kept = {
+    status: late.status,
+    disk: await where(workspaceId),
+    note: await read(workspaceId),
+  };
+  assertStep(
+    "a delete that reaches the file server after the restore is refused and takes nothing",
+    kept.status === 409 && kept.disk === "live" && kept.note === NOTE,
+    JSON.stringify(kept),
+  );
+
   await mountSurvivesUndelete(context, workspaceId, accountId);
+  await prunedGoesToTrash(context, where, read);
 
   await account.deleteWorkspace(workspaceId);
   await context.measure("purge a workspace in the trash", () =>
@@ -126,6 +151,48 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
   );
 }
 
+async function prunedGoesToTrash(
+  { account, accountSecret, edgeUrl, runId }: VerifyContext,
+  where: (workspaceId: string) => Promise<DiskPlace>,
+  read: (workspaceId: string) => Promise<string | null>,
+): Promise<void> {
+  const client = new BroodsSyncClient({
+    baseUrl: edgeUrl,
+    token: accountSecret,
+  });
+  const name = `pruned-${runId}`;
+  const manifest = {
+    version: 1 as const,
+    project: name,
+    stage: "development",
+    resources: [{ kind: "workspace" as const, name: name, config: {} }],
+  };
+  await client.putManifest(manifest, false);
+  const made = (await account.listWorkspaces()).find(
+    (entry) => entry.name === name,
+  );
+  const workspaceId = made?.workspaceId ?? "";
+  await account.uploadWorkspaceFile(workspaceId, {
+    path: "note.txt",
+    contentBase64: btoa(NOTE),
+  });
+  await client.putManifest({ ...manifest, resources: [] }, true);
+  const trashedMs = await seenIn(
+    async () => (await where(workspaceId)) === "trash",
+  );
+  await account.undeleteWorkspace(workspaceId);
+  const back = {
+    trashedMs: trashedMs,
+    disk: await where(workspaceId),
+    note: await read(workspaceId),
+  };
+  assertStep(
+    "a workspace a deploy prunes goes to the trash with its disk and comes back with its files",
+    back.trashedMs >= 0 && back.disk === "live" && back.note === NOTE,
+    JSON.stringify(back),
+  );
+}
+
 // The delete revoked the mount's token, and the mount stays on the sandbox: its next command must
 // hand it one the restored disk takes.
 async function mountSurvivesUndelete(
@@ -134,15 +201,15 @@ async function mountSurvivesUndelete(
   accountId: string,
 ): Promise<void> {
   const disk = await workspaceNamespace(accountId, workspaceId);
-  const files = adminClient(context.byeol);
+  const files = adminClient(context.fileSystem);
   const scratch = mkdtempSync(join(tmpdir(), "broods-undelete-"));
   const path = join(scratch, "live");
   try {
-    const first = mountDisk(context.byeol, disk, path);
+    const first = mountDisk(context.fileSystem, disk, path);
     await context.account.deleteWorkspace(workspaceId);
     await Bun.sleep(TOKEN_GRACE_MS + 1_000);
     await context.account.undeleteWorkspace(workspaceId);
-    const again = mountDisk(context.byeol, disk, path);
+    const again = mountDisk(context.fileSystem, disk, path);
     if (again.ok) writeFileSync(join(path, "after.txt"), "after\n");
     const shippedMs = await seenIn(
       async () => (await files.read(disk, "after.txt")) === "after\n",

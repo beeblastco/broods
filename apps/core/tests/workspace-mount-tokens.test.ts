@@ -14,17 +14,17 @@ const ACCOUNT: AccountRecord = {
 };
 const savedEnv = { ...process.env };
 let calls: string[] = [];
-let byeolStatus = 200;
+let fileSystemStatus = 200;
 let lentToAgent = false;
 
 beforeEach((): void => {
   calls = [];
-  byeolStatus = 200;
+  fileSystemStatus = 200;
   lentToAgent = false;
   process.env.CONVEX_URL = "https://convex.example.com";
   process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
-  process.env.BYEOL_URL = "https://byeol.example.com";
-  process.env.BYEOL_ADMIN_SECRET = "admin-secret";
+  process.env.FILE_SYSTEM_URL = "https://file-system.example.com";
+  process.env.FILE_SYSTEM_ADMIN_SECRET = "admin-secret";
   resetConvexClientForTests();
   spyOn(getStorage().accounts, "getById").mockResolvedValue(ACCOUNT);
   spyOn(getStorage().workspaceConfigs, "getById").mockResolvedValue({
@@ -77,8 +77,9 @@ it.each([
 ] as const)(
   "a role with %p mints with readOnly %p: %i",
   async (actions, readOnly, status): Promise<void> => {
-    process.env.BYEOL_PUBLIC_MOUNT_ADDRESS = "tls://mount.example.com:9000";
-    process.env.BYEOL_TOKEN_SECRET = "stage-secret";
+    process.env.FILE_SYSTEM_PUBLIC_MOUNT_ADDRESS =
+      "tls://mount.example.com:9000";
+    process.env.FILE_SYSTEM_TOKEN_SECRET = "stage-secret";
     spyOn(getStorage().roleSessions, "resolveByTokenHash").mockResolvedValue({
       accountId: ACCOUNT.accountId,
       roleId: "role_1",
@@ -98,8 +99,8 @@ it.each([
 );
 
 it("a retired disk workspace gets no mount token, and is told why", async (): Promise<void> => {
-  process.env.BYEOL_PUBLIC_MOUNT_ADDRESS = "tls://mount.example.com:9000";
-  process.env.BYEOL_TOKEN_SECRET = "stage-secret";
+  process.env.FILE_SYSTEM_PUBLIC_MOUNT_ADDRESS = "tls://mount.example.com:9000";
+  process.env.FILE_SYSTEM_TOKEN_SECRET = "stage-secret";
   spyOn(getStorage().workspaceConfigs, "getById").mockResolvedValue({
     accountId: ACCOUNT.accountId,
     workspaceId: "ws_1",
@@ -115,17 +116,17 @@ it("a retired disk workspace gets no mount token, and is told why", async (): Pr
   expect(await response.text()).toContain("was removed: every workspace");
 });
 
-it("a mount token is marked revoked only after Byeol refused it", async (): Promise<void> => {
+it("a mount token is marked revoked only after the file server refused it", async (): Promise<void> => {
   expect((await send("DELETE", "/tok_1")).status).toBe(200);
   expect(calls).toEqual([
     "cli/auth:resolveAccountLogin",
     "workspace/mountTokens:session",
-    "byeol revoke",
+    "file-system revoke",
     "workspace/mountTokens:revoke",
   ]);
 
   calls = [];
-  byeolStatus = 500;
+  fileSystemStatus = 500;
   const failed = await send("DELETE", "/tok_1");
   expect(failed.status).toBe(502);
   expect(await failed.text()).toContain("still works");
@@ -138,10 +139,10 @@ async function answer(
 ): Promise<Response> {
   const request =
     input instanceof Request ? input : new Request(input.toString(), init);
-  if (request.url.startsWith("https://byeol.example.com")) {
-    calls.push(`byeol ${request.url.split("/").at(-1)}`);
+  if (request.url.startsWith("https://file-system.example.com")) {
+    calls.push(`file-system ${request.url.split("/").at(-1)}`);
 
-    return Response.json({}, { status: byeolStatus });
+    return Response.json({}, { status: fileSystemStatus });
   }
   const { path } = (await request.json()) as { path: string };
   calls.push(path);

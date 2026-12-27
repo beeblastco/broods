@@ -26,14 +26,14 @@ import {
   type SandboxToolContext,
 } from "../src/harness/tools/filesystem-utils.ts";
 import type { SandboxStandIn } from "../src/harness/tools/sandbox-stand-in.ts";
-import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
+import * as fileSystemMounts from "../src/harness/sandbox/file-system-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import {
   guestSession,
   sessionStdout,
-  startFakeByeol,
-  type FakeByeol,
-} from "./helpers/byeol.ts";
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "./helpers/file-system.ts";
 import type { SandboxControlPlane } from "../src/shared/sandbox-sizes.ts";
 import type {
   ResolvedAgentSandbox,
@@ -173,24 +173,27 @@ function microvmExecResponse(stdout: string): Response {
   });
 }
 
-let byeol: FakeByeol;
+let fileSystem: FakeFileSystem;
 let revokeSpy: ReturnType<
-  typeof spyOn<typeof byeolMounts, "revokeSandboxTokens">
+  typeof spyOn<typeof fileSystemMounts, "revokeSandboxTokens">
 >;
 
 beforeEach(() => {
-  byeol = startFakeByeol();
+  fileSystem = startFakeFileSystem();
   // An ephemeral VM's revoke runs after the call; sandbox-executor tests cover it.
-  revokeSpy = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
+  revokeSpy = spyOn(
+    fileSystemMounts,
+    "revokeSandboxTokens",
+  ).mockResolvedValue();
   process.env.AWS_REGION = "us-east-1";
   process.env.MICROVM_IMAGE_IDENTIFIER =
     "arn:aws:lambda:us-east-1:123456789012:microvm-image:sandbox";
   process.env.MICROVM_EGRESS_NETWORK_CONNECTOR_ARN =
     "arn:aws:lambda:us-east-1:123456789012:network-connector:vpc-egress";
-  // Byeol calls go to the fake Byeol, and the end of the VM's mounts is answered here, so the
-  // mock's queued answers are the commands' alone.
+  // File server calls go to the fake file server, and the end of the VM's mounts is answered here,
+  // so the mock's queued answers are the commands' alone.
   globalThis.fetch = (async (url: string, init: { body: string }) => {
-    if (url.startsWith(process.env.BYEOL_URL ?? "-"))
+    if (url.startsWith(process.env.FILE_SYSTEM_URL ?? "-"))
       return await ORIGINAL_FETCH(url, init);
     const ended = sessionStdout(guestSession(url, init.body));
 
@@ -209,7 +212,7 @@ beforeEach(() => {
 
 afterEach(() => {
   revokeSpy.mockRestore();
-  byeol.stop();
+  fileSystem.stop();
   process.env = { ...ORIGINAL_ENV };
   globalThis.fetch = ORIGINAL_FETCH;
   runtime.query = ORIGINAL_RUNTIME_QUERY;
@@ -363,7 +366,7 @@ function controlPlane(
   };
 }
 
-// No sandbox: read and glob are answered by the Byeol API.
+// No sandbox: read and glob are answered by the file server API.
 function readonlyCtx() {
   return {
     workspaces: [
@@ -505,7 +508,32 @@ describe("sandbox tool set", () => {
     );
   });
 
-  it("bash states the per-call limit, and no rename limit on a Byeol workspace", async () => {
+  it("a write or an edit cut off in time may still be saved, and says so", async () => {
+    for (const [name, input] of [
+      ["write", { file_path: "a.txt", content: "a" }],
+      ["edit", { file_path: "a.txt", old_string: "a", new_string: "b" }],
+    ] as const) {
+      microvmFetchMock.mockImplementationOnce(microvmFetchResponse);
+      microvmFetchMock.mockImplementationOnce(async (): Promise<Response> =>
+        Response.json({
+          ok: false,
+          runtime: "bash",
+          exit_code: null,
+          timed_out: true,
+          duration_ms: 60_000,
+          stdout: "",
+          stderr: "",
+        }),
+      );
+      await expect(
+        (await tool(name, workspaceCtx())).execute(input),
+      ).rejects.toThrow(
+        `[timed out: the ${name} may still be saved; read the file before you try again]`,
+      );
+    }
+  });
+
+  it("bash states the per-call limit, and no rename limit on a file system workspace", async () => {
     const bash = await tool("bash", workspaceCtx());
     expect(bash.description).toContain("Each call is limited to 30s");
     expect(bash.description).not.toContain("sed -i");
@@ -1320,7 +1348,7 @@ fs.openSync = (path, ...rest) => {
     },
   );
 
-  it("edit refuses a sandbox with no byeol or no flock command and leaves the file alone", async () => {
+  it("edit refuses a sandbox with no file-system or no flock command and leaves the file alone", async () => {
     const workspace = mkdtempSync(join(tmpdir(), "edit-no-command-"));
     const bin = mkdtempSync(join(tmpdir(), "edit-no-command-bin-"));
     writeFileSync(join(workspace, "notes.txt"), "one\n");
@@ -1333,8 +1361,13 @@ fs.openSync = (path, ...rest) => {
     };
 
     try {
-      await expect(edit.execute(input)).rejects.toThrow("no byeol command");
-      symlinkSync(join(byeolStubDir, "byeol"), join(bin, "byeol"));
+      await expect(edit.execute(input)).rejects.toThrow(
+        "no file-system command",
+      );
+      symlinkSync(
+        join(fileSystemStubDir, "file-system"),
+        join(bin, "file-system"),
+      );
       await expect(edit.execute(input)).rejects.toThrow("no flock command");
       expect(readFileSync(join(workspace, "notes.txt"), "utf8")).toBe("one\n");
     } finally {
@@ -1464,28 +1497,7 @@ fs.openSync = (path, ...rest) => {
     writeFileSync(join(workspace, "dist", "out.js"), "TODO built\n");
     mkdirSync(join(workspace, "node_modules", "dep"), { recursive: true });
     writeFileSync(join(workspace, "node_modules", "dep", "x.js"), "TODO\n");
-    microvmFetchMock.mockImplementation(
-      async (url: string, init: { body: string }): Promise<Response> => {
-        const { code } = JSON.parse(init.body);
-        if (code.includes("mountpoint -q ")) {
-          return microvmFetchResponse(url, init);
-        }
-        const run = Bun.spawnSync(["/bin/bash", "-c", code], {
-          cwd: workspace,
-          env: { PATH: bin },
-        });
-
-        return Response.json({
-          ok: run.exitCode === 0,
-          runtime: "bash",
-          exit_code: run.exitCode,
-          timed_out: false,
-          duration_ms: 1,
-          stdout: run.stdout.toString(),
-          stderr: run.stderr.toString(),
-        });
-      },
-    );
+    runToolsIn(workspace, { PATH: bin });
     const grep = await tool("grep", workspaceCtx());
     const search = async (input: Record<string, unknown>): Promise<string> => {
       const output = String(await grep.execute({ pattern: "TO+DO", ...input }));
@@ -1575,9 +1587,9 @@ fs.openSync = (path, ...rest) => {
   });
 });
 
-describe("read-only workspace on Byeol", () => {
+describe("read-only workspace on the file system", () => {
   it("read returns numbered lines from the disk without invoking a sandbox", async () => {
-    byeol.disks.set(
+    fileSystem.disks.set(
       NS,
       new Map([
         ["notes/a.txt", new TextEncoder().encode("alpha\nbeta\ngamma\n")],
@@ -1590,7 +1602,7 @@ describe("read-only workspace on Byeol", () => {
   });
 
   it("read reports a missing file", async () => {
-    byeol.disks.set(NS, new Map());
+    fileSystem.disks.set(NS, new Map());
     const read = await tool("read", readonlyCtx());
     await expect(read.execute({ file_path: "missing.txt" })).rejects.toThrow(
       "Error: file not found: missing.txt",
@@ -1599,7 +1611,7 @@ describe("read-only workspace on Byeol", () => {
 
   it("glob lists matching files from the disk sorted by mtime, newest first", async () => {
     const empty = new Uint8Array();
-    byeol.disks.set(
+    fileSystem.disks.set(
       NS,
       new Map([
         ["old.ts", empty],
@@ -1762,9 +1774,9 @@ describe("memory tool", () => {
     };
   }
 
-  // The one disk the fake Byeol holds, path to text.
+  // The one disk the fake file server holds, path to text.
   function diskText(path: string): string | null {
-    const [files] = [...byeol.disks.values()];
+    const [files] = [...fileSystem.disks.values()];
     const bytes = files?.get(path);
 
     return bytes ? new TextDecoder().decode(bytes) : null;
@@ -1901,7 +1913,7 @@ describe("memory tool", () => {
     ).rejects.toThrow("Error: no memory at memory/q3-launch-date.md");
 
     // A hand-edited index line is not the shape memory_save writes, so the result says so.
-    const [files] = [...byeol.disks.values()];
+    const [files] = [...fileSystem.disks.values()];
     files!.set(
       "memory/MEMORY.md",
       new TextEncoder().encode(
@@ -1992,17 +2004,19 @@ describe("toWorkspaceRelative", () => {
 });
 
 // The sandbox's shell is this machine's bash in `workspace`, so a tool's script runs for real.
-// `byeol file-version` and `replace` on a plain folder: inode and ctime name a version, and
+// `file-system file-version` and `replace` on a plain folder: inode and ctime name a version, and
 // RACE runs right before the replace compares it, where another writer hurts most.
-const BYEOL_STUB = `#!/bin/sh
+const FILE_SYSTEM_STUB = `#!/bin/sh
 version() { stat -L -c %i-%z -- "$1"; }
 case "$1" in
   file-version) version "$2" ;;
   replace) eval "$RACE"; [ "$(version "$5")" = "$3" ] || exit 3; mv -f "$4" "$5" ;;
 esac
 `;
-const byeolStubDir = mkdtempSync(join(tmpdir(), "byeol-stub-"));
-writeFileSync(join(byeolStubDir, "byeol"), BYEOL_STUB, { mode: 0o755 });
+const fileSystemStubDir = mkdtempSync(join(tmpdir(), "file-system-stub-"));
+writeFileSync(join(fileSystemStubDir, "file-system"), FILE_SYSTEM_STUB, {
+  mode: 0o755,
+});
 
 function runToolsIn(workspace: string, env?: Record<string, string>): void {
   microvmFetchMock.mockImplementation(
@@ -2015,7 +2029,7 @@ function runToolsIn(workspace: string, env?: Record<string, string>): void {
         cwd: workspace,
         env: {
           ...process.env,
-          PATH: `${byeolStubDir}:${process.env.PATH}`,
+          PATH: `${fileSystemStubDir}:${process.env.PATH}`,
           ...env,
         },
       });

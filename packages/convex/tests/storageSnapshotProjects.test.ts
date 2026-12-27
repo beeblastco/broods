@@ -12,7 +12,7 @@ const modules = import.meta.glob("../**/*.ts");
 const NOW = Date.UTC(2026, 9, 16, 3);
 const GB = 1e9;
 
-// Bytes per S3 prefix and per Byeol disk, filled per test.
+// Bytes per S3 prefix and per the file system disk, filled per test.
 const stored = vi.hoisted(() => new Map<string, number>());
 const disks = vi.hoisted(() => new Map<string, number>());
 
@@ -43,8 +43,11 @@ test("bills each project its own workspaces and the account everything, listing 
   let listings = 0;
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "fs");
   vi.stubEnv("SKILLS_BUCKET_NAME", "skills");
-  vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+  vi.stubEnv(
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "admin-secret-0123456789abcdef0123456789",
+  );
   vi.stubGlobal("fetch", async (url: string): Promise<Response> => {
     const id = new URL(url).pathname.split("/")[3];
     if (!id) listings++;

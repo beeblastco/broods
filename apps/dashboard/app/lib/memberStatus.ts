@@ -9,6 +9,9 @@ import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { configObject, parseOr } from "@broods/convex/model/storedJson";
 
+// A card's status and its failed counts share one line: "Healthy" beside "12 of 99" just fits.
+const STATUS_LINE_MAX_CHARS = 15;
+
 const IDLE_COLOR = "bg-muted-foreground";
 
 const LEVEL_RANK: Record<MemberLevel, number> = {
@@ -99,7 +102,20 @@ export function enabledMemberStatus(enabled: boolean): MemberStatus {
     : { color: IDLE_COLOR, label: "Disabled", level: "idle" };
 }
 
+/** A card's failed-runs line: the total goes when it would cut the status beside it. */
+export function failedRunsLabel(
+  failed: number,
+  total: number,
+  statusChars: number,
+): string {
+  const counts = `${failed} of ${total}`;
+  const fits = statusChars + counts.length <= STATUS_LINE_MAX_CHARS;
+
+  return `${fits ? counts : failed} failed`;
+}
+
 /** Disabled wins; a server on a computer not connected says so in amber, as its card does. */
+
 export function mcpMemberStatus(
   server: { disabled?: boolean; sandbox?: string | null } | null | undefined,
   machine: MachineState | undefined,

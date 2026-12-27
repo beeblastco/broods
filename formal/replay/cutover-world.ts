@@ -1,4 +1,4 @@
-import { listObjectsPage } from "../../apps/core/tests/helpers/fake-byeol.ts";
+import { listObjectsPage } from "../../apps/core/tests/helpers/fake-file-system.ts";
 
 export type Bucket = "unset" | "right" | "wrong";
 export type Net = "ok" | "lost" | "late" | "away";
@@ -39,7 +39,7 @@ export interface Call {
   arrived?: () => void;
 }
 
-export const BYEOL = "http://byeol.test";
+export const FILE_SYSTEM = "http://file-system.test";
 export const OLD_BUCKET = "old-files";
 const BUCKETS: Record<Bucket, string> = {
   unset: "",
@@ -48,8 +48,8 @@ const BUCKETS: Record<Bucket, string> = {
 };
 
 /**
- * Byeol, the old bucket and STS as the model has them. While a call runs (`turn`), each request it
- * sends waits for the model's answer; an operator's requests are answered at once.
+ * The file server, the old bucket and STS as the model has them. While a call runs (`turn`), each
+ * request it sends waits for the model's answer; an operator's requests are answered at once.
  */
 export class World {
   /** Object key to version. */
@@ -85,7 +85,7 @@ export class World {
   async fetch(input: string, init: RequestInit = {}): Promise<Response> {
     const url = new URL(input);
     const method = init.method ?? "GET";
-    // It ends old mounts, changes no file, and nobody waits for how it went.
+    // It ends old mounts and changes no file; that it may get lost is left out.
     if (url.pathname.endsWith("/revoke")) return Response.json({});
     const [, , , id = "", ...rest] = url.pathname.split("/");
     const route = rest.join("/");
@@ -96,7 +96,7 @@ export class World {
 
     return await this.#ask(
       id === "" ? ["disks"] : this.#kind(method, route, body.import),
-      (net): Response => this.#byeol(method, id, route, url, body, net),
+      (net): Response => this.#fileSystem(method, id, route, url, body, net),
     );
   }
 
@@ -205,7 +205,7 @@ export class World {
     return answer;
   }
 
-  #byeol(
+  #fileSystem(
     method: string,
     id: string,
     route: string,
@@ -273,7 +273,7 @@ export class World {
       case "POST import/delete-source":
         return this.#deleteSource(disk);
       default:
-        throw new Error(`the fake Byeol has no ${method} /${route}`);
+        throw new Error(`the fake file server has no ${method} /${route}`);
     }
   }
 

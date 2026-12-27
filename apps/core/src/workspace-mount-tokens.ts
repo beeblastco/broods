@@ -1,14 +1,15 @@
-// Tokens that mount a workspace from outside Broods with `byeol mount`. Off until the operator
-// sets BYEOL_PUBLIC_MOUNT_ADDRESS, the address such a mount dials.
+// Tokens that mount a workspace from outside Broods with `file-system mount`. Off until the
+// operator sets FILE_SYSTEM_PUBLIC_MOUNT_ADDRESS, the address such a mount dials.
 
 import { clientErrorResponse } from "@broods/convex/model/clientError";
 import { nonEmptyString, parseInput } from "@broods/convex/model/inputSchema";
-import { byeolDisk } from "@broods/convex/model/byeol";
+import { fileSystemDisk } from "@broods/convex/model/fileSystem";
 import { z } from "zod/mini";
 import {
-  mintByeolToken,
+  mintFileSystemToken,
+  tokenIssueTime,
   workspaceDisk,
-} from "./harness/sandbox/byeol-mount.ts";
+} from "./harness/sandbox/file-system-mount.ts";
 import type { AuthContext } from "./shared/auth.ts";
 import { adminMutation, adminQuery, internal } from "./shared/convex/client.ts";
 import { optionalEnv } from "./shared/env.ts";
@@ -91,12 +92,12 @@ async function mint(
   keys: { accountId: string; workspaceId: string; now: number },
   body: string,
 ): Promise<Response> {
-  const address = optionalEnv("BYEOL_PUBLIC_MOUNT_ADDRESS");
-  const secret = optionalEnv("BYEOL_TOKEN_SECRET");
+  const address = optionalEnv("FILE_SYSTEM_PUBLIC_MOUNT_ADDRESS");
+  const secret = optionalEnv("FILE_SYSTEM_TOKEN_SECRET");
   if (!address || !secret)
     return errorResponse(
       409,
-      "This deployment does not let workspaces mount from outside it: its operator sets BYEOL_PUBLIC_MOUNT_ADDRESS",
+      "This deployment does not let workspaces mount from outside it: its operator sets FILE_SYSTEM_PUBLIC_MOUNT_ADDRESS",
     );
   const input = parseInput(CREATE_INPUT, parseJsonBody({ body: body }), "");
   const readOnly = input.readOnly === true;
@@ -113,23 +114,24 @@ async function mint(
     workspaceNamespace(keys.accountId, keys.workspaceId),
     { accountId: keys.accountId },
   );
-  if (!storage?.bucket) await disk.create();
   const sub = `mt-${crypto.randomUUID()}`;
-  const issuedAt = Math.floor(keys.now / 1000);
-  const token = mintByeolToken(secret, {
+  const issuedAt = await tokenIssueTime(storage, disk);
+  const expiresAt = Math.floor(issuedAt / 1000) + ttlSeconds;
+  const token = mintFileSystemToken(secret, {
     aud: "mount",
     disk: disk.id,
-    iat: issuedAt,
-    exp: issuedAt + ttlSeconds,
+    iat_ms: issuedAt,
+    exp: expiresAt,
     write: !readOnly,
     sub: sub,
   });
   const row = await adminMutation(internal.workspace.mountTokens.create, {
     ...keys,
+    now: issuedAt,
     name: input.name ?? sub,
     sub: sub,
     readOnly: readOnly,
-    expiresAt: (issuedAt + ttlSeconds) * 1000,
+    expiresAt: expiresAt * 1000,
     actor: auditActorOf(auth),
   });
   const tls = address.startsWith(TLS_SCHEME);
@@ -142,7 +144,7 @@ async function mint(
   });
 }
 
-// Byeol first: a token that still opens the disk must not be listed as revoked.
+// The file server first: a token that still opens the disk must not be listed as revoked.
 async function revoke(
   auth: TokenAuth,
   tokenId: string,
@@ -156,7 +158,7 @@ async function revoke(
   if (sub === null) return errorResponse(404, "Mount token not found");
   try {
     await (
-      await byeolDisk(workspaceNamespace(keys.accountId, keys.workspaceId))
+      await fileSystemDisk(workspaceNamespace(keys.accountId, keys.workspaceId))
     ).revokeSub(sub);
   } catch {
     return errorResponse(

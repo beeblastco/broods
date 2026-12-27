@@ -13,7 +13,7 @@ import { contentTypeForPath } from "./shared/media-types.ts";
 import { headS3Object, readS3Bytes, type S3ObjectHead } from "./shared/s3.ts";
 import { getStorage } from "./shared/storage.ts";
 import { recordUsage } from "./harness/plan-limits.ts";
-import { workspaceDisk } from "./harness/sandbox/byeol-mount.ts";
+import { workspaceDisk } from "./harness/sandbox/file-system-mount.ts";
 
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 

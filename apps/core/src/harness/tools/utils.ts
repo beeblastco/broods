@@ -23,7 +23,7 @@ import {
   type AsyncAgentResultRecord,
 } from "../async-agent-result.ts";
 import { getIngressStatusByEventId } from "../ingress.ts";
-import { withFullNote } from "../sandbox/byeol-session.ts";
+import { withFullNote } from "../sandbox/file-system-session.ts";
 import type { IngressUserMessage } from "../session.ts";
 
 export const SUBAGENT_TOOL_PROPERTIES: Record<string, JSONSchema7> = {

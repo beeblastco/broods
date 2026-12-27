@@ -85,11 +85,17 @@ flowchart TB
 | Knob                                                     | Default | Effect                                                                              |
 | -------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------- |
 | `MAX_INPROCESS_WORKERS`                                  | 8       | Runs in flight per pod, streamed runs too. The rest queue, with their lease renewed |
+| `MAX_ACCOUNT_SUBAGENTS`                                  | 50      | Subagents one account runs at once. Four times as many wait in order; more fail     |
+| `MAX_ACCOUNT_SANDBOXES`                                  | 200     | Sandboxes one account runs at once. One more is refused with an error that says so  |
 | `WORKER_TIMEOUT_BUDGET_MS`                               | 600000  | A run still going 5 s past this loses its slot and fails                            |
 | `MODEL_FIRST_CHUNK_TIMEOUT_MS`, `MODEL_CHUNK_TIMEOUT_MS` | 300000  | No text, reasoning, tool input or file from the model for this long fails the run   |
 | `REQUEST_TIMEOUT_BUDGET_MS`                              | 600000  | Work deadline of one request                                                        |
 | `SHUTDOWN_DEADLINE_MS`                                   | 25000   | Drain time on `SIGTERM` before live runs are failed                                 |
 | `SANDBOX_SWEEP_INTERVAL_SECONDS`                         | 3600    | How often core releases reserved sandboxes whose conversation never came back       |
+
+A freed slot goes to the longest-waiting run of the account that holds the fewest slots. One account can hold all slots but one, so one busy account alone never makes another wait. With the default of 8, a single account runs 7 at a time. If your pod serves one account, raise `MAX_INPROCESS_WORKERS` by one to get the full number.
+
+Both `MAX_ACCOUNT_*` ceilings are the same for every plan and keep one account from taking the whole deployment. Core counts them in memory, which is exact while it runs as one replica. Size the pod for the accounts you expect to be busy together.
 
 Time inside a tool call does not count toward the chunk timeouts, except a tool the model provider runs itself (such as its web search).
 
@@ -245,27 +251,35 @@ stateDiagram-v2
 - A RESUME spends no IDENTIFY and only dials a host under `.discord.gg`, so the bot token cannot be sent elsewhere.
 - Events go out as `GATEWAY_MESSAGE_CREATE` with a credential derived from the bot token (`discordForwarderToken` in `apps/core/src/shared/discord-wire.ts`) in `x-discord-gateway-token`, plus `thread` for a message in a thread. The bot token itself never crosses the edge, and core refuses it there.
 
-## Upgrading Byeol
+## Upgrading the file system
 
-The Byeol server, the sandbox images that carry `byeol` and core speak one version, so they change together:
+The Broods file system's server, the sandbox images that carry `file-system` and core speak one version, so they change together:
 
-1. The first upgrade from a version without Byeol also moves the old files: follow [Cutover import](storage.md#cutover-import), which has these steps in its order. Else release every reserved sandbox (not the `worker` one of a [retired `disk` workspace](storage.md#retired-disk-workspaces), which holds its only files), also a MicroVM on the old image: `broods sandbox terminate <sandbox> --key <key>`, or terminate on the dashboard's Instances. Wait for background jobs to end. An old client cannot talk to a new server, and an old image does not know how core ends a workspace, so what such a sandbox still holds could not be saved afterwards.
-2. Deploy the Byeol server, publish the images (MicroVM, workdir and any `config.snapshot` or `options.image` of your own), then deploy core with `MICROVM_IMAGE_IDENTIFIER` on the new image.
-3. Take new snapshots: one from before boots the old `byeol`.
+1. The first upgrade from a version without the file system also moves the old files: follow [Cutover import](storage.md#cutover-import), which has these steps in its order. Else release every reserved sandbox (not the `worker` one of a [retired `disk` workspace](storage.md#retired-disk-workspaces), which holds its only files), also a MicroVM on the old image: `broods sandbox terminate <sandbox> --key <key>`, or terminate on the dashboard's Instances. Wait for background jobs to end. An old client cannot talk to a new server, and an old image does not know how core ends a workspace, so what such a sandbox still holds could not be saved afterwards.
+2. Deploy the file server, publish the images (MicroVM, workdir and any `config.snapshot` or `options.image` of your own), then deploy core with `MICROVM_IMAGE_IDENTIFIER` on the new image.
+3. Take new snapshots: one from before boots the old `file-system`.
 
-Core and Convex need a Byeol build that knows `exclude_patterns`, on `plain` and on `import`, and answers `hidden`: deploy it before them. With an older one, an own-bucket workspace and a managed one that still has to import answer 503 "This deployment's workspace file server cannot keep private folders apart". Do not go back to an older build afterwards: it would show those folders in the shared disk.
+Core and Convex need a file system build that knows `exclude_patterns`, on `plain` and on `import`, and answers `hidden`: deploy it before them. With an older one, an own-bucket workspace and a managed one that still has to import answer 503 "This deployment's workspace file server cannot keep private folders apart". Do not go back to an older build afterwards: it would show those folders in the shared disk.
 
-A server does not read the store of a Byeol from before `byeol session`: start it with an empty data dir and store.
+The build must also take `before` with a `sub` in `POST /v1/disks/{id}/revoke`. An older one ignores it and ends the whole session, so after a snapshot a sandbox could not mount its workspace again.
+
+A server does not read the store of a file system from before `file-system session`: start it with an empty data dir and store.
 
 ## A closed `lambda` network
 
-A `lambda` sandbox whose network is `deny-all` (the default) or `restricted` runs behind `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`. The connector `apps/core/sst.config.ts` makes reaches the managed bucket and nothing else, so such a sandbox runs but cannot use a workspace. To allow that, give the connector's subnets a route to the Byeol host, and its security group egress to that host on the port of `BYEOL_MOUNT_ADDRESS`. Open nothing else of Byeol: its API port takes the admin secret and no sandbox needs it.
+A `lambda` sandbox whose network is `deny-all` (the default) or `restricted` runs behind `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`. The connector `apps/core/sst.config.ts` makes reaches the managed bucket and nothing else, so such a sandbox runs but cannot use a workspace. To allow that, give core a second closed network that reaches the file server's mount port and nothing else:
 
-This read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show:
+- `MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN`: its connector.
+- `FILE_SYSTEM_CLOSED_MOUNT_ADDRESS`: the mount address as that network reaches it, such as `tls://host:7070`.
+
+Core uses the pair for a closed sandbox that mounts a workspace. A closed one without a workspace stays on the shared connector, and an `allow-all` one keeps `FILE_SYSTEM_MOUNT_ADDRESS`. One of the two alone counts as none, and core logs a warning about it when it starts. A running sandbox keeps the network it started with. Open nothing else of the file server there: its API port takes the admin secret and no sandbox needs it.
+
+Without the pair, this read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show. First define `rows` as in [Cutover import](storage.md#cutover-import). The count is whole only when it ends with `end of list`:
 
 ```bash
-npx convex data sandboxInstances --limit 8000 --format jsonl | jq -r 'select(.provider == "lambda" and
-  (.egress // "deny-all") != "allow-all" and .workspaceName != null) | .accountId' | sort | uniq -c
+rows sandboxInstances && jq -rs 'map(select(.provider == "lambda" and (.egress // "deny-all") != "allow-all" and
+  .workspaceName != null) | .accountId) | group_by(.)[] | "\(length) \(.[0])"' sandboxInstances.all &&
+  echo "end of list"
 ```
 
 ## Runbooks

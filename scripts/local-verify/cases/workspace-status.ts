@@ -25,7 +25,7 @@ export async function workspaceStatus(context: VerifyContext): Promise<void> {
   const mountPath = join(scratch, "mount");
   try {
     const mount = mountDisk(
-      context.byeol,
+      context.fileSystem,
       await workspaceNamespace(accountId, workspaceId),
       mountPath,
     );

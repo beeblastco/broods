@@ -2,10 +2,6 @@ import Spec.Channels.Twins.Wavechannels8a
 import Spec.Channels.Twins.Support
 import Spec.Sandbox.Twins.Tools.Js
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign3/channels3a.tsv`.
--/
-
 namespace Spec.Channels.Wavechannels3a
 
 open Lean Spec Spec.Channels Spec.Sandbox.Tools.Re
@@ -387,7 +383,7 @@ private def normalizeUpdateCronInput (c : Json) : Prog Json := do
     return ← clientError "Request body must include at least one cron job field"
   pure (obj (normalized.filter (fun entry => !isUndef entry.2)))
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (forwarder "identify-budget" "IdentifyBudget.live") budgetLive,
    Twin.traced (forwarder "socket" "GatewaySocket.identifyPayload") identifyPayload,

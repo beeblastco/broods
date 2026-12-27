@@ -3,7 +3,10 @@ import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { RolePrincipal } from "../../model/apiAuthorization";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
-import { byeolDisk, type ByeolDiskSummary } from "../../model/byeol";
+import {
+  fileSystemDisk,
+  type FileSystemDiskSummary,
+} from "../../model/fileSystem";
 import { reservedBy } from "../../model/cliSyncResources";
 import { ClientError } from "../../model/clientError";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";
@@ -25,7 +28,7 @@ import {
   writeAudit,
 } from "./shared";
 
-// Long enough for a busy Byeol, short enough that a dead one does not hold up the record.
+// Long enough for a busy file server, short enough that a dead one does not hold up the record.
 const DISK_STATUS_MS = 5_000;
 
 /** `POST /v1/workspaces/{id}/<action>`. */
@@ -74,7 +77,7 @@ export async function handleWorkspaceConfigRoute(
         },
       );
       const created: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-        internal.workspace.configs.getById,
+        internal.runtimeLookups.workspaceConfigById,
         {
           accountId: accountId,
           workspaceId: createdId,
@@ -107,7 +110,7 @@ export async function handleWorkspaceConfigRoute(
 
   if (req.method === "GET") {
     const record: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -123,7 +126,7 @@ export async function handleWorkspaceConfigRoute(
   }
   if (req.method === "PATCH") {
     const existing: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -145,7 +148,7 @@ export async function handleWorkspaceConfigRoute(
       config: patch.config,
     });
     const updated: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -181,9 +184,9 @@ export async function handleWorkspaceConfigRoute(
 }
 
 // To the trash, with its disks for 7 days, or with `purge` gone for good, one in the trash too. An
-// own bucket's files stay the customer's. The record goes first, so no new run makes a disk, and
-// comes back when a disk delete fails, unless a purge may have deleted one: a live workspace would
-// get that again, over its old files.
+// own bucket's files stay the customer's. Its sandboxes end first, as one kept for unsaved writes
+// refuses a delete; a purge deletes those writes too. From the mutation on it is gone for the user:
+// what the file server does not answer is left to the passes.
 async function deleteWorkspace(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
@@ -191,63 +194,35 @@ async function deleteWorkspace(
   workspaceId: string,
   purge: boolean,
 ): Promise<Response> {
-  const lookup = (deleted: boolean): Promise<Doc<"workspaceConfigs"> | null> =>
-    ctx.runQuery(internal.workspace.configs.getById, {
-      accountId: accountId,
-      workspaceId: workspaceId,
-      deleted: deleted,
-    });
-  const live = await lookup(false);
-  const existing = live ?? (purge ? await lookup(true) : null);
+  const existing: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
+    internal.workspace.configs.getToDelete,
+    { accountId: accountId, workspaceId: workspaceId, purge: purge },
+  );
   if (!existing) return jsonError(404, "Workspace not found");
   if (!purge && isRetiredDisk(existing.config))
     throw new ClientError(RETIRED_DISK_FILES, "conflict");
   const ref = { accountId: accountId, workspaceId: existing._id };
-  if (purge) {
-    const forks = await ctx.runQuery(internal.workspace.configs.forks, ref);
-    if (forks.length > 0)
-      throw new ClientError(
-        `Forks of this workspace still read its files: ${forks.join(", ")}. Purge them first`,
-        "conflict",
-      );
-  }
-  if (live)
-    await ctx.runMutation(internal.workspace.configs.trash, {
-      ...ref,
-      purge: purge,
-    });
+  const namespace = await workspaceNamespace(accountId, existing._id);
+  const endSandboxes = (): Promise<void> =>
+    terminateReservedInstances(ctx, accountId, (instance) =>
+      reservedBy(instance, { namespace: namespace }),
+    );
+  if (!purge) await endSandboxes();
+  const fence: number = await ctx.runMutation(
+    purge ? internal.workspace.configs.purge : internal.workspace.configs.trash,
+    ref,
+  );
+  let filesPending = false;
   try {
-    if (live) {
-      // Sandboxes first: Byeol refuses to delete a disk a mount still writes. One kept for
-      // unsaved writes stops a delete that can be undone; a purge deletes those writes too.
-      const namespace = await workspaceNamespace(accountId, existing._id);
-      await terminateReservedInstances(ctx, accountId, (instance) =>
-        reservedBy(instance, { namespace: namespace }),
-      ).catch((error: unknown): void => {
-        if (!purge) throw error;
-      });
-    }
-    const disks = await ctx.runAction(internal.aws.workspaceFiles.purge, {
+    if (purge) await endSandboxes().catch((): void => {});
+    await ctx.runAction(internal.aws.workspaceFiles.deleteDisks, {
       ...ref,
+      fence: fence,
       purge: purge,
     });
-    if (purge) await ctx.runMutation(internal.workspace.configs.remove, ref);
-    else
-      await ctx.runMutation(internal.workspace.configs.countTrashedDisks, {
-        ...ref,
-        disks: disks,
-      });
   } catch (error) {
-    // The purge notes the number of disks just before it deletes the first.
-    if (purge && (await lookup(true))?.trashedDisks !== undefined) {
-      console.error(`purge of workspace ${existing._id} is unfinished`, error);
-      throw new ClientError(
-        `The purge did not finish. The workspace stays in the trash, and some of its files may already be gone for good. Repeat the purge: broods workspace delete ${existing._id} --purge`,
-        "service_unavailable",
-      );
-    }
-    if (live) await putBack(ctx, ref, purge);
-    throw error;
+    filesPending = true;
+    console.warn(`disks of workspace ${existing._id} remain`, error);
   }
   await writeAudit(ctx, {
     accountId: accountId,
@@ -266,12 +241,14 @@ async function deleteWorkspace(
     }),
   });
 
-  // A purge deletes Byeol's copy only: an operator deletes the bucket files lived in before it.
+  // A purge deletes the file server's copy only: an operator deletes the bucket files lived in
+  // before it.
   const oldFilesKept =
     purge && !!process.env.LEGACY_WORKSPACE_BUCKET && isManaged(existing);
 
   return json({
     deleted: true,
+    ...(filesPending ? { filesPending: true } : {}),
     ...(oldFilesKept ? { oldFilesKept: true } : {}),
   });
 }
@@ -280,12 +257,12 @@ function isManaged(workspace: Doc<"workspaceConfigs">): boolean {
   return !workspace.config?.storage?.bucket;
 }
 
-// Without `status` when Byeol does not answer: the record itself is still worth reading.
+// Without `status` when the file server does not answer: the record itself is still worth reading.
 async function diskStatus(
   accountId: Id<"accounts">,
   workspaceId: Id<"workspaceConfigs">,
-): Promise<{ status?: ByeolDiskSummary | null }> {
-  const disk = await byeolDisk(
+): Promise<{ status?: FileSystemDiskSummary | null }> {
+  const disk = await fileSystemDisk(
     await workspaceNamespace(accountId, workspaceId),
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -305,26 +282,6 @@ async function diskStatus(
   }
 }
 
-// Best effort, so the delete's own error is the one answered. A name taken meanwhile leaves the
-// workspace in the trash, where a restore still finds it.
-async function putBack(
-  ctx: ActionCtx,
-  ref: { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
-  purge: boolean,
-): Promise<void> {
-  try {
-    await ctx.runMutation(internal.workspace.configs.untrash, {
-      ...ref,
-      undo: true,
-    });
-    if (!purge) await ctx.runAction(internal.aws.workspaceFiles.undelete, ref);
-  } catch (error) {
-    console.warn(`workspace ${ref.workspaceId} is not fully back`, error);
-  }
-}
-
-// The record first, which refuses a name taken meanwhile; then the disks, putting the record
-// back in the trash when Byeol fails.
 async function undeleteWorkspace(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
@@ -332,30 +289,14 @@ async function undeleteWorkspace(
   workspaceId: string,
 ): Promise<Response> {
   const trashed: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-    internal.workspace.configs.getById,
-    { accountId: accountId, workspaceId: workspaceId, deleted: true },
+    internal.workspace.configs.getToDelete,
+    { accountId: accountId, workspaceId: workspaceId, purge: true },
   );
   if (!trashed) return jsonError(404, "Workspace is not in the trash");
-  const ref = { accountId: accountId, workspaceId: trashed._id };
-  await ctx.runMutation(internal.workspace.configs.untrash, ref);
-  try {
-    await ctx.runAction(internal.aws.workspaceFiles.undelete, {
-      ...ref,
-      // An own bucket still holds the files of a disk that is gone.
-      ...(isManaged(trashed) ? { expected: trashed.trashedDisks } : {}),
-    });
-  } catch (error) {
-    await ctx.runMutation(internal.workspace.configs.trash, {
-      ...ref,
-      disks: trashed.trashedDisks,
-    });
-    throw error;
-  }
-  const restored: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-    internal.workspace.configs.getById,
-    ref,
+  const restored: Doc<"workspaceConfigs"> = await ctx.runAction(
+    internal.aws.workspaceFiles.restore,
+    { accountId: accountId, workspaceId: trashed._id },
   );
-  if (!restored) return jsonError(404, "Workspace not found");
   await writeAudit(ctx, {
     accountId: accountId,
     projectId: restored.projectId,

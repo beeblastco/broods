@@ -4,9 +4,9 @@ import type { WorkspaceStorageConfig } from "../../../../apps/core/src/shared/do
 import type { S3ObjectInfo } from "../../../../apps/core/src/shared/s3.ts";
 import type { ResolvedWorkspace } from "../../../../apps/core/src/shared/workspaces.ts";
 import {
-  startFakeByeol,
-  type FakeByeol,
-} from "../../../../apps/core/tests/helpers/byeol.ts";
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "../../../../apps/core/tests/helpers/file-system.ts";
 
 const S3_PATH = import.meta.resolve("../../../../apps/core/src/shared/s3.ts");
 const realS3 = await import(S3_PATH);
@@ -16,7 +16,7 @@ const SKILL_TEXT =
   "---\nname: report-skill\ndescription: Builds reports\n---\n\nWrite the report.\n";
 
 let listings: Record<string, S3ObjectInfo[]> = {};
-let byeol: FakeByeol | undefined;
+let fileSystem: FakeFileSystem | undefined;
 
 await mock.module(S3_PATH, (): object => ({
   ...realS3,
@@ -53,8 +53,8 @@ beforeEach((): void => {
 });
 
 afterEach((): void => {
-  byeol?.stop();
-  byeol = undefined;
+  fileSystem?.stop();
+  fileSystem = undefined;
   process.env = { ...ORIGINAL_ENV };
 });
 
@@ -69,7 +69,7 @@ describe("loadConfiguredSkillPrompt", (): void => {
     ).rejects.toThrow("Skills require an account-scoped run");
   });
 
-  test("a deployment with no Byeol server cannot stage a skill", async (): Promise<void> => {
+  test("a deployment with no file server cannot stage a skill", async (): Promise<void> => {
     listings["acct_one/report-skill/"] = [
       object("acct_one/report-skill/SKILL.md"),
     ];
@@ -82,13 +82,13 @@ describe("loadConfiguredSkillPrompt", (): void => {
         [],
         workspace({ provider: "s3" }),
       ),
-    ).rejects.toThrow("This deployment has no Byeol server");
+    ).rejects.toThrow("This deployment has no file server");
   });
 
   test("stages the bundle whole with SKILL.md first and drops stale files", async (): Promise<void> => {
-    byeol = startFakeByeol();
+    fileSystem = startFakeFileSystem();
     const staged = new TextEncoder().encode("stale");
-    byeol.disks.set(
+    fileSystem.disks.set(
       NAMESPACE,
       new Map([[".claude/skills/report-skill/old.txt", staged]]),
     );
@@ -112,13 +112,15 @@ describe("loadConfiguredSkillPrompt", (): void => {
       "scripts/a.py",
       "scripts/b.py",
     ]);
-    expect([...(byeol.disks.get(NAMESPACE)?.keys() ?? [])].sort()).toEqual([
-      ".agents/skills/report-skill/SKILL.md",
-      ".agents/skills/report-skill/scripts/a.py",
-      ".agents/skills/report-skill/scripts/b.py",
-      ".claude/skills/report-skill/SKILL.md",
-      ".claude/skills/report-skill/scripts/a.py",
-      ".claude/skills/report-skill/scripts/b.py",
-    ]);
+    expect([...(fileSystem.disks.get(NAMESPACE)?.keys() ?? [])].sort()).toEqual(
+      [
+        ".agents/skills/report-skill/SKILL.md",
+        ".agents/skills/report-skill/scripts/a.py",
+        ".agents/skills/report-skill/scripts/b.py",
+        ".claude/skills/report-skill/SKILL.md",
+        ".claude/skills/report-skill/scripts/a.py",
+        ".claude/skills/report-skill/scripts/b.py",
+      ],
+    );
   });
 });

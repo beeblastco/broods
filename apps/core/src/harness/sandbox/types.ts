@@ -10,7 +10,7 @@ import type {
   SandboxRunMetadata,
   SandboxSize,
 } from "../../shared/sandbox-sizes.ts";
-import type { WorkspaceNotice } from "./byeol-session.ts";
+import type { WorkspaceNotice } from "./file-system-session.ts";
 
 export type {
   SandboxNetworkMode,

@@ -2,31 +2,37 @@
 
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
-import { internalAction } from "../_generated/server";
+import type { Doc, Id } from "../_generated/dataModel";
+import { internalAction, type ActionCtx } from "../_generated/server";
+import { terminateReservedInstances } from "../config/routes/shared";
+import { reservedBy } from "../model/cliSyncResources";
 import {
-  ByeolDisk,
-  byeolServer,
-  listByeolDisks,
+  destroyFileSystemWorkspace,
+  FileSystemDisk,
+  fileSystemServer,
+  listFileSystemDisks,
   orphanWorkspaceDisks,
-  type ByeolDiskSummary,
-} from "../model/byeol";
+  undeleteFileSystemWorkspace,
+  workspaceDiskIds,
+  type FileSystemDiskSummary,
+} from "../model/fileSystem";
 import {
+  normalizeWorkspaceConfig,
   PURGE_FIRST_RETRY_MS,
   workspaceNamespace,
+  type WorkspaceSaves,
 } from "../model/workspaceRules";
+import { ownWorkspace, workspaceConfigDoc } from "../workspace/configs";
 import { workspaceStorageValidator } from "../workspace/files";
 import {
   deleteWorkspacePath,
   listWorkspaceFiles,
-  purgeWorkspaceFilesystem,
   renameWorkspacePath,
-  undeleteWorkspaceFilesystem,
   uploadWorkspaceFile,
   withStorageAccess,
   workspaceDisk,
   workspacePathDisk,
-  workspaceFileDownloadUrl,
+  workspaceFileDownloadPath,
   type WorkspaceFileEntry,
 } from "../model/workspaceFs";
 
@@ -42,6 +48,20 @@ const workspaceRef = {
   workspaceId: v.id("workspaceConfigs"),
   storage: v.optional(workspaceStorageValidator),
 };
+
+const disksOfDelete = {
+  ...ownWorkspace,
+  /** Unset once the row is gone for good. */
+  fence: v.optional(v.number()),
+  purge: v.optional(v.boolean()),
+};
+
+interface DisksOfDelete {
+  accountId: Id<"accounts">;
+  workspaceId: Id<"workspaceConfigs">;
+  fence?: number;
+  purge?: boolean;
+}
 
 const skipped = v.array(v.object({ key: v.string(), reason: v.string() }));
 const diskSummary = v.object({
@@ -116,11 +136,11 @@ export const upload = internalAction({
   },
 });
 
-export const downloadUrl = internalAction({
+export const downloadPath = internalAction({
   args: { ...workspaceRef, path: v.string() },
   returns: v.string(),
   handler: async (ctx, args): Promise<string> => {
-    return await workspaceFileDownloadUrl(
+    return await workspaceFileDownloadPath(
       ctx,
       await withStorageAccess(ctx, args),
       args.path,
@@ -176,75 +196,116 @@ export const removePaths = internalAction({
   },
 });
 
-// To Byeol's trash, undoable for 7 days; `purge` deletes the disks now, once their number is noted.
-export const purge = internalAction({
-  args: { ...workspaceRef, purge: v.optional(v.boolean()) },
-  returns: v.number(),
-  handler: async (ctx, { purge, ...ref }): Promise<number> => {
-    return await purgeWorkspaceFilesystem(ref, {
-      purge: purge,
-      ...(purge
-        ? {
-            onlyIf: async (disks): Promise<boolean> => {
-              await ctx.runMutation(
-                internal.workspace.configs.countTrashedDisks,
-                {
-                  accountId: ref.accountId,
-                  workspaceId: ref.workspaceId,
-                  disks: disks,
-                },
-              );
+/**
+ * Puts the workspace's `storage.saves`, as it is now, in force on every disk it has. The next try
+ * is scheduled first, and called off only once every disk took what the workspace still asks for.
+ */
+export const applySaves = internalAction({
+  args: { ...ownWorkspace, attempt: v.optional(v.number()) },
+  returns: v.null(),
+  handler: async (ctx, { attempt = 1, ...ref }): Promise<null> => {
+    const next =
+      attempt < PURGE_PASSES
+        ? await ctx.scheduler.runAfter(
+            PURGE_FIRST_RETRY_MS * 2 ** (attempt - 1),
+            internal.aws.workspaceFiles.applySaves,
+            { ...ref, attempt: attempt + 1 },
+          )
+        : undefined;
+    const asked = async (): Promise<WorkspaceSaves | null> => {
+      const workspace: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
+        internal.workspace.configs.getById,
+        ref,
+      );
 
-              return true;
-            },
-          }
-        : {}),
-    });
+      return (
+        workspace &&
+        (normalizeWorkspaceConfig(workspace.config).storage.saves ?? "safe")
+      );
+    };
+    const saves = await asked();
+    if (saves) {
+      const namespace = await workspaceNamespace(
+        ref.accountId,
+        ref.workspaceId,
+      );
+      const server = fileSystemServer();
+      const { disks } = await listFileSystemDisks(server, namespace);
+      for (const id of workspaceDiskIds(namespace, disks))
+        await new FileSystemDisk(server, id).setSaves(saves);
+    }
+    // A change made meanwhile has a call of its own, which this one may have undone.
+    if (next && (await asked()) === saves) await ctx.scheduler.cancel(next);
+
+    return null;
   },
 });
 
-export const undelete = internalAction({
-  args: { ...workspaceRef, expected: v.optional(v.number()) },
-  returns: v.number(),
-  handler: async (ctx, { expected, ...ref }): Promise<number> => {
-    return await undeleteWorkspaceFilesystem(ref, expected);
+/**
+ * Deletes a workspace's disks for the delete or purge that gave `fence`, and with a purge its row.
+ * Answers whether that delete still stands.
+ */
+export const deleteDisks = internalAction({
+  args: disksOfDelete,
+  returns: v.boolean(),
+  handler: async (ctx, args): Promise<boolean> => await deleteAll(ctx, args),
+});
+
+/**
+ * Takes a workspace out of the trash with its files. It is live again only once every disk is back
+ * under this restore's fence, so no request of an earlier delete still does anything.
+ */
+export const restore = internalAction({
+  args: ownWorkspace,
+  returns: workspaceConfigDoc,
+  handler: async (ctx, ref): Promise<Doc<"workspaceConfigs">> => {
+    const { fence, before, disks } = await ctx.runMutation(
+      internal.workspace.configs.beginRestore,
+      ref,
+    );
+    const attempt = { ...ref, fence: fence };
+    try {
+      await undeleteFileSystemWorkspace(
+        await workspaceNamespace(ref.accountId, ref.workspaceId),
+        { fence: fence, before: before, expected: disks },
+      );
+
+      return await ctx.runMutation(internal.workspace.configs.publish, attempt);
+    } catch (error) {
+      await ctx.runMutation(internal.workspace.configs.giveUp, attempt);
+      throw error;
+    }
   },
 });
 
-// For a workspace whose record is gone or in the trash. Every pass looks again, as a run admitted
-// before the delete may still make a disk; it ends early once the workspace is back, which
-// `deletedAt` tells from a later delete. The daily sweep catches a disk that outlasts every pass.
+// Every pass looks again, as a run admitted before the delete may still make a disk; it ends early
+// once a later call has the workspace. A purge has no last pass while its row is there. The daily
+// sweep catches a disk that outlasts every pass.
 export const purgeDeleted = internalAction({
-  args: {
-    accountId: v.id("accounts"),
-    workspaceId: v.id("workspaceConfigs"),
-    deletedAt: v.optional(v.number()),
-    purge: v.optional(v.boolean()),
-    attempt: v.optional(v.number()),
-  },
+  args: { ...disksOfDelete, attempt: v.optional(v.number()) },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const attempt = args.attempt ?? 1;
-    const ref = { accountId: args.accountId, workspaceId: args.workspaceId };
-    const isDeleted = async (): Promise<boolean> =>
-      await ctx.runQuery(internal.workspace.configs.isDeleted, {
-        ...ref,
-        deletedAt: args.deletedAt,
-      });
+    const { attempt = 1, ...of } = args;
+    const isLast = attempt >= PURGE_PASSES;
+    let goesOn = true;
     try {
-      await purgeWorkspaceFilesystem(ref, {
-        purge: args.purge,
-        onlyIf: isDeleted,
+      const namespace = await workspaceNamespace(of.accountId, of.workspaceId);
+      await terminateReservedInstances(ctx, of.accountId, (instance) =>
+        reservedBy(instance, { namespace: namespace }),
+      ).catch((error: unknown): void => {
+        // Writes that could not be saved are waited for, but not for good.
+        if (!of.purge && !isLast) throw error;
       });
+      goesOn = (await deleteAll(ctx, of)) && !isLast;
     } catch (error) {
-      if (attempt >= PURGE_PASSES) throw error;
+      if (isLast && !of.purge) throw error;
       console.warn(`disks of workspace ${args.workspaceId} remain`, error);
     }
-    if (attempt < PURGE_PASSES && (await isDeleted()))
+    if (goesOn)
       await ctx.scheduler.runAfter(
-        PURGE_FIRST_RETRY_MS * 2 ** (attempt - 1),
+        PURGE_FIRST_RETRY_MS * 2 ** (Math.min(attempt, PURGE_PASSES) - 1),
         internal.aws.workspaceFiles.purgeDeleted,
-        { ...args, attempt: attempt + 1 },
+        { ...of, attempt: attempt + 1 },
       );
 
     return null;
@@ -252,16 +313,16 @@ export const purgeDeleted = internalAction({
 });
 
 // Disks are listed before workspaces: a disk is made only for a workspace that exists, so one
-// made during the sweep has its record in the second list. A disk is deleted, to Byeol's trash,
-// only when the sweep `confirm` names it, scheduled a day after the sweep that first saw it.
+// made during the sweep has its record in the second list. A disk is deleted, to the file server's
+// trash, only when the sweep `confirm` names it, scheduled a day after the sweep that first saw it.
 // A disk names no deployment, so only an operator who knows the server is this one's turns it on.
 export const sweepOrphanDisks = internalAction({
   args: { confirm: v.optional(v.array(v.string())) },
   returns: v.number(),
   handler: async (ctx, { confirm }): Promise<number> => {
-    if (process.env.BYEOL_SWEEP_ORPHAN_DISKS !== "true") return 0;
-    const server = byeolServer();
-    const { disks: diskIds } = await listByeolDisks(server);
+    if (process.env.FILE_SYSTEM_SWEEP_ORPHAN_DISKS !== "true") return 0;
+    const server = fileSystemServer();
+    const { disks: diskIds } = await listFileSystemDisks(server);
     const live = new Set<string>();
     let cursor: string | null = null;
     let isDone = false;
@@ -296,7 +357,7 @@ export const sweepOrphanDisks = internalAction({
     let deleted = 0;
     for (const id of orphans.filter((orphan): boolean => seen.has(orphan))) {
       try {
-        await new ByeolDisk(server, id).destroy();
+        await new FileSystemDisk(server, id).destroy();
         deleted++;
       } catch (error) {
         console.warn(`orphan workspace disk ${id} was not deleted`, error);
@@ -311,7 +372,7 @@ export const sweepOrphanDisks = internalAction({
 export const relist = internalAction({
   args: workspaceRef,
   returns: v.union(v.null(), diskSummary),
-  handler: async (ctx, args): Promise<ByeolDiskSummary | null> => {
+  handler: async (ctx, args): Promise<FileSystemDiskSummary | null> => {
     return await (
       await workspaceDisk(await withStorageAccess(ctx, args), true)
     ).relist();
@@ -330,7 +391,7 @@ export const attach = internalAction({
         ? await workspaceDisk(access)
         : (await workspacePathDisk(access, path)).disk;
     // A managed disk has nothing to attach, only old files that may still have to be listed.
-    await disk.openImport((): Promise<void> => disk.create());
+    await disk.openImport(() => disk.create());
 
     return null;
   },
@@ -347,3 +408,34 @@ export const renamePath = internalAction({
     );
   },
 });
+
+// The row is asked after the disks were listed, so none made since a restore is ever deleted.
+async function deleteAll(
+  ctx: ActionCtx,
+  { purge, ...of }: DisksOfDelete,
+): Promise<boolean> {
+  let stands = false;
+  await destroyFileSystemWorkspace(
+    await workspaceNamespace(of.accountId, of.workspaceId),
+    {
+      purge: purge,
+      fence: of.fence,
+      onlyIf: async (disks): Promise<boolean> => {
+        stands = await ctx.runMutation(internal.workspace.configs.claimDelete, {
+          ...of,
+          disks: disks,
+        });
+
+        return stands;
+      },
+    },
+  );
+  const { fence, ...ref } = of;
+  if (stands && purge && fence !== undefined)
+    await ctx.runMutation(internal.workspace.configs.finishPurge, {
+      ...ref,
+      fence: fence,
+    });
+
+  return stands;
+}

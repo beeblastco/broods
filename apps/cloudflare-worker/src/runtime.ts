@@ -5,7 +5,7 @@ import {
   type BashExecResult,
   type NetworkConfig,
 } from "just-bash/browser";
-import { ByeolFs } from "./byeol-fs.ts";
+import { RemoteFs } from "./remote-fs.ts";
 import type {
   RuntimeExecResult,
   WorkerExecRequest,
@@ -38,7 +38,8 @@ export interface RuntimeWorkspace {
 }
 
 export class Runtime extends WorkerEntrypoint {
-  // Only the sandbox's own disk is stored in R2; the workspace mounted over it lives on Byeol.
+  // Only the sandbox's own disk is stored in R2; the workspace mounted over it lives on the file
+  // system.
   async exec(
     request: Omit<WorkerExecRequest, "workspace">,
     state: Uint8Array | null,
@@ -46,7 +47,7 @@ export class Runtime extends WorkerEntrypoint {
   ): Promise<RuntimeExecResult> {
     const before = state === null ? null : await decodeState(state);
     const scratch = before === null ? emptyFs() : before.fs;
-    const disk = workspace ? await ByeolFs.open(workspace.files) : null;
+    const disk = workspace ? await RemoteFs.open(workspace.files) : null;
     const fs =
       workspace && disk
         ? new MountableFs({

@@ -27,18 +27,19 @@ private def number (value : Json) : Nat :=
   | _ => 0
 
 /-- `cleanupChannelPartitions`: a conversation-partitioned channel drops each conversation-isolated
-workspace's reserved sandboxes, then its files: a managed one's from before Byeol, or the objects in
-the customer's own bucket. The disk goes last, for good, and stays while an old file is left. -/
+workspace's reserved sandboxes, then its files: a managed one's from before the file system, or the objects in
+the customer's own bucket. The disk goes last, for good, and stays while an old file is left. A folder that a
+message since the close writes to again is left as it is, with its sandboxes. -/
 private def cleanupChannelPartitions (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let accountId := member options "accountId"
   let channelName := member options "channelName"
   let conversationKey := member options "conversationKey"
+  let closedAt ← Prog.effect "Date.now"
   let partition ← Prog.effect "channelPartitionOf" [member options "agentConfig", channelName]
   if member partition "by" != toJson "conversation" then
     return Twin.undefinedJson
   let _ ← Prog.effect "getStorage"
-  let mut deleted : Nat := 0
   for ref in items (member (member options "agentConfig") "workspaces") do
     let record ← Prog.effect "storage.workspaceConfigs.getById" [accountId, member ref "workspaceId"]
     let config := member record "config"
@@ -54,22 +55,23 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
       [base, toJson "conversation",
        Json.mkObj [("channelName", channelName), ("channelScopeKey", channelScopeKey),
          ("conversationKey", scopedKey), ("partition", partition)]]
+    let _ ← Prog.effect "workspaceDisk" [member config "storage", isolated]
+    if (← Prog.effect "disk.isWrittenSince" [closedAt]) == .bool true then
+      continue
     let keys ← Prog.effect "accountReservationKeys" [accountId, isolated]
     let _ ← Prog.effect "releaseReservedSandboxes" [accountId, keys]
     let own := (member (member config "storage") "bucket").getStr?.toOption.any (!·.isEmpty)
     if !own then
       match ← Prog.attempt "deleteLegacyFiles" [isolated] with
-      | .ok gone => deleted := deleted + number gone
+      | .ok _ => pure ()
       | .threw error _ =>
         let _ ← Prog.effect "toErrorMessage" [error]
         continue
       | .pending => return ← Prog.unsupported "the delete never settled"
-    let _ ← Prog.effect "workspaceDisk" [member config "storage", isolated]
     if own then
       for entry in items (← Prog.effect "disk.entries" []) do
-        let removed ← Prog.effect "disk.remove" [member entry "path"]
-        deleted := deleted + number removed
-    let _ ← Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true)]]
+        let _ ← Prog.effect "disk.remove" [member entry "path"]
+    let _ ← Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true), ("before", closedAt)]]
   return Twin.undefinedJson
 
 /-- `setLogService`: later log lines carry this service name. -/

@@ -15,7 +15,7 @@ import {
   resolveRequestId,
   withRequestId,
 } from "@broods/convex/model/requestId";
-import { logError, logInfo } from "./shared/log.ts";
+import { logError, logInfo, logWarn } from "./shared/log.ts";
 import {
   flushObservabilityNats,
   getSharedNatsConn,
@@ -31,8 +31,12 @@ import {
 } from "./shared/readiness.ts";
 
 const DEFAULT_REQUEST_BUDGET_MS = 10 * 60 * 1000;
-// Bodies held across every in-flight request: past it a burst of large posts would OOM the pod.
-const BUFFERED_BODY_BUDGET_BYTES = 128 * 1024 * 1024;
+// Bodies held across every in-flight request: past 128 MiB a burst of large posts would OOM the
+// pod. Anyone can fill the anonymous part, so signed-in callers have their own.
+const BODY_BUDGET_BYTES = {
+  anonymous: 32 * 1024 * 1024,
+  signedIn: 96 * 1024 * 1024,
+};
 // Never refused for the budget: a few stalled uploads must not turn away every small request.
 const SMALL_BODY_BYTES = 64 * 1024;
 // A buffered body; only the streamed file routes take up to the server's larger cap.
@@ -48,16 +52,17 @@ const ACCOUNT_RESOURCE_PATTERNS: RegExp[] = [
   /^\/v1\/mcp-service\/rpc$/,
 ];
 
-let bufferedBodyBytes = 0;
+const heldBodyBytes = { anonymous: 0, signedIn: 0 };
 
+type BodyBudget = keyof typeof BODY_BUDGET_BYTES;
 type BufferedBody =
-  | { text: string; bytes: number }
+  | { text: string; bytes: number; budget: BodyBudget }
   | { refused: 408 | 413 | 503 };
 
 // Injected, not imported: a static harness import drags the whole runtime into this file.
 export interface CoreRouteHandlers {
   accountHandler: (request: CoreRequest) => Promise<Response>;
-  handleByeolFilesRequest: (request: Request) => Promise<Response>;
+  handleFileSystemFilesRequest: (request: Request) => Promise<Response>;
   handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
   handleMountTokensRequest: (
@@ -68,8 +73,10 @@ export interface CoreRouteHandlers {
     request: CoreRequest,
     ctx: RequestContext,
   ) => Promise<Response>;
+  /** Looks the credential up, so a made-up token is not signed in. The body is still empty. */
+  isSignedIn: (request: CoreRequest) => Promise<boolean>;
   readiness: () => Promise<Checks>;
-  routesToByeolFiles: (pathname: string) => boolean;
+  routesToFileSystemFiles: (pathname: string) => boolean;
   routesToWorkspaceFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
   routesToMountTokens: (pathname: string) => boolean;
@@ -95,16 +102,16 @@ export function createRoute(
     }
 
     // Before the body is read as text: a file upload is bytes, streamed through.
-    if (handlers.routesToByeolFiles(url.pathname)) {
+    if (handlers.routesToFileSystemFiles(url.pathname)) {
       const response = await handlers
-        .handleByeolFilesRequest(request)
+        .handleFileSystemFilesRequest(request)
         .catch((err: unknown): Response => {
-          logError("Byeol file call failed", {
+          logError("File server call failed", {
             path: url.pathname,
             error: toErrorMessage(err),
           });
 
-          return errorResponse(502, "Byeol file call failed");
+          return errorResponse(502, "File server call failed");
         });
 
       return withRequestId(
@@ -119,7 +126,9 @@ export function createRoute(
       );
     }
     const requestId = resolveRequestId(request.headers.get("x-request-id"));
-    const body = await readBody(request);
+    const body = await readBody(request, () =>
+      handlers.isSignedIn(toCoreRequest(request, url, socketAddress, "")),
+    );
     if ("refused" in body) {
       return withRequestId(
         body.refused === 503
@@ -164,7 +173,7 @@ export function createRoute(
         requestId,
       );
     } finally {
-      bufferedBodyBytes -= body.bytes;
+      heldBodyBytes[body.budget] -= body.bytes;
     }
   };
 }
@@ -222,14 +231,21 @@ export function toCoreRequest(
 }
 
 // Counts bytes as they arrive, so a declared length that never shows up holds nothing.
-async function readBody(request: Request): Promise<BufferedBody> {
-  if (!request.body) return { text: "", bytes: 0 };
+async function readBody(
+  request: Request,
+  isSignedIn: () => Promise<boolean>,
+): Promise<BufferedBody> {
+  let budget: BodyBudget = "anonymous";
+  if (!request.body) return { text: "", bytes: 0, budget: budget };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
+  let checked = false;
   let refused: 408 | 413 | 503 | undefined;
+  const late = Promise.withResolvers<false>();
   const deadline = setTimeout((): void => {
     refused = 408;
+    late.resolve(false);
     void reader.cancel();
   }, BODY_READ_DEADLINE_MS);
   try {
@@ -237,20 +253,25 @@ async function readBody(request: Request): Promise<BufferedBody> {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      bufferedBodyBytes += value.byteLength;
+      heldBodyBytes[budget] += value.byteLength;
       if (bytes > MAX_BUFFERED_BODY_BYTES) {
-        refused = 413;
-      } else if (
-        bytes > SMALL_BODY_BYTES &&
-        bufferedBodyBytes > BUFFERED_BODY_BUDGET_BYTES
-      ) {
-        refused = 503;
-      } else {
-        chunks.push(value);
+        refused ??= 413;
+        continue;
       }
+      chunks.push(value);
+      if (bytes <= SMALL_BODY_BYTES) continue;
+      if (!checked && request.headers.has("authorization")) {
+        checked = true;
+        if (await Promise.race([signedInOrFalse(isSignedIn), late.promise])) {
+          heldBodyBytes.anonymous -= bytes;
+          heldBodyBytes.signedIn += bytes;
+          budget = "signedIn";
+        }
+      }
+      if (heldBodyBytes[budget] > BODY_BUDGET_BYTES[budget]) refused ??= 503;
     }
   } catch (err) {
-    bufferedBodyBytes -= bytes;
+    heldBodyBytes[budget] -= bytes;
     throw err;
   } finally {
     clearTimeout(deadline);
@@ -259,12 +280,40 @@ async function readBody(request: Request): Promise<BufferedBody> {
     return {
       text: new TextDecoder().decode(Buffer.concat(chunks)),
       bytes: bytes,
+      budget: budget,
     };
   }
-  bufferedBodyBytes -= bytes;
+  heldBodyBytes[budget] -= bytes;
   void reader.cancel();
 
   return { refused: refused };
+}
+
+async function signedInOrFalse(
+  isSignedIn: () => Promise<boolean>,
+): Promise<boolean> {
+  try {
+    return await isSignedIn();
+  } catch (err) {
+    logWarn("Credential of a large body not checked", {
+      error: toErrorMessage(err),
+    });
+
+    return false;
+  }
+}
+
+/** Run once at the start: one of the two settings alone counts as none, which nobody would see. */
+export function warnHalfClosedNetwork(): void {
+  const missing = [
+    "MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN",
+    "FILE_SYSTEM_CLOSED_MOUNT_ADDRESS",
+  ].filter((name) => !optionalEnv(name));
+  if (missing.length === 1)
+    logWarn(
+      "Closed lambda sandboxes cannot use workspaces: one of their two network settings is missing",
+      { missing: missing[0] },
+    );
 }
 
 if (import.meta.main) {
@@ -274,13 +323,16 @@ if (import.meta.main) {
   );
   const { handler: accountHandler } = await import("./accounts/handler.ts");
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
-  const { handleByeolFilesRequest, routesToByeolFiles } =
-    await import("./byeol-files.ts");
+  const { handleFileSystemFilesRequest, routesToFileSystemFiles } =
+    await import("./file-system-files.ts");
   const { handleWorkspaceFilesRequest, routesToWorkspaceFiles } =
     await import("./workspace-files.ts");
   const { handleMountTokensRequest, routesToMountTokens } =
     await import("./workspace-mount-tokens.ts");
   const { handler: harnessHandler } = await import("./harness/handler.ts");
+  const { mcpAuth } = await import("./harness/mcp-tasks.ts");
+  const { MCP_PATH } = await import("./harness/mcp/authkit.ts");
+  const { holdsCredential } = await import("./shared/auth.ts");
   const { flushUsage } = await import("./harness/plan-limits.ts");
   const { flushTaskUsage } = await import("./shared/convex/usage.ts");
   const { drainInProcessWorkers } = await import("./harness/worker-queue.ts");
@@ -304,6 +356,7 @@ if (import.meta.main) {
   requireSecretsEnv("MEDIA_TICKET_SECRET");
   requireSecretsEnv("TERMINAL_TICKET_SECRET");
   if (process.env.NATS_URL?.trim()) natsNames();
+  warnHalfClosedNetwork();
 
   initOtel();
   await startLegacyImport();
@@ -315,13 +368,17 @@ if (import.meta.main) {
   const route = createRoute(
     {
       accountHandler: accountHandler,
-      handleByeolFilesRequest: handleByeolFilesRequest,
+      handleFileSystemFilesRequest: handleFileSystemFilesRequest,
       handleMediaRequest: handleMediaRequest,
       handleMountTokensRequest: handleMountTokensRequest,
       handleWorkspaceFilesRequest: handleWorkspaceFilesRequest,
       harnessHandler: harnessHandler,
+      isSignedIn: async (request) =>
+        request.path === MCP_PATH
+          ? !((await mcpAuth(request)) instanceof Response)
+          : await holdsCredential(request.headers),
       readiness: coreReadiness,
-      routesToByeolFiles: routesToByeolFiles,
+      routesToFileSystemFiles: routesToFileSystemFiles,
       routesToMedia: routesToMedia,
       routesToMountTokens: routesToMountTokens,
       routesToWorkspaceFiles: routesToWorkspaceFiles,
@@ -333,7 +390,8 @@ if (import.meta.main) {
     port: positiveIntegerEnv("PORT", 3000),
     hostname: optionalEnv("HOSTNAME") ?? "0.0.0.0",
     idleTimeout: 255,
-    // Byeol's cap for the streamed file routes; buffered routes stop at MAX_BUFFERED_BODY_BYTES.
+    // The file server's cap for the streamed file routes; buffered routes stop at
+    // MAX_BUFFERED_BODY_BYTES.
     maxRequestBodySize: 64 * 1024 * 1024 + 1024,
     fetch: (request, bunServer) =>
       isMachineUpgrade(request)

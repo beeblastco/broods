@@ -1,10 +1,6 @@
 import Spec.Twin
 import Spec.Sandbox.Model
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/sandbox5b.tsv`.
--/
-
 namespace Spec.Sandbox.Wavesandbox5b
 
 open Lean Spec
@@ -669,7 +665,7 @@ private def sandboxHoldsWorkspace (call : Json) : Prog Json :=
 private def toolsSource (name : String) : String :=
   s!"apps/core/src/harness/tools/{name}"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/sandbox/http-executor.ts#HttpSandboxExecutor.run" httpRun,
    Twin.traced "apps/core/src/harness/sandbox/machine-executor.ts#upgradeMachineSocket"

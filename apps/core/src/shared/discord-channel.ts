@@ -10,8 +10,6 @@ import {
   type ChannelFile,
   type ChannelImage,
   type ChannelParseResult,
-} from "./channels.ts";
-import {
   chunkChannelText,
   isAllowedId,
   parseChannelWebhookBody,
@@ -455,7 +453,7 @@ export function createDiscordChannel(
         ...(resolvedCommand.commandToken
           ? { commandToken: resolvedCommand.commandToken }
           : {}),
-        userId: payload.member?.user?.id ?? payload.user?.id,
+        userId: interactionUser,
       };
 
       return {
@@ -476,9 +474,7 @@ export function createDiscordChannel(
             ...(payload.guild_id ? { workspaceRef: payload.guild_id } : {}),
             channelId: thread.channelId,
             ...(thread.threadId ? { threadId: thread.threadId } : {}),
-            ...((payload.member?.user?.id ?? payload.user?.id)
-              ? { userId: payload.member?.user?.id ?? payload.user?.id }
-              : {}),
+            ...(interactionUser ? { userId: interactionUser } : {}),
           },
           source: { ...source },
         },
@@ -699,7 +695,7 @@ async function callDiscordApi(
   path: string,
   body: Record<string, unknown>,
 ): Promise<void> {
-  const base = (apiUrl ?? "https://discord.com/api/v10").replace(/\/+$/, "");
+  const base = (apiUrl ?? DISCORD_API_BASE).replace(/\/+$/, "");
   const response = await channelApiFetch(apiUrl)(`${base}/${path}`, {
     method: "POST",
     headers: {

@@ -69,16 +69,16 @@ private def readHarnessStream (_call : Json) : Prog Json := do
   | .ok value => pure value
   | .error err => .fail err
 
-/-- `workdirNetwork`: a workspace sandbox also reaches the Byeol host it mounts from. -/
+/-- `workdirNetwork`: a workspace sandbox also reaches the file server host it mounts from. -/
 private def workdirNetwork (call : Json) : Prog Json := do
   let n := Twin.callArg call 0
   if nullish n then return Twin.undefinedJson
   let mode := text (get n "mode")
   if mode == "allow-all" then return Json.mkObj [("egress", toJson "default")]
   let listed := if mode == "deny-all" then Json.mkObj [] else n
-  let byeol ← if truthy (Twin.callArg call 1) then some <$> Prog.effect "byeolMountHost" []
+  let fileSystem ← if truthy (Twin.callArg call 1) then some <$> Prog.effect "fileSystemMountHost" []
     else pure none
-  let (names, cidrs) ← Tools.byeolAllow byeol
+  let (names, cidrs) ← Tools.fileSystemAllow fileSystem
   let allow := (items (get listed "allowDomains") ++ names).map (fun v =>
     Json.mkObj [("type", toJson "domain"), ("value", v)]) ++ items (get listed "allowCidrs") ++ cidrs
   return if allow.isEmpty then Json.mkObj [("egress", toJson "none")]
@@ -244,20 +244,28 @@ private def isExecResponse (args : Json) : Json :=
     | .bool _, "boolean" | .str _, "string" | .num _, "number" => true
     | _, _ => false)
 
-/-- `daytonaNetworkPolicy`: CIDRs only, so a workspace sandbox adds the Byeol host's addresses. -/
+/-- `daytonaNetworkPolicy`: a workspace sandbox adds the file server host's addresses, and its name to a
+domain list, which cannot go with a mount on port 80 or 443. -/
 private def daytonaNetworkPolicy (call : Json) : Prog Json := do
   let network := get (Twin.callArg call 0) "network"
+  let mounts := truthy (Twin.callArg call 1)
   let mode := if nullish network then toJson "deny-all" else get network "mode"
   if mode == toJson "allow-all" then return Json.mkObj [("blockAll", toJson false)]
-  let byeolCidrs ← if truthy (Twin.callArg call 1) then
-      items <$> Prog.effect "byeolMountCidrs" []
-    else pure []
+  let serverCidrs ← if mounts then items <$> Prog.effect "fileSystemMountCidrs" [] else pure []
   if mode == toJson "deny-all" then
     return Json.mkObj ([("blockAll", toJson true)] ++
-      if byeolCidrs.isEmpty then [] else [("allowCidrs", toJson byeolCidrs)])
-  let cidrs := items (get network "allowCidrs") ++ byeolCidrs
+      if serverCidrs.isEmpty then [] else [("allowCidrs", toJson serverCidrs)])
+  let server ← if mounts then Prog.effect "fileSystemMountHost" [] else pure (Json.mkObj [])
+  let named := if !mounts || truthy (get server "ip") then [] else [get server "host"]
+  let cidrs := items (get network "allowCidrs") ++ serverCidrs
+  let domains := items (get network "allowDomains")
+  let port := get server "port"
+  if mounts && !domains.isEmpty && (port == toJson (80 : Nat) || port == toJson (443 : Nat)) then
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [toJson s!"A Daytona sandbox with network.allowDomains cannot mount a workspace on port {port.compress}: Daytona ends the TLS of ports 80 and 443 itself. Remove allowDomains, or have the operator serve mounts on another port (FILE_SYSTEM_MOUNT_ADDRESS)"])
   return Json.mkObj ([("blockAll", toJson true)] ++
-    if cidrs.isEmpty then [] else [("allowCidrs", toJson cidrs)])
+    (if cidrs.isEmpty then [] else [("allowCidrs", toJson cidrs)]) ++
+    (if domains.isEmpty then [] else [("allowDomains", toJson (domains ++ named))]))
 
 /-- `exitedCleanly`: the process exited by itself with code 0. -/
 private def exitedCleanly (args : Json) : Json :=
@@ -1371,17 +1379,34 @@ private def createSandboxExecutor (call : Json) : Prog Json := do
   | some methods =>
     for method in "run" :: methods do
       let bound ← Prog.effect s!"executor.{method}.bind" [executor]
-      let _ ← Prog.effect "budgeted" [accountId, bound]
+      let _ ← Prog.effect "budgeted" [accountId, config, bound]
     return executor
 
 /-- `budgeted`: hands back the wrapper; what it does is `budgeted/return`. -/
 private def budgeted (_call : Json) : Prog Json :=
   pure (Json.mkObj [("$fn", toJson "")])
 
-/-- The wrapper `budgeted` returns: checks the account's budget, then makes the call. -/
+/-- `EXTERNAL_SANDBOX_PROVIDERS`: machines this deployment does not start. -/
+private def externalProviders : List String := ["custom", "machine", "worker"]
+
+/-- The wrapper `budgeted` returns: checks the account's budget, holds the sandbox against the
+account's limit while the call runs, then makes the call. -/
 private def budgetedCall (call : Json) : Prog Json := do
-  let _ ← Prog.effect "assertSandboxBudget" [Twin.moduleValue call "accountId"]
-  Prog.effect "call" [Twin.callArg call 0]
+  let accountId := Twin.moduleValue call "accountId"
+  let config := Twin.moduleValue call "config"
+  let request := Twin.callArg call 0
+  let _ ← Prog.effect "assertSandboxBudget" [accountId]
+  if externalProviders.contains (text (get config "provider")) then
+    return ← Prog.effect "call" [request]
+  let key ← if truthy (get config "persistent") then
+    Prog.effect "sandboxReservationKey" [request, config] else pure Twin.undefinedJson
+  let _ ← Prog.effect "holdSandbox" [accountId, key]
+  let result ← Prog.attempt "call" [request]
+  let _ ← Prog.effect "end"
+  match result with
+  | .ok value => return value
+  | .threw error _ => throw error
+  | .pending => Prog.unsupported "unfinished call"
 
 private def workdirConnection (call : Json) : Prog Json := do
   let options := get (Twin.callArg call 0) "options"
@@ -1397,7 +1422,8 @@ private def workdirConnection (call : Json) : Prog Json := do
     return ← Prog.fail (← Prog.effect "new ClientError"
       [toJson "config.options.apiKey is required when config.options.workdirUrl is set"])
   let apiKey ← if nullish customKey then Prog.effect "optionalEnv" [toJson "WORKDIR_API_KEY"] else pure customKey
-  return Json.mkObj [("baseUrl", baseUrl), ("apiKey", fallback apiKey (toJson ""))]
+  return Json.mkObj [("baseUrl", baseUrl), ("apiKey", fallback apiKey (toJson "")),
+    ("customHost", toJson (!missing customUrl))]
 
 /-- `daytonaClient`: one v2 client per key, the config's own or else the deployment's, kept in the
 module's `clients` map. -/
@@ -1537,6 +1563,7 @@ private def pulledImageName (call : Json) : Prog Json := do
     [image, Json.mkObj [("name", name), ("timeoutSeconds", toJson (600 : Nat))]]
   return name
 
+/-- `workdirClient`: for a custom host the SDK's request is replaced, which no effect shows. -/
 private def workdirClient (call : Json) : Prog Json := do
   let connection ← Prog.effect "workdirConnection" [Twin.callArg call 0]
   Prog.effect "new Client" [get connection "baseUrl", get connection "apiKey"]
@@ -1693,6 +1720,14 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
        [namespace_, get (get (Twin.callArg c 1) "controlPlane") "sandboxConfigId"]),
    plain (sandbox "utils" "configScopedKey") (fun a =>
      if truthy (Twin.arg a 1) then toJson s!"{text (Twin.arg a 0)}@{text (Twin.arg a 1)}" else Twin.arg a 0),
+   Twin.traced (sandbox "utils" "assertNamesWorkspace") (fun c => do
+     let key := Twin.callArg c 1
+     if truthy (get (Twin.callArg c 0) "namespace") then return Twin.undefinedJson
+     if (← Prog.effect "keyNamespace" [key]) == key then return Twin.undefinedJson
+     let refusal := if (Twin.callArg c 2) == Twin.undefinedJson
+       then toJson "The sandbox ended. It starts again, with its workspace, at the agent's next use"
+       else Twin.callArg c 2
+     Prog.fail (← Prog.effect "new ClientError" [refusal, toJson "conflict"])),
    plain (sandbox "utils" "keyNamespace") (fun a => toJson (Wavesandbox4a.namespaceOfKey (text (Twin.arg a 0)))),
    Twin.traced (sandbox "utils" "requestNamespace") (fun c => do
      let namespace_ := get (Twin.callArg c 0) "namespace"

@@ -189,70 +189,6 @@ describe("account management HTTP handler", () => {
     });
   });
 
-  it("leaves cron CRUD to the Convex config plane", async () => {
-    process.env.ADMIN_ACCOUNT_SECRET = "admin-secret";
-    process.env.SERVICE_AUTH_SECRET = "service-secret";
-    setStorageForTests(createFakeStorage({}));
-
-    const adminResponse = await handler(
-      createEvent("GET", "/v1/accounts/acct_test/crons", {
-        authorization: "Bearer admin-secret",
-      }),
-    );
-    expect(adminResponse.status).toBe(404);
-    expect(await responseJson(adminResponse)).toEqual({
-      error: {
-        message: "Not found",
-        type: "not_found_error",
-        code: "not_found",
-      },
-    });
-
-    for (const path of [
-      "/v1/crons",
-      "/v1/policies",
-      "/v1/sandboxes",
-      "/v1/workspaces",
-    ]) {
-      const serviceResponse = await handler(
-        createEvent("GET", path, {
-          authorization: "Bearer service-secret",
-          "x-account-id": "acct_test",
-        }),
-      );
-      expect(serviceResponse.status).toBe(403);
-      expect(await responseJson(serviceResponse)).toEqual({
-        error: {
-          message: "Forbidden",
-          type: "permission_error",
-          code: "forbidden",
-        },
-      });
-    }
-
-    for (const path of [
-      "/v1/accounts/acct_test/agents",
-      "/v1/accounts/acct_test/agents/agent_1",
-      "/v1/accounts/acct_test/policies",
-      "/v1/accounts/acct_test/sandboxes",
-      "/v1/accounts/acct_test/workspaces",
-    ]) {
-      const removedAdminResponse = await handler(
-        createEvent("GET", path, {
-          authorization: "Bearer admin-secret",
-        }),
-      );
-      expect(removedAdminResponse.status).toBe(404);
-      expect(await responseJson(removedAdminResponse)).toEqual({
-        error: {
-          message: "Not found",
-          type: "not_found_error",
-          code: "not_found",
-        },
-      });
-    }
-  });
-
   it("rejects service tokens on retained account delete", async () => {
     process.env.SERVICE_AUTH_SECRET = "service-secret";
     setStorageForTests(createFakeStorage({}));
@@ -271,6 +207,35 @@ describe("account management HTTP handler", () => {
     );
     expect(response.status).toBe(400);
     expect(await responseJson(response)).toMatchObject(serviceTokenRejection);
+  });
+
+  it("rejects agent runtime keys on retained account delete", async () => {
+    const removeAccount = mock(async () => true);
+    setStorageForTests(
+      createFakeStorage({
+        accounts: { remove: removeAccount },
+        agentDeployments: {
+          getByApiKeyHash: async function () {
+            return {
+              accountId: "acct_test",
+              endpointId: "env-endpoint",
+              projectSlug: "demo",
+              stageSlug: "development",
+              account: fakeAccount(),
+            };
+          },
+          touchLastUsed: async function () {},
+        },
+      }),
+    );
+
+    const response = await handler(
+      createEvent("DELETE", "/v1/account", {
+        authorization: "Bearer bsk_runtime-key",
+      }),
+    );
+    expect(response.status).toBe(401);
+    expect(removeAccount).not.toHaveBeenCalled();
   });
 
   it("lets a disabled owner retry self-delete without reopening other routes", async () => {
@@ -318,8 +283,9 @@ describe("account management HTTP handler", () => {
 
   it("revokes the account's workspace tokens right after the disable, and a failed revoke does not stop the delete", async () => {
     stubAccountDeletionDependencies();
-    process.env.BYEOL_URL = "http://byeol.test";
-    process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
+    process.env.FILE_SYSTEM_URL = "http://file-system.test";
+    process.env.FILE_SYSTEM_ADMIN_SECRET =
+      "admin-secret-0123456789abcdef0123456789";
     const accountSecret = "bask_revoke";
     const account = {
       ...fakeAccount(),
@@ -366,7 +332,7 @@ describe("account management HTTP handler", () => {
       }),
     );
     const headers = { authorization: `Bearer ${accountSecret}` };
-    const now = Math.floor(Date.now() / 1000);
+    const now = Date.now();
 
     expect(
       (await handler(createEvent("DELETE", "/v1/account", headers))).status,
@@ -383,7 +349,7 @@ describe("account management HTTP handler", () => {
     // Right after the disable, then again by each disk's destroy.
     expect(revoked.slice(0, 2)).toEqual(early);
     expect(revoked).toHaveLength(4);
-    // Exclusive: a token minted in the second of the disable is cut too.
+    // Exclusive: a token minted in the millisecond of the disable is cut too.
     expect(before).toBeGreaterThan(now);
     expect(
       events.findIndex((event) => event.startsWith("DELETE /v1/disks/")),
@@ -397,8 +363,8 @@ describe("account management HTTP handler", () => {
     expect(
       events.filter((event) => event === `POST /v1/disks/${namespace}/revoke`),
     ).toHaveLength(4);
-    delete process.env.BYEOL_URL;
-    delete process.env.BYEOL_ADMIN_SECRET;
+    delete process.env.FILE_SYSTEM_URL;
+    delete process.env.FILE_SYSTEM_ADMIN_SECRET;
   });
 
   it("keeps admin deletion available for an already-disabled account", async () => {

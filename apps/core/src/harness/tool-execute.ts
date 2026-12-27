@@ -1,5 +1,12 @@
+import { isSecretName } from "@broods/convex/model/secretNames";
 import type { ToolSet } from "ai";
+import { redactWithRunSecrets } from "../shared/log.ts";
+import type { ResolvedWorkspace } from "../shared/workspaces.ts";
 import type { Session } from "./session.ts";
+import type { SandboxStandIn } from "./tools/sandbox-stand-in.ts";
+
+// A shorter value ("test", "1234") turns up in ordinary output, and masking it would garble that.
+const MIN_MASKED_SECRET_LENGTH = 8;
 
 const AsyncGeneratorFunction = Object.getPrototypeOf(
   async function* (): AsyncGenerator<never, void, void> {},
@@ -159,6 +166,59 @@ export function wrapToolsWithOwnerFence(
   }));
 }
 
+// Masks secret `envVars` a tool prints, before the model reads them. `read` stays raw: an agent
+// that writes back what it read would put the mask in the file.
+export function wrapToolsWithSecretMask(
+  tools: ToolSet,
+  attached: readonly Pick<ResolvedWorkspace, "sandbox">[],
+  standIns?: ReadonlyMap<string, SandboxStandIn>,
+): ToolSet {
+  const secrets = secretEnvValues(attached);
+  if (secrets.length === 0) return tools;
+
+  const wrapped: ToolSet = {};
+  for (const [name, tool] of Object.entries(tools)) {
+    const call = tool.execute;
+    if (
+      typeof call !== "function" ||
+      name === "read" ||
+      standIns?.get(name)?.runsAs.includes("read")
+    ) {
+      wrapped[name] = tool;
+      continue;
+    }
+    wrapped[name] = {
+      ...tool,
+      execute: isStreamingExecute(call)
+        ? async function* (...args: Parameters<ToolExecute>) {
+            try {
+              for await (const output of call(...args)) {
+                yield redactWithRunSecrets(output, secrets);
+              }
+            } catch (error) {
+              throw maskedError(error, secrets);
+            }
+          }
+        : async (...args: Parameters<ToolExecute>): Promise<unknown> => {
+            try {
+              return redactWithRunSecrets(await call(...args), secrets);
+            } catch (error) {
+              throw maskedError(error, secrets);
+            }
+          },
+    } as ToolSet[string];
+  }
+
+  return wrapped;
+}
+
+function maskedError(error: unknown, secrets: readonly string[]): unknown {
+  if (!(error instanceof Error)) return redactWithRunSecrets(error, secrets);
+  const message = redactWithRunSecrets(error.message, secrets);
+
+  return message === error.message ? error : new Error(message);
+}
+
 async function runAfter(
   after: ToolExecuteHooks["after"],
   output: unknown,
@@ -172,4 +232,17 @@ async function runBefore(
   input: unknown,
 ): Promise<unknown> {
   return before ? await before(input) : input;
+}
+
+// Each value as it is and as JSON escapes it, for a command that prints JSON.
+function secretEnvValues(
+  attached: readonly Pick<ResolvedWorkspace, "sandbox">[],
+): string[] {
+  return attached.flatMap(({ sandbox }) =>
+    Object.entries(sandbox?.envVars ?? {}).flatMap(([name, value]) =>
+      value && value.length >= MIN_MASKED_SECRET_LENGTH && isSecretName(name)
+        ? [value, JSON.stringify(value).slice(1, -1)]
+        : [],
+    ),
+  );
 }

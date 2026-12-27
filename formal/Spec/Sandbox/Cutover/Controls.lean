@@ -89,8 +89,9 @@ theorem no_verify_deletes_early :
     (step { verifies := false } s (.deleteSource none)).1.bucket = [⟨notes, 1⟩] ∧
       (step {} s (.deleteSource none)).1.bucket = old := by decide
 
-/-- The end of the shared folder's conversation, its requests all answered. -/
-def ends (requests : Nat) : List Input := .cleanup 0 (some []) :: List.replicate requests (.sweep 0 .ok)
+/-- The end of the shared folder's conversation: nobody writes there again, and so many requests more are
+answered. -/
+def ends (requests : Nat) : List Input := .cleanup 0 (some []) :: List.replicate (requests + 1) (.sweep 0 .ok)
 
 /-- After a run a new command on the shared folder shows an old file of it. -/
 def shows (R : Rules) (settings : Proc → Settings) (trace : List Input) (requests : Nat) : Bool :=
@@ -152,6 +153,11 @@ theorem no_drain_loses_work :
     drain { drains := false } [.command true, .release {}, .ended .failed, .delete true] =
       ({ there := false, unsaved := true }, [.ran, .deleted .saved false]) := by decide
 
+/-- A stopped sandbox that is not started is deleted with what it holds, and nothing says so. -/
+theorem unstarted_sandbox_loses_work :
+    drain { starts := false } [.command true, .release { running := false }, .ended .failed, .delete true] =
+      ({ there := false, unsaved := true }, [.ran, .deleted .stopped false]) := by decide
+
 /-- Without the gate a command writes between the drain and the delete, and its work is lost. -/
 theorem no_gate_loses_work :
     drain { gated := false } [.release {}, .ended .saved, .command false, .delete true] =
@@ -199,9 +205,9 @@ theorem setting_gone_after_purge_hides :
     hides {} during (whole .core .list 5 ++ [.purge [], .configure .core { platform := .right }] ++
       whole .core .list 0) = true := by decide
 
-/-- A10 is needed: a sandbox that does not run is deleted with what it holds, and nothing says so. -/
-theorem stopped_sandbox_loses_work :
-    drain {} [.command true, .release { running := false }, .ended .failed, .delete true] =
+/-- A10 is needed: a sandbox its provider is already deleting goes with what it holds, and nothing says so. -/
+theorem leaving_sandbox_loses_work :
+    drain {} [.command true, .release { leaving := true }, .ended .failed, .delete true] =
       ({ there := false, unsaved := true }, [.ran, .deleted .stopped false]) := by decide
 
 /-- A10 is needed: with no account to tell, unsaved work goes without an audit event. -/

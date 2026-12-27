@@ -116,7 +116,7 @@ describe("normalizeWorkspaceConfig storage", (): void => {
   test("disk storage was removed", (): void => {
     expect((): unknown =>
       normalizeWorkspaceConfig({ storage: { provider: "disk" } }),
-    ).toThrow('"disk" was removed: every workspace is a Byeol disk now');
+    ).toThrow('"disk" was removed: every workspace is a file system disk now');
     expect((): unknown =>
       workspaceStorageOwnAuth({ provider: "disk" as never }),
     ).toThrow('config.storage.provider "disk" was removed');

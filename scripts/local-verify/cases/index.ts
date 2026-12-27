@@ -8,6 +8,7 @@ import { autoCompaction } from "./auto-compaction.ts";
 import { bashTimeout } from "./bash-timeout.ts";
 import { bodyBudget } from "./body-budget.ts";
 import { browserSandbox } from "./browser-sandbox.ts";
+import { closedLambdaWorkspace } from "./closed-lambda-workspace.ts";
 import { cloudflareSandbox } from "./cloudflare-sandbox.ts";
 import { connections } from "./connections.ts";
 import { conversationFiles } from "./conversation-files.ts";
@@ -47,6 +48,7 @@ import { refusedKeys } from "./refused-keys.ts";
 import { runToken } from "./run-token.ts";
 import { sandboxAdd } from "./sandbox-add.ts";
 import { scopedAccountKey } from "./scoped-account-key.ts";
+import { secretMask } from "./secret-mask.ts";
 import { sensitiveMcp } from "./sensitive-mcp.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
 import { stageBill } from "./stage-bill.ts";
@@ -111,6 +113,7 @@ export const verifyCases: readonly VerifyCase[] = [
   machineSandbox,
   machineKey,
   bashTimeout,
+  secretMask,
   providerTools,
   ownBucketSandbox,
   ownBucketKeys,
@@ -123,6 +126,7 @@ export const verifyCases: readonly VerifyCase[] = [
   conversationFiles,
   vercelSandbox,
   workdirSandbox,
+  closedLambdaWorkspace,
   trailingSlash,
   edgeHeaders,
   credentialPrefixes,

@@ -23,7 +23,7 @@ import {
   compatibilityApprovalStatus,
   createRuntimeToolApproval,
 } from "../src/harness/policy.ts";
-import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
+import * as fileSystemMounts from "../src/harness/sandbox/file-system-mount.ts";
 import {
   MachineSandboxExecutor,
   isMachineUpgrade,
@@ -87,7 +87,7 @@ import {
   type MachineConnectionWrite,
   type MachineKeyGrant,
 } from "./helpers/machine.ts";
-import { sessionStdout, startFakeByeol } from "./helpers/byeol.ts";
+import { sessionStdout, startFakeFileSystem } from "./helpers/file-system.ts";
 
 const PNG_1X1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -170,7 +170,7 @@ test("a command past its time limit failed, though its shell had exited 0 with a
 });
 
 test("a workspace mounts in an exec of its own, so the command's env never holds the token, and the result carries what the mount lost", async () => {
-  const byeol = startFakeByeol();
+  const fileSystem = startFakeFileSystem();
   const frames: MachineExecFrame[] = [];
   const lost = { id: 7, text: "killed" };
   await connectDaemon(core(), "my-mac", (frame, socket) => {
@@ -188,21 +188,21 @@ test("a workspace mounts in an exec of its own, so the command's env never holds
       outputLimitBytes: 1024,
     });
   } finally {
-    byeol.stop();
+    fileSystem.stop();
   }
 
   const [mount, command] = frames;
   expect(frames).toHaveLength(2);
   const path = `"$HOME/.broods/workspaces/fs-machine"`;
   expect(mount?.code).toBe(
-    `exec byeol session up --json --server '127.0.0.1:7001' ${path}`,
+    `exec file-system session up --json --server '127.0.0.1:7001' ${path}`,
   );
   expect(ran.notice).toMatchObject(lost);
-  expect(Object.keys(mount?.env ?? {})).toEqual(["BYEOL_TOKEN"]);
+  expect(Object.keys(mount?.env ?? {})).toEqual(["FILE_SYSTEM_TOKEN"]);
   expect(command?.code).toBe(
-    `exec byeol session exec ${path} -- bash -c 'echo hi'`,
+    `exec file-system session exec ${path} -- bash -c 'echo hi'`,
   );
-  expect(JSON.stringify(command?.env ?? {})).not.toContain("BYEOL_TOKEN");
+  expect(JSON.stringify(command?.env ?? {})).not.toContain("FILE_SYSTEM_TOKEN");
 });
 
 describe("mount tokens on a computer", () => {
@@ -223,13 +223,15 @@ describe("mount tokens on a computer", () => {
     );
   const of = (kind: MachineConnectionWrite["kind"]): MachineConnectionWrite[] =>
     writes.filter((write) => write.kind === kind);
-  let mount: ReturnType<typeof spyOn<typeof byeolMounts, "byeolMountTarget">>;
+  let mount: ReturnType<
+    typeof spyOn<typeof fileSystemMounts, "fileSystemMountTarget">
+  >;
   let writes: MachineConnectionWrite[];
 
   beforeEach(() => {
     writes = [];
     setStorageForTests(machineStorage(writes));
-    mount = spyOn(byeolMounts, "byeolMountTarget").mockResolvedValue({
+    mount = spyOn(fileSystemMounts, "fileSystemMountTarget").mockResolvedValue({
       server: "127.0.0.1:7001",
       tls: false,
       disk: "fs-machine",

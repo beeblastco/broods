@@ -3,7 +3,7 @@ import Spec.Sandbox.Model
 
 /-!
 What the tool twins share: JavaScript's view of JSON values, a small backtracking regular expression
-matcher, and the base64 and SHA-256 the tools call.
+matcher, and the base64 the tools call.
 -/
 
 namespace Spec.Sandbox.Tools
@@ -45,16 +45,9 @@ def field (value : Json) (key : String) : Json := value.getObjValD key
 
 def fieldAt (value : Json) (keys : List String) : Json := keys.foldl field value
 
-def hasKey (value : Json) (key : String) : Bool :=
-  match value.getObjVal? key with
-  | .ok _ => true
-  | .error _ => false
-
 def items : Json → List Json
   | .arr values => values.toList
   | _ => []
-
-def first (value : Json) : Json := (items value).headD Json.null
 
 def entries : Json → List (String × Json)
   | .obj pairs => pairs.toList
@@ -75,10 +68,6 @@ def isObj : Json → Bool
   | .obj _ => true
   | _ => false
 
-def isArr : Json → Bool
-  | .arr _ => true
-  | _ => false
-
 def strOf? : Json → Option String
   | .str value => some value
   | _ => none
@@ -97,8 +86,6 @@ def text : Json → String
 
 def strs (values : List String) : Json := Json.arr (values.map Json.str).toArray
 
-def nat (value : Nat) : Json := toJson value
-
 /-- An object literal. A null value stands for `undefined`, which `JSON.stringify` drops. -/
 def object (pairs : List (String × Json)) : Json :=
   Json.mkObj (pairs.filter fun pair => pair.2 != Json.null)
@@ -114,10 +101,6 @@ def intOf? : Json → Option Int
     let scale : Int := (10 : Int) ^ value.exponent
     if value.mantissa % scale == 0 then some (value.mantissa / scale) else none
   | _ => none
-
-/-- `[...new Set(values)]`: first occurrence wins. -/
-def dedupe {α : Type} [BEq α] (values : List α) : List α :=
-  (values.foldl (fun kept value => if kept.contains value then kept else value :: kept) []).reverse
 
 /-! ## Strings -/
 
@@ -140,8 +123,6 @@ def hasSublist : List Char → List Char → Bool
 def contains (value needle : String) : Bool := hasSublist needle.toList value.toList
 
 def split (value separator : String) : List String := value.splitOn separator
-
-def lastPart (value separator : String) : String := (split value separator).getLastD ""
 
 /-- `shellQuote`, sandbox/utils.ts:277. -/
 def shellQuote (value : String) : String :=
@@ -381,78 +362,6 @@ def fromBase64 (value : String) : Array Nat :=
     else (joined, total, out)
   (sextets.foldl step (0, 0, #[])).2.2
 
-/-! ## SHA-256 -/
-
-private def shaK : Array UInt32 := #[
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
-
-private def rotr (x : UInt32) (n : UInt32) : UInt32 := (x >>> n) ||| (x <<< (32 - n))
-
-private def wordsOf (block : List Nat) : List UInt32 :=
-  match block with
-  | a :: b :: c :: d :: rest =>
-    UInt32.ofNat (a * 16777216 + b * 65536 + c * 256 + d) :: wordsOf rest
-  | _ => []
-
-private def schedule (words : Array UInt32) : Array UInt32 :=
-  (List.range 48).foldl (fun w t =>
-    let i := t + 16
-    let w15 := w.getD (i - 15) 0
-    let w2 := w.getD (i - 2) 0
-    let s0 := rotr w15 7 ^^^ rotr w15 18 ^^^ (w15 >>> 3)
-    let s1 := rotr w2 17 ^^^ rotr w2 19 ^^^ (w2 >>> 10)
-    w.push (w.getD (i - 16) 0 + s0 + w.getD (i - 7) 0 + s1)) words
-
-private def compress (state : Array UInt32) (block : List Nat) : Array UInt32 :=
-  let w := schedule (wordsOf block).toArray
-  let at_ (i : Nat) : UInt32 := state.getD i 0
-  let final := (List.range 64).foldl (fun (s : Array UInt32) t =>
-    let a := s.getD 0 0
-    let b := s.getD 1 0
-    let c := s.getD 2 0
-    let d := s.getD 3 0
-    let e := s.getD 4 0
-    let f := s.getD 5 0
-    let g := s.getD 6 0
-    let h := s.getD 7 0
-    let s1 := rotr e 6 ^^^ rotr e 11 ^^^ rotr e 25
-    let ch := (e &&& f) ^^^ ((~~~e) &&& g)
-    let temp1 := h + s1 + ch + shaK.getD t 0 + w.getD t 0
-    let s0 := rotr a 2 ^^^ rotr a 13 ^^^ rotr a 22
-    let maj := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
-    #[temp1 + s0 + maj, a, b, c, d + temp1, e, f, g]) state
-  (List.range 8).toArray.map fun i => at_ i + final.getD i 0
-
-private def blocksOf : Nat → List Nat → List (List Nat)
-  | 0, _ => []
-  | _ + 1, [] => []
-  | fuel + 1, bytes => bytes.take 64 :: blocksOf fuel (bytes.drop 64)
-
-private def paddedBytes (bytes : List Nat) : List Nat :=
-  let size := bytes.length
-  let zeros := (120 - (size + 1) % 64) % 64
-  let lengthBytes := (List.range 8).map fun i => (size * 8) / 256 ^ (7 - i) % 256
-  bytes ++ [128] ++ List.replicate zeros 0 ++ lengthBytes
-
-private def hexByte (n : Nat) : List Char := [hexDigit (n / 16), hexDigit (n % 16)]
-
-/-- `createHash("sha256").update(value, "utf8").digest("hex")`. -/
-def sha256Hex (value : String) : String :=
-  let padded := paddedBytes (value.toUTF8.toList.map (·.toNat))
-  let start : Array UInt32 := #[
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
-  let digest := (blocksOf padded.length padded).foldl compress start
-  String.ofList (digest.toList.flatMap fun word =>
-    let n := word.toNat
-    hexByte (n / 16777216) ++ hexByte (n / 65536 % 256) ++ hexByte (n / 256 % 256) ++ hexByte (n % 256))
-
 /-- The argument of `queueMirrorUpsert({...})`: `undefined` fields are absent, as the recorder shows
 them. `options` is `none` when the call passes none. -/
 def mirrorUpsert (plane provider key id metadata : Json) (options : Option (List (String × Json))) :
@@ -466,12 +375,12 @@ def mirrorUpsert (plane provider key id metadata : Json) (options : Option (List
        | some pairs => Json.mkObj (present pairs)
        | none => Spec.Twin.undefinedJson)])
 
-/-- byeol-mount.ts `byeolMountHost()` as an allow-list adds it: a host name, or an IP as a CIDR. -/
-def byeolAllow : Option Json → Prog (List Json × List Json)
+/-- file-system-mount.ts `fileSystemMountHost()` as an allow-list adds it: a host name, or an IP as a CIDR. -/
+def fileSystemAllow : Option Json → Prog (List Json × List Json)
   | none => return ([], [])
-  | some byeol =>
-    if field byeol "ip" == .bool true then
-      return ([], [← Prog.effect "byeolHostCidr" [byeol]])
-    else return ([field byeol "host"], [])
+  | some fileSystem =>
+    if field fileSystem "ip" == .bool true then
+      return ([], [← Prog.effect "fileSystemHostCidr" [fileSystem]])
+    else return ([field fileSystem "host"], [])
 
 end Spec.Sandbox.Tools

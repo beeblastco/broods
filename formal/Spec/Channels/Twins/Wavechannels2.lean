@@ -15,6 +15,8 @@ private def string (v : Json) : Bool := v.getStr?.isOk
 private def nat (v : Json) : Nat := v.getNat?.toOption.getD 0
 private def a (c : Json) (n : Nat) : Json := Twin.callArg c n
 private def nullish (v fallback : Json) : Json := if missing v then fallback else v
+/-- `{ fetch: PUBLIC_HOST_FETCH }`, whose arrow has no name. -/
+private def publicFetchOption : Json := Json.mkObj [("fetch", Json.mkObj [("$fn", .str "")])]
 private def ulen (s : String) : Nat := s.toList.foldl (fun n c => n + if c.toNat > 0xffff then 2 else 1) 0
 private def utake (s : String) (n : Nat) : String :=
   String.ofList ((s.toList.foldl (fun (acc : List Char × Nat) c =>
@@ -512,7 +514,7 @@ private def thirdTwins : List Twin := [
   Twin.traced (core "slack-channel" "sendSlackWebhookResponse") (fun c => do
     let result ← Prog.attempt "sendSlackResponseUrl" [a c 0, Json.mkObj (
       [("text", a c 1), ("responseType", .str "in_channel")] ++
-      if live (a c 2) then [("blocks", a c 2)] else [])]
+      if live (a c 2) then [("blocks", a c 2)] else []), publicFetchOption]
     match result with
     | .ok _ => return Twin.undefinedJson
     | .threw err _ =>
@@ -886,7 +888,7 @@ private def questionClick (c : Json) : Prog Json := do
     let blocks ← Prog.effect "answeredSlackInputBlocks" [obj [("answer", label),
       ("promptBlock", get payload "messagePromptBlock"), ("userId", get payload "userId")]]
     Prog.spawn "sendSlackResponseUrl" [get payload "responseUrl", Json.mkObj
-      [("replaceOriginal", .bool true), ("text", label), ("blocks", blocks)]]
+      [("replaceOriginal", .bool true), ("text", label), ("blocks", blocks)], publicFetchOption]
   let value := get action "value"
   let channel := text channelId
   let team := text teamId

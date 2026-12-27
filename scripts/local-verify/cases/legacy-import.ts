@@ -18,9 +18,9 @@ interface ImportStatus {
   unowned: string[];
 }
 
-// The cutover: a managed workspace's pre-Byeol objects show the moment its disk is first made,
-// copy in behind, and leave the old bucket only when an operator verifies and asks. An agent's
-// private folder goes to that agent's own disk alone, one nobody owns to none.
+// The cutover: a managed workspace's pre-file-system objects show the moment its disk is first
+// made, copy in behind, and leave the old bucket only when an operator verifies and asks. An
+// agent's private folder goes to that agent's own disk alone, one nobody owns to none.
 export async function legacyImport(context: VerifyContext): Promise<void> {
   const account = context.account;
   const store = context.s3;

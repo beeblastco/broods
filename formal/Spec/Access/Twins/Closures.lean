@@ -21,10 +21,6 @@ private def prop (value : Json) (key : String) : Json :=
 private def text (value : Json) : String := value.getStr?.toOption.getD ""
 private def named (name : String) : Json := Json.mkObj [("$fn", toJson name)]
 
-/-- An object literal. The recorder drops `undefined` values from plain objects. -/
-private def obj (entries : List (String × Json)) : Json :=
-  Json.mkObj (entries.filter fun entry => entry.2 != Twin.undefinedJson)
-
 /-- The path of a request URL, `new URL(url).pathname`, for `scheme://host[/path][?query]`. -/
 private def pathname (url : String) : String :=
   let rest := (url.splitOn "://").getLast?.getD url
@@ -42,7 +38,7 @@ private def headerValue (request : Json) (name : String) : Json :=
     | none => Json.null
   | _ => Json.null
 
-/-- `createRoute`'s returned handler: health, readiness, Byeol files, workspace files,
+/-- `createRoute`'s returned handler: health, readiness, file server files, workspace files,
 the body read, then media, mount token, account and harness routes. -/
 def createRouteReturn (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
@@ -61,13 +57,13 @@ def createRouteReturn (call : Json) : Prog Json := do
     let ready ← Prog.effect "readinessResponse" [checks]
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [ready, id]
-  if (← Prog.effect "handlers.routesToByeolFiles" [toJson path]) == toJson true then
-    let response ← match ← Prog.attempt "handlers .handleByeolFilesRequest" [request] with
+  if (← Prog.effect "handlers.routesToFileSystemFiles" [toJson path]) == toJson true then
+    let response ← match ← Prog.attempt "handlers .handleFileSystemFilesRequest" [request] with
       | .ok response => pure response
       | .threw error _ => do
         let _ ← Prog.effect "toErrorMessage" [error]
-        Prog.effect "errorResponse" [toJson 502, toJson "Byeol file call failed"]
-      | .pending => Prog.unsupported "a Byeol file call that never settled"
+        Prog.effect "errorResponse" [toJson 502, toJson "File server call failed"]
+      | .pending => Prog.unsupported "a file server call that never settled"
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [response, id]
   if (← Prog.effect "handlers.routesToWorkspaceFiles" [toJson path]) == toJson true then
@@ -75,7 +71,7 @@ def createRouteReturn (call : Json) : Prog Json := do
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [response, id]
   let requestId ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
-  let body ← Prog.effect "readBody" [request]
+  let body ← Prog.effect "readBody" [request, Json.mkObj [("$fn", toJson "")]]
   if field body "refused" != Twin.undefinedJson then
     let refusal ← if field body "refused" == toJson 503 then
         Prog.effect "errorResponse" [toJson 503, toJson "Core is busy", Json.mkObj [],

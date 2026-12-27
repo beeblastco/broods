@@ -6,29 +6,8 @@ const options = {
   tsconfig: "./tsconfig.dts.json",
 };
 
-export default [
-  {
-    input: "src/index.ts",
-    output: {
-      file: "dist/index.d.ts",
-      format: "es",
-    },
-    plugins: [dts(options)],
-  },
-  {
-    input: "src/mcp-tools.ts",
-    output: {
-      file: "dist/mcp-tools.d.ts",
-      format: "es",
-    },
-    plugins: [dts(options)],
-  },
-  {
-    input: "src/account.ts",
-    output: {
-      file: "dist/account.d.ts",
-      format: "es",
-    },
-    plugins: [dts(options)],
-  },
-];
+export default ["index", "mcp-tools", "account"].map((name) => ({
+  input: `src/${name}.ts`,
+  output: { file: `dist/${name}.d.ts`, format: "es" },
+  plugins: [dts(options)],
+}));

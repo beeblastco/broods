@@ -5,12 +5,13 @@ import {
   resolveWorkspace,
   runSandbox,
   sandboxRunMetadata,
+  saveFailure,
   toBase64,
   toWorkspaceRelative,
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import { tellNotice } from "../sandbox/byeol-session.ts";
+import { tellNotice } from "../sandbox/file-system-session.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
@@ -58,10 +59,7 @@ Usage notes:
             metadata: sandboxRunMetadata(context, ws),
           });
           if (!result.ok) {
-            return toolError(
-              `${tellNotice(result)}${result.stderr}${result.stdout}`.trim() ||
-                "Error: write failed",
-            );
+            return toolError(saveFailure(result, "write"));
           }
 
           return `${tellNotice(result)}${result.stdout.trim()}`;
@@ -75,8 +73,9 @@ Usage notes:
 }
 
 // A reader never sees half a file: the bytes land beside it, are checked whole and synced, then
-// renamed over it, or linked when createOnly, which Byeol fails across mounts if the file exists.
-// The last writer wins; an edit that read the file before this write is refused by its version.
+// renamed over it, or linked when createOnly, which the file server fails across mounts if the file
+// exists. The last writer wins; an edit that read the file before this write is refused by its
+// version.
 export function writeScript(
   rel: string,
   content: string,

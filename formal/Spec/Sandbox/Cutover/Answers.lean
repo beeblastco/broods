@@ -194,10 +194,10 @@ theorem step_told {s : State} (h : Inv s) (i : Input) : ∀ e ∈ (step {} s i).
       · rw [List.mem_singleton.1 he]; trivial
     · rw [List.mem_singleton.1 he]; trivial
   | cleanup id folder =>
-    simp only [step, ite_true] at he
+    simp only [step] at he
     split at he
     · cases he
-    · exact (sweepObjects_holds _ id _).2.2.1 e he ▸ trivial
+    · exact (cleanupStart_holds _ id _).2.2.1 e he ▸ trivial
   | sweep id net =>
     simp only [step] at he
     split at he
@@ -399,7 +399,7 @@ theorem named_deletes {s : State} (w : Whole s) (i : Input) (o : Object) (ho : o
   | _ =>
     exfalso
     apply gone
-    simp only [step, ite_true]
+    simp only [step]
     repeat' split
     all_goals first
       | exact ho
@@ -407,7 +407,7 @@ theorem named_deletes {s : State} (w : Whole s) (i : Input) (o : Object) (ho : o
       | (rw [(answer_quiet _ _ _ _).same]; exact ho)
       | (rw [(refreshed_quiet s _).same]; exact ho)
       | (rw [show s.forVerify.bucket = s.bucket from (refreshed_quiet s _).same]; exact ho)
-      | (rw [(sweepObjects_holds _ _ _).2.1]; exact ho)
+      | (rw [(cleanupStart_holds _ _ _).2.1]; exact ho)
 
 theorem deleteLate_removed {s : State} (f : Folder) (o : Object) (ho : o ∈ s.bucket)
     (gone : o ∉ (step {} s (.deleteLate f)).1.bucket) :

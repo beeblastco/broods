@@ -121,7 +121,7 @@ export function WorkspaceFilesTab({
   const removeRuntimePath = useAction(api.workspace.filesPublic.remove);
   const renameRuntimePath = useAction(api.workspace.filesPublic.rename);
   const readRuntimeFile = useAction(api.workspace.filesPublic.read);
-  const runtimeFileUrl = useAction(api.workspace.filesPublic.downloadUrl);
+  const runtimeDownloadPath = useAction(api.workspace.filesPublic.downloadPath);
   const runtimeShareLink = useAction(api.workspace.filesPublic.shareLink);
   const convex = useConvex();
 
@@ -459,11 +459,15 @@ export function WorkspaceFilesTab({
     async (file: FileRecord): Promise<string> => {
       if (!projectId) throw new Error("Project not loaded");
       if (workspaceId) {
-        return await runtimeFileUrl({
+        const endpoint = resolveCoreEndpoint();
+        if (!endpoint.ok) throw new Error(endpoint.message);
+        const downloadPath = await runtimeDownloadPath({
           projectId: projectId,
           workspaceId: workspaceId,
           path: file.path,
         });
+
+        return `${endpoint.httpBaseUrl}${downloadPath}`;
       }
       const url = await convex.query(api.workspace.files.getFileDownloadUrl, {
         projectId: projectId,
@@ -474,7 +478,7 @@ export function WorkspaceFilesTab({
 
       return url;
     },
-    [convex, nodeId, projectId, runtimeFileUrl, workspaceId],
+    [convex, nodeId, projectId, runtimeDownloadPath, workspaceId],
   );
 
   // A day-long link on the gateway, which core serves at any size.

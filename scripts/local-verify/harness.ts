@@ -54,13 +54,13 @@ export interface MachineConnection {
   stop: () => Promise<void>;
 }
 
-/** The `byeol` a stand-in for a sandbox runs: its `--all` stays under the root it names. */
-export function sandboxByeolEnv(byeolBin: string): {
-  BYEOL_REAL: string;
+/** The `file-system` a stand-in for a sandbox runs: its `--all` stays under the root it names. */
+export function sandboxFileSystemEnv(fileSystemBin: string): {
+  FILE_SYSTEM_REAL: string;
   PATH: string;
 } {
   return {
-    BYEOL_REAL: byeolBin,
+    FILE_SYSTEM_REAL: fileSystemBin,
     PATH: `${join(import.meta.dir, "bin")}:${process.env.PATH}`,
   };
 }
@@ -93,8 +93,8 @@ export interface SubagentStartedLog {
 export interface VerifyContext {
   account: BroodsAccountClient;
   accountSecret: string;
-  /** The stack's Byeol server, which holds every workspace. */
-  byeol: {
+  /** The stack's file server, which holds every workspace. */
+  fileSystem: {
     adminSecret: string;
     bin: string;
     mountAddress: string;
@@ -135,7 +135,7 @@ export interface VerifyContext {
   /** The edge with the per-address limits a cluster has; the case stops it. */
   startLimitedEdge: () => Promise<LimitedEdge>;
   stageTicketSecret: string;
-  /** Where core looks for its workdir host: a case serves the fake one there. */
+  /** Where core looks for its workdir and MicroVM hosts: a case serves the fake one there. */
   workdirPort: number;
 }
 
@@ -525,7 +525,7 @@ export function mountsUnder(root: string): string[] {
 }
 
 export function unmountWorkspace(mountPath: string): void {
-  const state = join(dirname(mountPath), `.${basename(mountPath)}.byeol`);
+  const state = join(dirname(mountPath), `.${basename(mountPath)}.file-system`);
   spawnSync("fusermount3", ["-u", mountPath]);
   // The mount holds this lock until everything is sent and it is gone.
   spawnSync("flock", ["-w", "5", join(state, "alive"), "true"]);
