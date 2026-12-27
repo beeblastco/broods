@@ -436,6 +436,8 @@ def Prog.replay (fuel : Nat) (prog : Prog Json) (recorded : List Recorded) (at_ 
     | .call fn args next, head :: rest =>
       if !agrees fn args head then
         diverged at_ s!"recording has {head.fn}" (callJson fn args)
+      else if head.blockSize == 0 then
+        diverged at_ "the code did not wait for this effect: use spawn" (callJson fn args)
       else if head.blockSize != 1 then
         diverged at_ "this effect overlapped others in the recording: use par" (callJson fn args)
       else
