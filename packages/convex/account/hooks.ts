@@ -75,12 +75,27 @@ export const create = internalMutation({
     events: v.array(accountHookEventValidator),
     bundleStorageKey: v.string(),
     sha256: v.string(),
+    nameMustBeFree: v.optional(v.boolean()),
   },
   returns: v.id("accountHooks"),
   handler: async (ctx, args): Promise<Id<"accountHooks">> => {
     const account = await ctx.db.get(args.accountId);
     if (!account) {
       throw new Error(`Account not found: ${args.accountId}`);
+    }
+    if (args.nameMustBeFree) {
+      const active = await ctx.db
+        .query("accountHooks")
+        .withIndex("by_accountId_and_status", (q) =>
+          q.eq("accountId", args.accountId).eq("status", "active"),
+        )
+        .collect();
+      if (active.some((hook) => hook.name === args.name)) {
+        throw new ClientError(
+          `hook:${args.name} already exists in this account`,
+          "conflict",
+        );
+      }
     }
 
     const now = Date.now();

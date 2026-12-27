@@ -1,10 +1,6 @@
 import Spec.Channels.Twins.Wavechannels8a
 import Spec.Channels.Twins.Wavechannels1.Base
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign4/channels4b.tsv`.
--/
-
 namespace Spec.Channels.Wavechannels4b
 
 open Lean Spec Spec.Channels Spec.Channels.Wavechannels1.Base
@@ -302,7 +298,7 @@ private def handleClose (call : Json) : Prog Json := do
   Spec.Channels.Wavechannels8a.socketFields self [("socket", .null), ("awaitingAck", .bool false)]
   return undef
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/shared/telegram-channel.ts#createTelegramChannel" createTelegramChannel,
    Twin.traced "apps/core/src/shared/telegram-channel.ts#BroodsTelegramAdapter.downloadFile" downloadFile,

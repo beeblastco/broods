@@ -1111,7 +1111,6 @@ private def createWrappedAccountKey (call : Json) : Prog Json := do
   let dek ← Prog.effect "crypto.getRandomValues" [encodeBytes (List.replicate 32 0)]
   Prog.effect "wrapAccountKey" [Twin.callArg call 0, Twin.callArg call 1, keyId, dek]
 
-/-- Whether `JSON.stringify` of this value cannot depend on key insertion order. -/
 private def encrypt (call : Json) : Prog Json := do
   let scope := Twin.callArg call 0
   let value := Twin.callArg call 1
