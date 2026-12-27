@@ -6,6 +6,7 @@ import {
   agentReadiness,
   enabledMemberStatus,
   failedRunsLabel,
+  lastRunLabel,
   mcpMemberStatus,
   nodeStatus,
   sandboxMemberStatus,
@@ -246,13 +247,25 @@ describe("nodeStatus", () => {
   });
 });
 
+describe("lastRunLabel", () => {
+  test("says how long ago, and says so when nothing ran", () => {
+    const now = Date.UTC(2026, 8, 14, 12);
+    const hour = 60 * 60_000;
+
+    expect(lastRunLabel(null, now)).toBe("No runs in 24h");
+    expect(lastRunLabel(now - 20_000, now)).toBe("Last run just now");
+    expect(lastRunLabel(now - 3 * hour, now)).toBe("Last run 3h ago");
+  });
+});
+
 describe("failedRunsLabel", () => {
   test("names the total while it fits beside the status, and drops it when it would not", () => {
     const healthy = "Healthy".length;
+    const configMissing = "Config missing".length;
 
     expect(failedRunsLabel(3, 41, healthy)).toBe("3 of 41 failed");
-    expect(failedRunsLabel(12, 99, healthy)).toBe("12 of 99 failed");
-    expect(failedRunsLabel(12, 340, healthy)).toBe("12 failed");
-    expect(failedRunsLabel(3, 41, "Config missing".length)).toBe("3 failed");
+    expect(failedRunsLabel(120, 1300, healthy)).toBe("120 of 1300 failed");
+    expect(failedRunsLabel(3, 41, configMissing)).toBe("3 of 41 failed");
+    expect(failedRunsLabel(12, 340, configMissing)).toBe("12 failed");
   });
 });

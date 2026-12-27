@@ -6100,6 +6100,12 @@ export declare const internal: {
       },
       { nodeId: string; sandboxId: Id<"sandboxConfigs"> }
     >;
+    retidyLayouts: FunctionReference<
+      "mutation",
+      "internal",
+      { cursor?: string; dryRun?: boolean },
+      { cursor: string | null; moved: number }
+    >;
   };
   channel: {
     connections: {
@@ -6774,6 +6780,7 @@ export declare const internal: {
         "internal",
         { project: string; secretHash: string; stage: string },
         null | {
+          heldMcpBundles: Record<string, string>;
           ids: {
             agents: Record<string, string>;
             channelRecords: Record<string, string>;
@@ -6794,15 +6801,18 @@ export declare const internal: {
         "internal",
         { project: string; secretHash: string; stage: string },
         null | {
-          changes: Array<{
-            at: number;
-            by: string;
-            change: "added" | "changed" | "removed";
-            kind: "agent" | "sandbox" | "workspace";
-            name: string;
-          }>;
-          syncedAt: number;
-          unchecked: null | "busy" | "old";
+          handChanges: null | {
+            changes: Array<{
+              at: number;
+              by: string;
+              change: "added" | "changed" | "removed";
+              kind: "agent" | "sandbox" | "workspace";
+              name: string;
+            }>;
+            syncedAt: number;
+            unchecked: null | "busy" | "old";
+          };
+          heldMcpBundles: Record<string, string>;
         }
       >;
       listEnvBySecretHash: FunctionReference<
@@ -7638,6 +7648,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          restingReservedUntil?: number;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;
@@ -7968,6 +7979,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          restingReservedUntil?: number;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;
@@ -8333,6 +8345,7 @@ export declare const internal: {
             leaseExpiresAt: number;
             owner: string;
             project: string;
+            restingReservedUntil?: number;
             sandboxName: string;
             secretsHash: string;
             shippedBytes: number;
@@ -8412,6 +8425,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          restingReservedUntil?: number;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;
@@ -8576,6 +8590,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          restingReservedUntil?: number;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;

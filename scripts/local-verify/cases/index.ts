@@ -20,6 +20,7 @@ import { deployHistory } from "./deploy-history.ts";
 import { handChanges } from "./hand-changes.ts";
 import { harnessCheckpoint } from "./harness-checkpoint.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
+import { heldMcpBundle } from "./held-mcp-bundle.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
 import { manifestSync } from "./manifest-sync.ts";
 import { manyAgentSync } from "./many-agent-sync.ts";
@@ -121,6 +122,7 @@ export const verifyCases: readonly VerifyCase[] = [
   handChanges,
   deployHistory,
   largeSkillSync,
+  heldMcpBundle,
   stageSource,
   stageDelete,
   stageHooks,
