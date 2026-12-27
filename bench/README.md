@@ -67,8 +67,10 @@ is graded by itself, with its own machine ratio. One process can run a single
 case far slower than the next one does, with a low spread, so its samples alone
 do not show it. The case clears only when the second run has it inside three
 quarters of its allowance and inside `noiseCeilingPct`; anything else, skipped or
-missing included, keeps it red. `--out` keeps the first run. A regression close to
-the allowance can still pass, because a case drifts by up to 20% between hosts.
+missing included, keeps it red. `--out` keeps the first run. A real
+regression can still pass, because an unchanged case has read from 36% under to
+47% over its baseline: a 40% slowdown against a 30% allowance passes about one
+time in three.
 
 A case whose own spread exceeds `noiseCeilingPct` reports as `NOISY` and never
 fails on drift; it still fails the ceiling when even its fastest sample is over
