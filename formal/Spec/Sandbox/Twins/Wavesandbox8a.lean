@@ -200,8 +200,8 @@ private def withinReconnectBudget (externalId : Json) (body : Prog (Option Json)
     | _ => Prog.unsupported "an answer that never came while the timer did not fire"
     let expired := Json.mkObj [("$error", Json.mkObj
       [("name", toJson "Error"),
-       ("message", toJson (s!"workdir host did not answer a reconnect to sandbox {str externalId} " ++
-         s!"within {reconnectBudgetMs / 1000}s; it may still be resuming, try again")),
+       ("message", toJson (s!"workdir host did not answer for sandbox {str externalId} " ++
+         s!"within {reconnectBudgetMs / 1000}s; it may still be busy, try again")),
        ("fields", Json.mkObj []), ("$class", toJson "Error")])]
     let _ ← Prog.effect "reject" [expired]
     let _ ← Prog.effect "clearTimeout" [timer]
@@ -210,6 +210,21 @@ private def withinReconnectBudget (externalId : Json) (body : Prog (Option Json)
 /-- `#reconnect`. -/
 def reconnect (call externalId : Json) : Prog Json :=
   withinReconnectBudget externalId (reconnectStored call externalId)
+
+/-- `#lookUp`. -/
+def lookUp (externalId : Json) : Prog Json :=
+  withinReconnectBudget externalId (awaitEffect "this.#client.sandboxes.get" [externalId])
+
+/-- `#deleteFromHost`: for a sandbox the host calls failed, an error that reads as gone will do. -/
+def deleteFromHost (sandbox : Json) : Prog Unit := do
+  let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
+  if same state (toJson "terminating") then return
+  let _ ← tryCatch
+    (withinReconnectBudget (sandboxId sandbox) (awaitEffect "sandbox.delete" []))
+    fun error => do
+      if isUnsupported error || !same state (toJson "error") then Prog.fail error
+      if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
+      return Json.null
 
 private def metadataOf (request : Json) : Json := field request "metadata"
 
@@ -255,8 +270,7 @@ def retireGone (call key externalId cause : Json) : Prog Unit := do
        "so it is kept; try again")),
      ("fields", Json.mkObj []), ("$class", toJson "Error")])]
   let look ← tryCatch
-    (some <$> withinReconnectBudget externalId
-      (awaitEffect "this.#client.sandboxes.get" [externalId]))
+    (some <$> lookUp externalId)
     fun error => do
       if isUnsupported error then Prog.fail error
       if truthy (← Prog.effect "hostAnswersGone" [error]) then return none
@@ -265,8 +279,7 @@ def retireGone (call key externalId cause : Json) : Prog Unit := do
     let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
     if !same state (toJson "error") && !same state (toJson "terminating") then
       Prog.fail unconfirmed
-    if same state (toJson "error") then
-      let _ ← withinReconnectBudget externalId (awaitEffect "failed.delete" [])
+    deleteFromHost sandbox
   let _ ← Prog.attempt "deleteSandboxInstance"
     [toJson "sandbox", key, controlPlaneField call "accountId", externalId]
 

@@ -179,9 +179,9 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     try {
       sandbox = await this.#reconnect(externalId);
     } catch (error) {
-      // The caller starts a new conversation when this reads as gone, so the host must confirm it.
+      // The caller starts a new conversation on this class, so the host must confirm it first.
       await this.#retireGone(request.reservationKey, externalId, error);
-      throw error;
+      throw new SandboxGoneError(toErrorMessage(error), { cause: error });
     }
     await this.#runLifecycle(sandbox, this.#workDir(request.reservationKey));
     await saveSandboxInstance(
@@ -446,7 +446,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           state === "error" ? workdirRecordError(sandbox) : undefined,
       };
     } catch (err) {
-      if (isSandboxGoneError(err))
+      if (hostAnswersGone(err))
         return { externalId: externalId, state: "terminating" };
       throw err;
     }
@@ -460,10 +460,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       (await getSandboxExternalId("sandbox", key));
     if (!externalId) return;
     try {
-      const sandbox = await this.#client.sandboxes.get(externalId);
-      // workdir keeps the record of a deleted sandbox and refuses a second delete.
-      if (mapWorkdirState(sandbox.state) !== "terminating")
-        await sandbox.delete();
+      await this.#deleteFromHost(await this.#lookUp(externalId));
     } catch (err) {
       if (!hostAnswersGone(err)) throw err;
     }
@@ -743,25 +740,21 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     cause: unknown,
   ): Promise<void> {
     if (!isSandboxGoneError(cause)) throw cause;
-    // The text of `cause` reads as gone to callers too, so it must not reach them.
+    // `cause` can be a SandboxGoneError, which callers take as confirmed.
     const unconfirmed = new Error(
       `workdir did not confirm that sandbox ${externalId} is gone, so it is kept; try again`,
       { cause: cause },
     );
     let sandbox: Sandbox | undefined;
     try {
-      sandbox = await this.#withinReconnectBudget(externalId, () =>
-        this.#client.sandboxes.get(externalId),
-      );
+      sandbox = await this.#lookUp(externalId);
     } catch (error) {
       if (!hostAnswersGone(error)) throw unconfirmed;
     }
     if (sandbox) {
-      const failed = sandbox;
-      const state = mapWorkdirState(failed.state);
+      const state = mapWorkdirState(sandbox.state);
       if (state !== "error" && state !== "terminating") throw unconfirmed;
-      if (state === "error")
-        await this.#withinReconnectBudget(externalId, () => failed.delete());
+      await this.#deleteFromHost(sandbox);
     }
     await deleteSandboxInstance(
       "sandbox",
@@ -769,6 +762,24 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       this.#config.controlPlane?.accountId,
       externalId,
     ).catch(() => {});
+  }
+
+  async #deleteFromHost(sandbox: Sandbox): Promise<void> {
+    const state = mapWorkdirState(sandbox.state);
+    // workdir keeps the record of a deleted sandbox and refuses a second delete.
+    if (state === "terminating") return;
+    try {
+      await this.#withinReconnectBudget(sandbox.id, () => sandbox.delete());
+    } catch (error) {
+      // One the host calls failed cannot run again, and a strict check here would keep it for good.
+      if (state !== "error" || !isSandboxGoneError(error)) throw error;
+    }
+  }
+
+  #lookUp(externalId: string): Promise<Sandbox> {
+    return this.#withinReconnectBudget(externalId, () =>
+      this.#client.sandboxes.get(externalId),
+    );
   }
 
   #reconnect(externalId: string): Promise<Sandbox> {
@@ -786,7 +797,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       timer = setTimeout((): void => {
         reject(
           new Error(
-            `workdir host did not answer a reconnect to sandbox ${externalId} within ${RECONNECT_BUDGET_MS / 1000}s; it may still be resuming, try again`,
+            `workdir host did not answer for sandbox ${externalId} within ${RECONNECT_BUDGET_MS / 1000}s; it may still be busy, try again`,
           ),
         );
       }, RECONNECT_BUDGET_MS);

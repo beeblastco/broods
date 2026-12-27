@@ -58,6 +58,7 @@ private def ignoring (fn : String) (args : List Json) : Prog Unit := do
 /-- The `try`/`catch` of a provider's release: only a sandbox `check` calls gone is forgotten. -/
 private def goneOr (body : Prog Unit) (check : String := "isSandboxGoneError") : Prog Unit :=
   Prog.catchFail body fun error => do
+    if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
     let gone ← Prog.effect check [error]
     if truthy gone then pure () else Prog.fail error
 
@@ -105,8 +106,6 @@ private def e2bSnapshot (call : Json) : Prog Json := do
   let snapshot ← Prog.effect "Sandbox.createSnapshot" [externalId, options]
   return Json.mkObj [("snapshotId", field snapshot "snapshotId")]
 
-private def workdirState (sandbox : Json) : Json := field (Twin.field sandbox "data") "state"
-
 /-- `#workDir`. -/
 private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
   let root ← Prog.effect "configString" [field (field cfg "options") "workspaceRoot"]
@@ -152,7 +151,8 @@ private def workdirResume (call : Json) : Prog Json := do
   let sandbox ← Prog.catchFail (Wavesandbox8a.reconnect call externalId) fun error => do
     if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
     Wavesandbox8a.retireGone call key externalId error
-    Prog.fail error
+    let message ← Prog.effect "toErrorMessage" [error]
+    Prog.fail (← Prog.effect "new SandboxGoneError" [message, Json.mkObj [("cause", error)]])
   runLifecycle cfg (← workDir cfg key)
   let plane := field cfg "controlPlane"
   ignoring "saveSandboxInstance"
@@ -165,10 +165,7 @@ private def workdirResume (call : Json) : Prog Json := do
 private def workdirRelease (call : Json) : Prog Json :=
   let cfg := config call
   releaseWith "sandbox" cfg (Twin.callArg call 0) (check := "hostAnswersGone") fun externalId => do
-    let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
-    let mapped ← Prog.effect "mapWorkdirState" [workdirState sandbox]
-    if mapped != jsStr "terminating" then
-      let _ ← Prog.effect "sandbox.delete"
+    Wavesandbox8a.deleteFromHost (← Wavesandbox8a.lookUp externalId)
 
 private def sessionField (call : Json) (name : String) : Json :=
   Twin.field (Twin.self call) ("#" ++ name)

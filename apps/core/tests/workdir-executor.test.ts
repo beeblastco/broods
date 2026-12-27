@@ -109,6 +109,8 @@ function jsonResponse(payload: unknown, status = 200): Response {
 
 // The status of each coming GET of a sandbox that fails, before the host answers normally again.
 let failedLooks: number[] = [];
+let failedDelete: number | null = null;
+let failedExecs: number[] = [];
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
     const full = String(url);
@@ -147,6 +149,12 @@ const fetchMock = mock(
       );
     }
     if (method === "POST" && path.endsWith("/exec")) {
+      const failure = failedExecs.shift();
+      if (failure !== undefined)
+        return jsonResponse(
+          { error: { code: "failed", message: "no such file or directory" } },
+          failure,
+        );
       if (execRefusal !== null) {
         return jsonResponse(
           { error: { code: "busy", message: "proxy" } },
@@ -166,6 +174,11 @@ const fetchMock = mock(
     if (method === "POST" && path.endsWith("/resume")) return resumeResponse();
     if (method === "DELETE") {
       await pendingDelete;
+      if (failedDelete !== null)
+        return jsonResponse(
+          { error: { code: "failed", message: "no such file or directory" } },
+          failedDelete,
+        );
 
       return jsonResponse({});
     }
@@ -326,6 +339,8 @@ beforeEach(() => {
   restoreDns = stubPublicDns();
   fetchCalls = [];
   failedLooks = [];
+  failedDelete = null;
+  failedExecs = [];
   reconnectState = "running";
   execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
   createRefusal = null;
@@ -1329,7 +1344,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     jest.advanceTimersByTime(1);
     jest.useRealTimers();
     await expect(first).rejects.toThrow(
-      "workdir host did not answer a reconnect to sandbox sbx_stored within 60s",
+      "workdir host did not answer for sandbox sbx_stored within 60s",
     );
     expect(execCommands()).toHaveLength(0);
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
@@ -1586,7 +1601,7 @@ describe("WorkdirSandboxExecutor.run", () => {
   ])(
     "tells a harness its machine is gone only on the host's word: $name",
     async ({ looks, kept }): Promise<void> => {
-      const { isSandboxGoneError } =
+      const { SandboxGoneError } =
         await import("../src/harness/sandbox/utils.ts");
       storedSandboxExternalId = "sbx_stored";
       failedLooks = [...looks];
@@ -1600,8 +1615,59 @@ describe("WorkdirSandboxExecutor.run", () => {
         .catch((error: unknown): unknown => error);
 
       expect(failure).toBeInstanceOf(Error);
-      expect(isSandboxGoneError(failure)).toBe(!kept);
+      expect(failure instanceof SandboxGoneError).toBe(!kept);
       expect(storedSandboxExternalId === "sbx_stored").toBe(kept);
+    },
+  );
+
+  it.each([
+    {
+      name: "its resume hook fails",
+      hook: { exit_code: 1, stdout: "", stderr: "No such file or directory" },
+      execs: [],
+    },
+    { name: "the host fails the hook", hook: execResult, execs: [500] },
+  ])(
+    "keeps the conversation on a live machine when $name",
+    async ({ hook, execs }): Promise<void> => {
+      const { openAiSdkHarnessSession } =
+        await import("../src/harness/ai-sdk-harness/session.ts");
+      storedSandboxExternalId = "sbx_stored";
+      execResult = hook;
+      failedExecs = [...execs];
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        onResume: ["cat settings.json"],
+        options: { workdirUrl: BASE },
+      });
+      const createSession = mock(async (): Promise<never> => {
+        throw new Error("a new conversation");
+      });
+
+      await expect(
+        openAiSdkHarnessSession({
+          abortSignal: new AbortController().signal,
+          machine: "workdir:machine",
+          agent: { createSession: createSession } as never,
+          sandbox: {
+            createSession: createSession,
+            resumeSession: (): Promise<unknown> =>
+              executor.resumeHarnessReservation({
+                reservationKey: "harness:session-1",
+              }),
+          } as never,
+          stored: {
+            harnessType: "opencode",
+            sessionId: "native-session",
+            resumeState: { type: "resume-session" } as never,
+            machine: "workdir:machine",
+          },
+          type: "opencode",
+        }),
+      ).rejects.toThrow(/no such file or directory/i);
+      expect(createSession).not.toHaveBeenCalled();
+      expect(storedSandboxExternalId).toBe("sbx_stored");
     },
   );
 
@@ -1623,6 +1689,89 @@ describe("WorkdirSandboxExecutor.run", () => {
       if (kept) await expect(release).rejects.toThrow("no such file");
       else await release;
       expect(storedSandboxExternalId === "sbx_stored").toBe(kept);
+    },
+  );
+
+  it.each([
+    { state: "failed", dropped: true },
+    { state: "running", dropped: false },
+  ])(
+    "takes an unclear answer to the delete of a $state sandbox as deleted: $dropped",
+    async ({ state, dropped }): Promise<void> => {
+      storedSandboxExternalId = "sbx_stored";
+      reconnectState = state;
+      failedDelete = 500;
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      const release = executor.release({ namespace: NS });
+
+      if (dropped) await release;
+      else await expect(release).rejects.toThrow("no such file");
+      expect(storedSandboxExternalId === "sbx_stored").toBe(!dropped);
+    },
+  );
+
+  it("replaces a failed sandbox whose delete gets an unclear answer", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "failed";
+    failedDelete = 500;
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await executor.run({
+      code: "echo again",
+      reservationKey: "tool:acct_1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect(storedSandboxExternalId === "sbx_new").toBe(true);
+  });
+
+  it("keeps the record when the host does not answer a delete in time", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "failed";
+    pendingDelete = new Promise<void>((): void => {});
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    jest.useFakeTimers();
+    const release = executor
+      .release({ namespace: NS })
+      .catch((error: unknown): unknown => error);
+    while (!fetchCalls.some((c): boolean => c.method === "DELETE"))
+      await Promise.resolve();
+    jest.advanceTimersByTime(60_000);
+    jest.useRealTimers();
+
+    expect(String(await release)).toContain("did not answer for sandbox");
+    expect(storedSandboxExternalId).toBe("sbx_stored");
+  });
+
+  it.each([
+    { status: 500, state: null },
+    { status: 404, state: "terminating" },
+  ])(
+    "reports $state for a sandbox whose host answers $status",
+    async ({ status, state }): Promise<void> => {
+      storedSandboxExternalId = "sbx_stored";
+      failedLooks = [status];
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      const info = executor.getInstanceInfo({ namespace: NS });
+
+      if (state === null) await expect(info).rejects.toThrow("no such file");
+      else expect(await info).toMatchObject({ state: state });
     },
   );
 

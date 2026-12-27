@@ -274,7 +274,7 @@ private def workdirInstanceInfo (call : Json) : Prog Json := do
         if str state == "error" then Prog.effect "workdirRecordError" [sandbox] else pure undef
       pure (obj [("externalId", id), ("state", state), ("errorMessage", errorMessage)]))
     (fun error => do
-      let gone ← Prog.effect "isSandboxGoneError" [error]
+      let gone ← Prog.effect "hostAnswersGone" [error]
       if truthy gone then
         pure (obj [("externalId", id), ("state", toJson "terminating")])
       else
