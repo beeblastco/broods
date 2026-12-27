@@ -1992,6 +1992,7 @@ function storageWithCronStore(crons: Partial<Storage["crons"]>): Storage {
     channelRecords: {} as never,
     agentDeployments: {} as never,
     crons: crons as Storage["crons"],
+    dreams: {} as never,
     sandboxConfigs: {} as never,
     workspaceConfigs: {} as never,
     agentPolicies: {} as never,

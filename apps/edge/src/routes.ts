@@ -111,6 +111,8 @@ export const ROUTERS: readonly EdgeRouter[] = [
         path: `/v1/workspaces/${SEGMENT}/checkpoints(?:/${SEGMENT}(?:/(?:changes|fork|restore))?)?`,
       },
       { path: `/v1/crons/${SEGMENT}/runs` },
+      { path: `/v1/agents/${SEGMENT}/dreams` },
+      { path: `/v1/agents/${SEGMENT}/dreams/${SEGMENT}/undo` },
     ],
   },
   // Providers post from shared egress addresses, hence no limit. Pancake's `?secret=` and a

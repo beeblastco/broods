@@ -11,6 +11,7 @@ def paths : List String :=
    "/v1/agents/a/channels/c/directory", "/v1/env", "/v1/env/x", "/v1/workspaces/w/download-links", "/v1/workspaces/w/upload-links",
    "/v1/workspaces/w/undelete", "/v1/workspaces/w/relist",
    "/v1/audit", "/v1/audit/verify", "/v1/usage", "/v1/audit/sink", "/v1/workspaces/w/files", "/v1/crons/c/runs",
+   "/v1/agents/a/dreams", "/v1/agents/a/dreams/d/undo",
    "/v1/sandboxes/terminal/ws", "/v1/machines/ws", "/v1/agents/a/ws",
    "/v1/projects/p/stages/s/agents/a/ws", "/v1/projects/p/stages/s/observability/ws",
    "/v1/webhooks/a/pancake", "/v1/webhooks/a/dev/b/pancake", "/v1/webhooks/a/other", "/v1/media/key",

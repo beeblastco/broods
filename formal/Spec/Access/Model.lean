@@ -51,7 +51,8 @@ def configPath (m : String) (p : List String) : Bool :=
   | ["", "v1", "audit"] | ["", "v1", "audit", "verify"] => m == "GET"
   | ["", "v1", "usage"] => m == "GET"
   | ["", "v1", "audit", "sink"] => ["GET", "PUT", "DELETE"].contains m
-  | ["", "v1", "workspaces", a, "files"] | ["", "v1", "crons", a, "runs"] => segment a
+  | ["", "v1", "workspaces", a, "files"] | ["", "v1", "crons", a, "runs"] | ["", "v1", "agents", a, "dreams"] => segment a
+  | ["", "v1", "agents", a, "dreams", b, "undo"] => segment a && segment b
   | ["", "v1", "workspaces", a, "checkpoints"] => segment a
   | ["", "v1", "workspaces", a, "checkpoints", b] => segment a && segment b
   | ["", "v1", "workspaces", a, "checkpoints", b, l] => segment a && segment b && ["changes", "restore"].contains l
@@ -339,7 +340,7 @@ def publicConversation (value account : String) (agent : Option String) : String
   if unscoped.startsWith "api:" then (unscoped.drop 4).toString else unscoped
 
 def reservedEvents : List String :=
-  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "linear:", "slack:",
+  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "linear:", "notion:", "slack:",
    "slack-command:", "teams:", "tg:", "twilio:", "discord:", "pancake:", "subagent~", "zalo:",
    "instagram:", "messenger:", "whatsapp:"]
 
