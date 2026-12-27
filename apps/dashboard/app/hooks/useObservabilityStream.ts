@@ -63,7 +63,8 @@ interface UseObservabilityStreamOptions {
   agentId?: string;
   /** Trace history comes from dreams alone; live rows are still every run's. */
   dreams?: boolean;
-  /** What the viewer has open, as trace ids or log `entryKey`s: new rows never push it out. */
+  /** What the viewer reads or has open, as trace ids or log `entryKey`s: new rows never push it
+   * out. */
   open?: RefObject<readonly string[]>;
 }
 
@@ -129,7 +130,8 @@ interface CachedStream {
 }
 
 const STREAM_CACHE = new Map<string, CachedStream>();
-const STREAM_CACHE_MAX_KEYS = 8;
+// One round through Logs, Tracing, Usage and a sandbox's Logs.
+const STREAM_CACHE_MAX_KEYS = 4;
 
 /** How a history list ends: loaded rows show without the socket, an older page needs it live.
  * `button` asks for the page in place of the end scrolling into view. Rows a full list cut need
@@ -341,8 +343,9 @@ export function useObservabilityStream(
     if (batch.length === 0 && kept.length === listed.length) return;
     const range = historyRangeRef.current;
     if (kept.length < listed.length && range) {
-      // The cut rows load again on request, from the first one that may be missing.
-      const cut = entryTime(listed[limit - 1]!) + 1;
+      // The cut rows load again on request, from the newest one.
+      const newestCut = listed.find((entry, index) => entry !== kept[index])!;
+      const cut = entryTime(newestCut) + 1;
       if (cut > range.from)
         setOlder((current) =>
           current && current.to >= cut ? current : { to: cut, cut: true },

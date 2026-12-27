@@ -915,14 +915,17 @@ export function TracingPanel({
   ) {
     setShown({ key: shownKey, view: listView });
   }
+  // While someone reads, a full list keeps the drawn tasks too: one trace names its whole task.
   const openTraces = useMemo(
-    () =>
-      selectedGroup
+    () => [
+      ...(selectedGroup
         ? [selectedGroup, ...selectedGroup.subagents].flatMap((group) =>
             taskRuns(group).map(({ traceId }) => traceId),
           )
-        : [],
-    [selectedGroup],
+        : []),
+      ...(steady.reading ? visibleGroups.map(({ root }) => root.traceId) : []),
+    ],
+    [selectedGroup, steady.reading, visibleGroups],
   );
   useLatestRef(openRef, openTraces);
   // Counts each time the viewer opens a run, so opening one again retries its failed calls.

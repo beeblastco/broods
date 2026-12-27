@@ -248,14 +248,29 @@ function rowToHold(box: HTMLElement, openKey: string | null): HeldRow | null {
     open && isInView(open)
       ? open
       : box.scrollTop > 0
-        ? [...box.querySelectorAll<HTMLElement>("[data-row-key]")].find(
-            isInView,
-          )
+        ? firstEndingBelow(box, view.top)
         : undefined;
 
-  return row
+  return row && isInView(row)
     ? { row: row, top: topIn(box, row), scrollTop: box.scrollTop }
     : null;
+}
+
+// Halves the rows, as this runs on every scroll event and thousands can be drawn.
+function firstEndingBelow(
+  box: HTMLElement,
+  y: number,
+): HTMLElement | undefined {
+  const rows = box.querySelectorAll<HTMLElement>("[data-row-key]");
+  let from = 0;
+  let to = rows.length;
+  while (from < to) {
+    const middle = Math.floor((from + to) / 2);
+    if (rows[middle]!.getBoundingClientRect().bottom > y) to = middle;
+    else from = middle + 1;
+  }
+
+  return rows[from];
 }
 
 function topIn(box: HTMLElement, row: HTMLElement): number {

@@ -39,6 +39,8 @@ interface View {
   agentId?: string;
   backfill?: number;
   rangeMs?: number;
+  /** What the viewer reads: a full list keeps it. */
+  open?: { current: readonly string[] };
   /** As `LoadMore` with the end of the list in view: loads what it may without a click. */
   endInView?: boolean;
 }
@@ -397,6 +399,57 @@ test("rows pushed out of a full list all come back by scrolling, also past looke
   expectEveryRow();
 });
 
+test("the rows someone scrolled to stay in a full list until the reader leaves them", () => {
+  startStage(0);
+  publishApart(200);
+  const open = { current: [] as string[] };
+  openList({ rangeMs: HOUR, open: open });
+  advance(1_000);
+  publishApart(5_100);
+  advance(1_000);
+  act(() => loadOlder());
+  advance(PAGE_MS);
+  const read = held.slice(-50).map(({ traceId }) => traceId);
+  const isListed = (traceId: string): boolean =>
+    held.some((row) => row.traceId === traceId);
+  open.current = read;
+  publishApart(50);
+  advance(2_000);
+  expect(read.filter(isListed)).toHaveLength(50);
+
+  // More rows than a whole list holds: only the ones in between make way, and all come back.
+  publishApart(5_100);
+  advance(2_000);
+  expect(read.filter(isListed)).toHaveLength(50);
+  expect(held.length).toBeLessThanOrEqual(5_000 + 100 + 50);
+  const newestRead = held.at(-50)?.startTimeMs ?? 0;
+  act(() => loadOlder());
+  expect(subscribes.at(-1)?.range?.to).toBeGreaterThan(newestRead);
+
+  open.current = [];
+  advance(PAGE_MS);
+  publishApart(50);
+  advance(2_000);
+  expect(read.filter(isListed)).toHaveLength(0);
+  expect(hasOlder).toBe(true);
+});
+
+test("the button skips the rows a reader kept in a full list", () => {
+  startStage(0);
+  const open = { current: [] as string[] };
+  openList({ rangeMs: HOUR, open: open });
+  advance(1_000);
+  publishApart(150);
+  open.current = published.slice(100).map(({ row }) => row.traceId);
+  publishApart(4_980);
+  advance(2_000);
+  // The limit falls between the kept rows, and the 100 before them are gone.
+  expect(held).toHaveLength(4_980 + 50);
+  act(() => loadOlder());
+
+  expect(subscribes.at(-1)?.range?.to).toBe(published[99]!.at + 1);
+});
+
 test("a tab nobody touches never asks for the rows a full list cut, but a click does", () => {
   startStage(0);
   publishApart(200);
@@ -492,7 +545,13 @@ function fakeNode(nodeType: number, ownerDocument?: Document): object {
   };
 }
 
-function List({ agentId, backfill = 50, endInView, rangeMs }: View): null {
+function List({
+  agentId,
+  backfill = 50,
+  endInView,
+  open,
+  rangeMs,
+}: View): null {
   const list = useObservabilityStream({
     stream: "traces",
     projectSlug: "demo",
@@ -501,6 +560,7 @@ function List({ agentId, backfill = 50, endInView, rangeMs }: View): null {
     backfill: backfill,
     rangeMs: rangeMs,
     agentId: agentId,
+    open: open,
   });
   const end = historyEnd({ ...list, remaining: 0 });
   useLayoutEffect(() => onCommit());

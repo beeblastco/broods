@@ -137,11 +137,6 @@ export function MonitoringPanel({
   } = useObservabilityView(LOG_VIEW);
   const steady = useSteadyScroll(selectedKey);
   const openRef = useRef<readonly string[]>([]);
-  const openKeys = useMemo(
-    () => (selectedKey ? [selectedKey] : []),
-    [selectedKey],
-  );
-  useLatestRef(openRef, openKeys);
   const now = useNow();
 
   const viewTrace = (traceId: string): void =>
@@ -228,6 +223,15 @@ export function MonitoringPanel({
     view: `${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
     steady: steady,
   });
+  // While someone reads, a full list keeps the drawn lines too.
+  const openKeys = useMemo(
+    () => [
+      ...(selectedKey ? [selectedKey] : []),
+      ...(steady.reading ? visible.map(entryKey) : []),
+    ],
+    [selectedKey, steady.reading, visible],
+  );
+  useLatestRef(openRef, openKeys);
   const loadMore = useCallback((): void => {
     if (remaining > 0) showMore();
     else loadOlder();

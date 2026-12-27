@@ -152,7 +152,7 @@ for (const { name, pane, path, row } of LISTS) {
     expect(await scrollTop(list)).toBe(0);
   });
 
-  test(`${name}: rows landing over an open row at the very top are one scroll away, and there once it closes`, async ({
+  test(`${name}: rows landing over an open row at the very top are one scroll up`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 700 });
@@ -180,6 +180,40 @@ for (const { name, pane, path, row } of LISTS) {
 
     await list.evaluate((box) => box.scrollTo(0, 0));
     await expect(rows.first()).toContainText("row 301");
+  });
+
+  test(`${name}: a full list does not drop the rows being read`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 700 });
+    const history = Array.from({ length: 40 }, (_, index) => row(index));
+    const send = await answerObservabilitySocket(page, {
+      logs: history.filter((entry) => "ts" in entry),
+      traces: history.filter((entry) => "spanId" in entry),
+    });
+    await page.goto(path);
+    const list = page.locator(pane).first();
+    const rows = list.locator("[data-row-key]");
+    await expect(rows).toHaveCount(40);
+    await list.evaluate((box) => box.scrollTo(0, 300));
+    // Nothing leaves a list in the second after a page of history.
+    await page.clock.setFixedTime(NOW_MS + 5_000);
+
+    // One list full of newer rows, and more.
+    await expectStill(rows.nth(15), async () => {
+      for (let index = 0; index < 5_200; index += 1) {
+        const at = NOW_MS - 80_000 + index * 10;
+        const entry = row(40 + index);
+        send(
+          "ts" in entry
+            ? { ...entry, ts: at }
+            : { ...entry, startTimeMs: at, endTimeMs: at },
+        );
+      }
+      await expect(rows).not.toHaveCount(40);
+      await page.waitForTimeout(1_000);
+    });
+    await expect(rows.filter({ hasText: /row 0\b/ }).first()).toBeAttached();
   });
 }
 
