@@ -593,6 +593,7 @@ export class BroodsAccountClient {
     options: {
       range: ObservabilityHistoryRange;
       sandboxId?: string;
+      allSandboxes?: boolean;
       level?: LogLevel;
       limit?: number;
     },
@@ -608,6 +609,7 @@ export class BroodsAccountClient {
       {
         range: options.range,
         ...(options.sandboxId ? { sandboxId: options.sandboxId } : {}),
+        ...(options.allSandboxes ? { allSandboxes: true } : {}),
         limit: options.limit ?? 50,
         minLevel: options.level ?? "INFO",
       },
@@ -627,6 +629,7 @@ export class BroodsAccountClient {
       level?: LogLevel;
       limit?: number;
       sandboxId?: string;
+      allSandboxes?: boolean;
       range?: ObservabilityHistoryRange;
     } = {},
   ): Promise<LogLine[]> {
@@ -638,6 +641,7 @@ export class BroodsAccountClient {
         minLevel: options.level ?? "INFO",
         ...(options.range ? { range: options.range } : {}),
         ...(options.sandboxId ? { sandboxId: options.sandboxId } : {}),
+        ...(options.allSandboxes ? { allSandboxes: true } : {}),
       },
     );
 

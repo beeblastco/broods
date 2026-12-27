@@ -102,6 +102,18 @@ const GPT_VERSION_PATTERN = /^(?:ft:)?gpt-(\d+)(?:\.(\d+))?(?:[-:]|$)/i;
 
 const CLAUDE_MODEL_PATTERN = /(?:^|\.)claude-/i;
 
+// Bedrock refuses a cachePoint on a Claude it does not cache: Claude 1, 2, Instant and 3.
+const BEDROCK_UNCACHED_CLAUDE_PATTERN =
+  /(?:^|\.)claude-(?:v\d|instant|3-(?!5-haiku|7-))/i;
+
+// The OpenRouter provider reads a cache mark under any of these, the first one found winning.
+const OPENROUTER_CACHE_FIELDS = [
+  ["openrouter", "cacheControl"],
+  ["openrouter", "cache_control"],
+  ["anthropic", "cacheControl"],
+  ["anthropic", "cache_control"],
+] as const;
+
 // These options ride the message or part, never the body: where Claude proxies read them.
 const CUSTOM_CACHE_PROVIDER = "openaiCompatible";
 const CUSTOM_CACHE_FIELD = "cache_control";
@@ -238,6 +250,7 @@ export function resolveConfiguredModel(
         ...(STORED_ITEM_PROVIDERS.has(providerName)
           ? [retryWithoutStoredItemsMiddleware]
           : []),
+        ...(providerName === "bedrock" ? [cacheLatestMessageMiddleware] : []),
       ],
     }),
   };
@@ -304,6 +317,23 @@ export function providerOptionsFromModelConfig(
   if (providerName === "custom") {
     return customCacheOptions(agentConfig, conversationKey);
   }
+  if (providerName === "bedrock") {
+    const modelId = agentConfig.model?.modelId ?? "";
+    return CLAUDE_MODEL_PATTERN.test(modelId) &&
+      !BEDROCK_UNCACHED_CLAUDE_PATTERN.test(modelId)
+      ? withDefaultOption(configured, "bedrock", "cachePoint", {
+          type: "default",
+        })
+      : configured;
+  }
+  if (providerName === "openrouter") {
+    return agentConfig.model?.modelId?.startsWith("anthropic/") &&
+      openRouterCacheControl(configured) === undefined
+      ? withDefaultOption(configured, "openrouter", "cacheControl", {
+          type: "ephemeral",
+        })
+      : configured;
+  }
   if (!STORED_ITEM_PROVIDERS.has(providerName) && providerName !== "chatgpt") {
     return configured;
   }
@@ -336,6 +366,17 @@ export function cacheBreakpointFromProviderOptions(
     takesPromptCacheBreakpoints(agentConfig.model.modelId)
   ) {
     return { openai: { promptCacheBreakpoint: { mode: "explicit" } } };
+  }
+  const cachePoint = providerOptions?.bedrock?.cachePoint;
+  if (agentConfig.model?.provider === "bedrock" && cachePoint !== undefined) {
+    return { bedrock: { cachePoint: cachePoint } };
+  }
+  const openRouterMark = openRouterCacheControl(providerOptions);
+  if (
+    agentConfig.model?.provider === "openrouter" &&
+    openRouterMark !== undefined
+  ) {
+    return { openrouter: { cacheControl: openRouterMark } };
   }
   const cacheControl = providerOptions?.anthropic?.cacheControl;
 
@@ -439,22 +480,30 @@ export const mergeSystemMessagesMiddleware: LanguageModelMiddleware = {
   },
 };
 
-// Claude behind a proxy caches only marked blocks, and nothing marks the latest one for it.
+// Claude behind a proxy or on Bedrock caches only marked blocks, and nothing marks the latest.
+// Bedrock copies unknown call options into the Converse body, so its cachePoint comes off.
 export const cacheLatestMessageMiddleware: LanguageModelMiddleware = {
   transformParams: async ({ params }): Promise<LanguageModelV4CallOptions> => {
     const cacheControl =
       params.providerOptions?.[CUSTOM_CACHE_PROVIDER]?.[CUSTOM_CACHE_FIELD];
+    const { cachePoint, ...bedrock } = params.providerOptions?.bedrock ?? {};
+    const breakpoint =
+      cacheControl !== undefined
+        ? customCacheBreakpoint(cacheControl)
+        : cachePoint !== undefined
+          ? { bedrock: { cachePoint: cachePoint } }
+          : undefined;
     const latest = params.prompt.at(-1);
-    if (cacheControl === undefined || latest === undefined) {
+    if (breakpoint === undefined || latest === undefined) {
       return params;
     }
 
     return {
       ...params,
-      prompt: params.prompt.with(
-        -1,
-        withLatestPartMarked(latest, customCacheBreakpoint(cacheControl)),
-      ),
+      ...(cachePoint !== undefined
+        ? { providerOptions: { ...params.providerOptions, bedrock: bedrock } }
+        : {}),
+      prompt: params.prompt.with(-1, withLatestPartMarked(latest, breakpoint)),
     };
   },
 };
@@ -1143,6 +1192,17 @@ function mergedSystemMessage(
   };
 }
 
+function openRouterCacheControl(
+  providerOptions: AgentModelProviderOptions | undefined,
+): JSONValue | undefined {
+  for (const [provider, field] of OPENROUTER_CACHE_FIELDS) {
+    const value = providerOptions?.[provider]?.[field];
+    if (value !== undefined) return value;
+  }
+
+  return undefined;
+}
+
 function promptCacheKey(conversationKey: string): string {
   return createHash("sha256")
     .update(conversationKey)
@@ -1199,11 +1259,14 @@ function createModelOutput(
 ): ModelOutputSpec {
   switch (output.type) {
     case "object":
-      return Output.object({
-        schema: jsonSchema(output.schema as never),
-        ...(output.name ? { name: output.name } : {}),
-        ...(output.description ? { description: output.description } : {}),
-      });
+      return {
+        ...Output.object({
+          schema: jsonSchema(output.schema as never),
+          ...(output.name ? { name: output.name } : {}),
+          ...(output.description ? { description: output.description } : {}),
+        }),
+        parsePartialOutput: parsePartialOutput,
+      };
     case "array":
       return Output.array({
         element: jsonSchema(output.element as never),
@@ -1217,11 +1280,24 @@ function createModelOutput(
         ...(output.description ? { description: output.description } : {}),
       });
     case "json":
-      return Output.json({
-        ...(output.name ? { name: output.name } : {}),
-        ...(output.description ? { description: output.description } : {}),
-      });
+      return {
+        ...Output.json({
+          ...(output.name ? { name: output.name } : {}),
+          ...(output.description ? { description: output.description } : {}),
+        }),
+        parsePartialOutput: parsePartialOutput,
+      };
   }
+}
+
+// Core reads only the complete output, but the SDK holds text back until the partial changes: at
+// 16 characters a frame, about 32 KB of answer fits the 2,000 frames kept for a reconnect.
+async function parsePartialOutput({
+  text,
+}: {
+  text: string;
+}): Promise<{ partial: number }> {
+  return { partial: Math.floor(text.length / 16) };
 }
 
 // A surviving `previousResponseId` would skip the very history this retry sends in full.

@@ -108,8 +108,8 @@ inductive ToolCall where
   /-- `markAsyncToolHandback`: marks a finished row's `handback` `stored`, status
   untouched. -/
   | markHandback
-  /-- `bindAsyncToolResultSandbox`. -/
-  | bind
+  /-- `bindAsyncToolResultSandbox`; `watched` when it carries a job watch. -/
+  | bind (watched : Bool)
   deriving DecidableEq, Repr
 
 /-- The polling status a finish records. -/
@@ -230,7 +230,7 @@ def ToolRow.update (row : ToolRow) : ToolCall → ToolRow
     else if row.sandboxBound && !reserved then { row with status := .failed }
     else { row with status := s }
   | .markHandback => row
-  | .bind => if row.status == .processing then { row with sandboxBound := true } else row
+  | .bind watched => if row.status == .processing || watched then { row with sandboxBound := true } else row
 
 /-- How many calls in `cs` change the row's status. -/
 def ToolRow.changes (row : ToolRow) : List ToolCall → Nat
@@ -389,7 +389,7 @@ theorem subagent_consistent (f : Finish) (settleFails : Bool) (h : ChildFinish f
 /-- A finished tool row never changes status again. -/
 theorem tool_terminal_absorbing {row : ToolRow} (c : ToolCall)
     (h : row.status ≠ .processing) : (row.update c).status = row.status := by
-  cases c <;> simp [ToolRow.update, h]
+  cases c <;> simp [ToolRow.update, h] <;> split <;> rfl
 
 private theorem tool_no_changes {row : ToolRow} (h : row.status ≠ .processing) :
     ∀ cs, row.changes cs = 0 := by

@@ -431,8 +431,17 @@ export function getIngressStatusByEventId(options: {
   return runtime.query("getIngressStatusByEventId", options);
 }
 
-export function hasLiveOwner(conversationKey: string): boolean {
-  return liveOwners.has(conversationKey);
+/** With `ownerGeneration`, whether that one run is still going, not a later one. */
+export function hasLiveOwner(
+  conversationKey: string,
+  ownerGeneration?: number,
+): boolean {
+  const owner = liveOwners.get(conversationKey);
+
+  return (
+    owner !== undefined &&
+    (ownerGeneration === undefined || owner.ownerGeneration === ownerGeneration)
+  );
 }
 
 export async function interruptLiveOwners(error: string): Promise<number> {
