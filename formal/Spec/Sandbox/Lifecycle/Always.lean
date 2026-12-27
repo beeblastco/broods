@@ -53,7 +53,7 @@ theorem step_inv (inv : Inv w s) (i : Input) : Inv w (step {} w s i).1 := by
     · rename_i r free hr
       split
       · rename_i h
-        exact same_row inv rfl rfl (fun r' e g => by rw [hr] at e; cases e; exact pass_good g free h)
+        exact same_row inv rfl rfl (fun r' e g => by rw [hr] at e; cases e; exact frame_good (pass_good g free h) _ _ _)
       · exact inv
     · exact inv
   | restore id =>
@@ -69,6 +69,8 @@ theorem step_inv (inv : Inv w s) (i : Input) : Inv w (step {} w s i).1 := by
   | list id =>
     simp only [step]; split
     · rename_i n p c
+      split
+      · exact inv
       exact same_row inv rfl rfl (fun r _ g => listed_pass_good g c (fun d m e => by
         obtain ⟨_, x, e', _⟩ := mem_there.1 m; rw [e] at e'; cases e'))
     · rename_i n b c
@@ -156,7 +158,8 @@ theorem step_inv (inv : Inv w s) (i : Input) : Inv w (step {} w s i).1 := by
   | revoke t =>
     simp only [step]; split
     · rename_i h
-      exact same_row inv rfl rfl (fun r _ g => send_good g (fun m hm => Or.inr ⟨t, by simpa using h, List.mem_singleton.1 hm⟩))
+      exact same_row inv rfl rfl (fun r _ g => send_good g (fun m hm =>
+        Or.inr (Or.inl ⟨t, by simpa using h, List.mem_singleton.1 hm⟩)))
     · exact inv
   | mark t =>
     simp only [step]; split
@@ -165,6 +168,18 @@ theorem step_inv (inv : Inv w s) (i : Input) : Inv w (step {} w s i).1 := by
     · exact inv
   | connect t => simp only [step]; repeat' split
                  all_goals exact inv
+  | choose fast =>
+    simp only [step]; split
+    · exact same_row inv rfl rfl (fun r _ g => frame_good g _ _ _)
+    · exact inv
+  | apply d =>
+    simp only [step]; split
+    · exact same_row inv rfl rfl (fun r _ g => send_good g (fun m hm => Or.inr (Or.inr ⟨d, _, List.mem_singleton.1 hm⟩)))
+    · exact inv
+  | release => exact same_row inv rfl rfl (fun r _ g => frame_good g _ _ _)
+  | reserve | look | stop =>
+    simp only [step]; repeat' split
+    all_goals first | exact inv | exact same_row inv rfl rfl (fun r _ g => frame_good g _ _ _)
   | deliver n =>
     simp only [step]; split
     · rename_i m h
@@ -177,6 +192,7 @@ theorem step_inv (inv : Inv w s) (i : Input) : Inv w (step {} w s i).1 := by
       | put d f => exact put_good g hr hm
       | branch => exact branch_good g hm
       | endSession t => exact endSession_good g hm
+      | saves d b => exact saves_good g d b
     · exact inv
 
 theorem always (w : World) : Always (system {} w) (Inv w) :=
@@ -345,7 +361,7 @@ theorem final_append (w : World) (a b : List Input) :
 theorem final_purge (w : World) (trace later : List Input)
     (purged : ((system {} w).final trace).asked = true) (i : Input) :
     ((system {} w).final (trace ++ later)).phase ≠ some .live ∧
-      ∀ e ∈ (step {} w ((system {} w).final (trace ++ later)) i).2, ∃ t, e = .opened t := by
+      ∀ e ∈ (step {} w ((system {} w).final (trace ++ later)) i).2, (∃ t, e = .opened t) ∨ ∃ m, e = .stopped m := by
   have asked : ((system {} w).final (trace ++ later)).asked = true := by
     rw [final_append]; exact (runFrom_asked w later _).1 purged
   have gone := (final w (trace ++ later)).gone asked

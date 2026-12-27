@@ -234,4 +234,15 @@ theorem endSession_good (g : Good w s r) {t : Token} (hm : Msg.endSession t ∈ 
       all_goals carry u
   · exact g
 
+theorem saves_good (g : Good w s r) (d : DiskId) (early : Bool) : Good w (arrive {} w s (.saves d early)).1 r := by
+  simp only [arrive]
+  split
+  · rename_i slot e
+    split
+    · exact g
+    · rename_i live
+      exact touch g e (Nat.le_refl _) (g.slots d slot e) (fun _ h => h) (Nat.le_refl _) (fun _ h => h)
+        (fun _ h => absurd h live) (fun _ => by simpa using live)
+  · exact g
+
 end Spec.Sandbox.Lifecycle.Proofs

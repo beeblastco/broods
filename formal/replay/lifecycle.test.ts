@@ -15,6 +15,7 @@ import {
 import schema from "../../packages/convex/schema.ts";
 import {
   ascending,
+  CORE,
   FILE_SYSTEM,
   LifecycleWorld,
   modelTime,
@@ -27,6 +28,8 @@ interface Snapshot {
   phase: string;
   fence: number | null;
   calls: number[];
+  fast: boolean | null;
+  machine: number | null;
   disks: (Record<string, unknown> | null)[];
   tokens: { sub: number; stamp: number; revoked: boolean }[];
   net: Message[];
@@ -39,6 +42,8 @@ interface Step extends Snapshot {
   disk: number;
   file: number;
   sub: number;
+  fast: boolean;
+  machine: number;
   message: number;
   effects: Record<string, unknown>[];
 }
@@ -77,6 +82,7 @@ const LENGTH = "40";
 const SECRET = "bask_lifecycle";
 const env = {
   ACCOUNT_CONFIG_ENCRYPTION_SECRET: "0".repeat(64),
+  BROODS_ACCOUNT_MANAGE_URL: CORE,
   BROODS_AUTH_PROVIDER: "self-host",
   CONVEX_DEPLOY_KEY: "test",
   CONVEX_URL: "http://convex.test",
@@ -175,6 +181,8 @@ async function replay(vector: Vector): Promise<void> {
       phase: step.phase,
       fence: step.fence,
       calls: step.calls,
+      fast: step.fast,
+      machine: step.machine,
       disks: step.disks.map((disk) => disk && sorted(disk)),
       tokens: step.tokens,
       net: step.net,
@@ -203,9 +211,10 @@ async function apply(
     case "pass": {
       const args = await scheduled(run, "purgeDeleted");
       if (!call && step.calls.includes(step.id))
-        await begin(run, step.id, {}, () =>
-          t.action(internal.aws.workspaceFiles.purgeDeleted, args as never),
-        );
+        calls.set(step.id, {
+          begin: () =>
+            t.action(internal.aws.workspaceFiles.purgeDeleted, args as never),
+        });
 
       return [];
     }
@@ -217,7 +226,47 @@ async function apply(
 
       return [];
     // A pass has the names of the disks a step before it does something with them.
+    case "look":
+      await beginPass(run, call);
+
+      return [];
+    case "stop":
+      return await endMachine(run, call);
+    case "choose":
+      await refusable(
+        t.mutation(internal.workspace.configs.update, {
+          ...own,
+          config: {
+            storage: { provider: "s3", saves: step.fast ? "fast" : "safe" },
+          },
+        }),
+      );
+
+      return [];
+    case "apply": {
+      const apply: Call = {};
+      await turn(world, apply, () =>
+        follow(apply, () =>
+          t.action(internal.aws.workspaceFiles.applySaves, {
+            ...own,
+            disk: world.disks[step.disk]!,
+          }),
+        ),
+      );
+
+      return [];
+    }
+    case "reserve":
+      if (!(await machineRow(run)) && (await isAdmitted(run)))
+        await reserve(run, step.machine);
+
+      return [];
+    case "release":
+      await release(run);
+
+      return [];
     case "list":
+      if (!(await machineRow(run))) await beginPass(run, call);
       if (call?.list && !call.answer) call.answer = await call.list();
       if (call?.list && call.isAttempt) await goOn(world, call);
 
@@ -306,6 +355,35 @@ async function begin(
   await turn(world, call, () => follow(call, work));
 }
 
+/** A pass runs until it waits for core or for the file server. */
+async function beginPass(
+  { world }: Replay,
+  call: Call | undefined,
+): Promise<void> {
+  if (!call?.begin) return;
+  const { begin: work } = call;
+  call.begin = undefined;
+  await turn(world, call, () => follow(call, work));
+}
+
+/** Core takes the request of a pass: it ends what has the key, or only the named machine. */
+async function endMachine(
+  run: Replay,
+  call: Call | undefined,
+): Promise<Record<string, unknown>[]> {
+  if (!call?.ends) return [];
+  const { reservationKey, externalId } = call.ends;
+  call.ends = undefined;
+  const row = await machineRow(run);
+  const isMeant =
+    row?.reservationKey === reservationKey &&
+    (externalId === undefined || row.externalId === externalId);
+  if (isMeant) await release(run);
+  await goOn(run.world, call, Response.json({ status: "terminated" }));
+
+  return isMeant ? [{ kind: "stopped", machine: Number(row.externalId) }] : [];
+}
+
 /** The nth request arrives; an upload its caller now hears about is confirmed while it is live. */
 async function deliver(
   run: Replay,
@@ -390,10 +468,67 @@ async function inConvex<Answer>(work: () => Promise<Answer>): Promise<Answer> {
   }
 }
 
+/** Whether core lets a run into the workspace. */
+async function isAdmitted({
+  t,
+  accountId,
+  workspaceId,
+}: Replay): Promise<boolean> {
+  const workspace = await t.query(internal.runtimeLookups.workspaceConfigById, {
+    accountId: accountId,
+    workspaceId: workspaceId,
+  });
+
+  return Boolean(workspace);
+}
+
+async function machineRow({
+  t,
+}: Replay): Promise<Doc<"sandboxInstances"> | null> {
+  return await t.run((ctx) => ctx.db.query("sandboxInstances").first());
+}
+
 /** A user may ask for what the workspace cannot do now; any other failure is a fault. */
 async function refusable(work: Promise<unknown>): Promise<void> {
   await work.catch((error: unknown): void => {
-    if (!String(error).includes("Workspace not found")) throw error;
+    if (!/Workspace not found|Workspace config does not/.test(String(error)))
+      throw error;
+  });
+}
+
+async function release(run: Replay): Promise<void> {
+  const row = await machineRow(run);
+  if (row) await run.t.run((ctx) => ctx.db.delete(row._id));
+}
+
+/** The workspace's sandbox, always under its one key. */
+async function reserve(run: Replay, machine: number): Promise<void> {
+  const { t, accountId, workspaceId } = run;
+  const namespace = await workspaceNamespace(accountId, workspaceId);
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    const configs = await ctx.db.query("sandboxConfigs").collect();
+    const configId =
+      configs[0]?._id ??
+      (await ctx.db.insert("sandboxConfigs", {
+        accountId: accountId,
+        name: "sandbox",
+        managedBy: "api",
+        createdAt: now,
+        updatedAt: now,
+      }));
+    await ctx.db.insert("sandboxInstances", {
+      accountId: accountId,
+      provider: "lambda",
+      reservationKey: `${namespace}@${configId}`,
+      sandboxConfigId: configId,
+      externalId: String(machine),
+      name: "sandbox",
+      status: "running",
+      specs: { vcpu: 1, memoryMb: 1024, storageGb: 1 },
+      createdAt: now,
+      lastUsedAt: now,
+    });
   });
 }
 
@@ -413,6 +548,8 @@ async function scheduled(
 async function snapshot(run: Replay): Promise<Snapshot> {
   const { t, world, workspaceId, calls } = run;
   const row = await t.run((ctx) => ctx.db.get(workspaceId));
+  const machine = await machineRow(run);
+  const { storage } = (row?.config ?? {}) as { storage?: { saves?: string } };
 
   return {
     phase: !row
@@ -421,9 +558,13 @@ async function snapshot(run: Replay): Promise<Snapshot> {
     fence: row ? (row.fence ?? 0) : null,
     // A purge pass that waits for its last answer is over for the model.
     calls: [...calls]
-      .filter(([, call]) => call.isAttempt || call.list)
+      .filter(
+        ([, call]) => call.isAttempt || call.begin || call.ends || call.list,
+      )
       .map(([id]) => id)
       .sort(ascending),
+    fast: row ? storage?.saves === "fast" : null,
+    machine: machine && Number(machine.externalId),
     disks: [0, 1].map((disk) => world.slot(disk)),
     tokens: (await tokenRows(run))
       .map((token) => ({
@@ -547,24 +688,22 @@ async function turn(
   world.turn = undefined;
 }
 
-/** A run is let in, makes the disk and writes one file, as core does. */
+/**
+ * A run is let in, makes the disk and writes one file, as core does. It holds the setting for fast
+ * saves, whatever the workspace asks for now.
+ */
 async function upload(run: Replay, step: Step): Promise<void> {
-  const { t, world, accountId, workspaceId } = run;
-  const isAdmitted = await t.query(
-    internal.runtimeLookups.workspaceConfigById,
-    {
-      accountId: accountId,
-      workspaceId: workspaceId,
-    },
-  );
-  if (!isAdmitted) return;
+  const { world, accountId, workspaceId } = run;
+  if (!(await isAdmitted(run))) return;
   const namespace = await workspaceNamespace(accountId, workspaceId);
   const folder = step.disk === 0 ? "" : `/${await privateFolder()}`;
   const upload: Upload = { call: {}, disk: step.disk, file: step.file };
   run.uploads.push(upload);
   await turn(world, upload.call, () =>
     follow(upload.call, async (): Promise<void> => {
-      const disk = await fileSystemDisk(namespace + folder);
+      const disk = await fileSystemDisk(namespace + folder, undefined, {
+        saves: { asked: "fast", apply: async (): Promise<void> => {} },
+      });
       await disk.create();
       await disk.write(`f${step.file}`, "");
       upload.isStored = true;

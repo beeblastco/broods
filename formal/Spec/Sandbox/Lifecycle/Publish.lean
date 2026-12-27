@@ -6,18 +6,19 @@ namespace Spec.Sandbox.Lifecycle.Proofs
 
 variable {w : World} {s : State} {r : Row}
 
-/-- Requests that no guard is about: a write, its disk, or the end of a session. -/
+/-- Requests that no guard is about: a write, its disk, the end of a session, or how a disk saves. -/
 theorem send_good (g : Good w s r) {more : List Msg}
-    (plain : ∀ m ∈ more, (r.phase = .live ∧ ((∃ d, m = .create d) ∨ ∃ d f, m = .put d f)) ∨ ∃ t ∈ s.tokens, m = .endSession t) :
+    (plain : ∀ m ∈ more, (r.phase = .live ∧ ((∃ d, m = .create d) ∨ ∃ d f, m = .put d f)) ∨
+      (∃ t ∈ s.tokens, m = .endSession t) ∨ ∃ d b, m = .saves d b) :
     Good w { s with net := s.net ++ more } r := by
   have del : ∀ {d n p}, Msg.delete d n p ∈ s.net ++ more → Msg.delete d n p ∈ s.net := by
     intro d n p m; rcases List.mem_append.1 m with m | m
     · exact m
-    · rcases plain _ m with ⟨_, ⟨_, e⟩ | ⟨_, _, e⟩⟩ | ⟨_, _, e⟩ <;> cases e
+    · rcases plain _ m with ⟨_, ⟨_, e⟩ | ⟨_, _, e⟩⟩ | ⟨_, _, e⟩ | ⟨_, _, e⟩ <;> cases e
   have und : ∀ {d n b}, Msg.undelete d n b ∈ s.net ++ more → Msg.undelete d n b ∈ s.net := by
     intro d n b m; rcases List.mem_append.1 m with m | m
     · exact m
-    · rcases plain _ m with ⟨_, ⟨_, e⟩ | ⟨_, _, e⟩⟩ | ⟨_, _, e⟩ <;> cases e
+    · rcases plain _ m with ⟨_, ⟨_, e⟩ | ⟨_, _, e⟩⟩ | ⟨_, _, e⟩ | ⟨_, _, e⟩ <;> cases e
   have old : ∀ {m}, m ∈ s.net → m ∈ s.net ++ more := fun m => List.mem_append_left _ m
   constructor
   case known => intro d x e; rcases g.known d x e with m | ⟨m, m'⟩; · exact Or.inl (old m)
@@ -39,20 +40,28 @@ theorem send_good (g : Good w s r) {more : List Msg}
   case quiet₃ =>
     intro e d m; rcases List.mem_append.1 m with m | m
     · exact g.quiet₃ e _ m
-    · rcases plain _ m with ⟨e', _⟩ | ⟨_, _, e'⟩
+    · rcases plain _ m with ⟨e', _⟩ | ⟨_, _, e'⟩ | ⟨_, _, e'⟩
       · rw [e] at e'; cases e'
+      · cases e'
       · cases e'
   case quiet₅ =>
     intro e d f m; rcases List.mem_append.1 m with m | m
     · exact g.quiet₅ e _ _ m
-    · rcases plain _ m with ⟨e', _⟩ | ⟨_, _, e'⟩
+    · rcases plain _ m with ⟨e', _⟩ | ⟨_, _, e'⟩ | ⟨_, _, e'⟩
       · rw [e] at e'; cases e'
+      · cases e'
       · cases e'
   case ending =>
     intro t m; rcases List.mem_append.1 m with m | m
     · exact g.ending _ m
-    · rcases plain _ m with ⟨_, ⟨_, e⟩ | ⟨_, _, e⟩⟩ | ⟨t', h, e⟩ <;> cases e
+    · rcases plain _ m with ⟨_, ⟨_, e⟩ | ⟨_, _, e⟩⟩ | ⟨t', h, e⟩ | ⟨_, _, e⟩ <;> cases e
       exact h
+  all_goals carry g
+
+/-- No fact about the files names the sandbox, what a pass has still to end, or how fast saves are. -/
+theorem frame_good (g : Good w s r) (fast : Bool) (machine : Option Machine) (ending : Nat → Option (Option Machine)) :
+    Good w { s with fast := fast, machine := machine, ending := ending } r := by
+  constructor
   all_goals carry g
 
 /-- A call that ends, or that a crash ends: it does nothing more. -/

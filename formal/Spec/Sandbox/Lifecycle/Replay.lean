@@ -36,6 +36,7 @@ def msgJson : Msg → Json
   | .put d f => Json.mkObj [("kind", "put"), ("disk", toJson d), ("file", toJson f)]
   | .branch => Json.mkObj [("kind", "branch"), ("disk", toJson (0 : Nat))]
   | .endSession t => Json.mkObj [("kind", "endSession"), ("disk", toJson t.disk), ("sub", toJson t.sub)]
+  | .saves d early => Json.mkObj [("kind", "saves"), ("disk", toJson d), ("early", toJson early)]
 
 def inputJson : Input → List (String × Json)
   | .trash now => [("op", "trash"), ("now", toJson now)]
@@ -55,6 +56,12 @@ def inputJson : Input → List (String × Json)
   | .revoke t => [("op", "revoke"), ("sub", toJson t.sub)]
   | .mark t => [("op", "mark"), ("sub", toJson t.sub)]
   | .connect t => [("op", "connect"), ("sub", toJson t.sub)]
+  | .choose fast => [("op", "choose"), ("fast", toJson fast)]
+  | .apply d => [("op", "apply"), ("disk", toJson d)]
+  | .reserve m => [("op", "reserve"), ("machine", toJson m)]
+  | .release => [("op", "release")]
+  | .look id => [("op", "look"), ("id", toJson id)]
+  | .stop id => [("op", "stop"), ("id", toJson id)]
   | .deliver n => [("op", "deliver"), ("message", toJson n)]
 
 def stepJson : Step → List (String × Json)
@@ -73,13 +80,15 @@ def slotJson (s : State) (d : DiskId) : Json :=
   match s.slots d with
   | none => Json.null
   | some slot => Json.mkObj [("trashed", toJson slot.trashed), ("fence", toJson slot.fence),
-      ("files", toJson slot.files.eraseDups), ("from", toJson slot.from_), ("ended", toJson slot.ended.eraseDups)]
+      ("files", toJson slot.files.eraseDups), ("from", toJson slot.from_), ("ended", toJson slot.ended.eraseDups),
+      ("early", toJson slot.early)]
 
 def ids : List Nat := [0, 1, 2, 3]
 
 def worldJson (s : State) : List (String × Json) :=
   [("phase", toJson (phaseText s.phase)), ("fence", toJson (s.row.map (·.fence))),
     ("calls", toJson (ids.filter fun id => (s.calls id).isSome)),
+    ("fast", toJson (s.row.map fun _ => s.fast)), ("machine", toJson (s.machine.map (·.id))),
     ("disks", toJson ([0, 1].map (slotJson s))),
     ("tokens", toJson (s.tokens.map fun t =>
       Json.mkObj [("sub", toJson t.sub), ("stamp", toJson t.stamp), ("revoked", toJson (s.revoked.contains t))])),
@@ -89,6 +98,7 @@ def effectJson : Effect → Json
   | .confirmed d f => Json.mkObj [("kind", "confirmed"), ("disk", toJson d), ("file", toJson f)]
   | .shown d files => Json.mkObj [("kind", "shown"), ("disk", toJson d), ("files", toJson files.eraseDups)]
   | .opened t => Json.mkObj [("kind", "opened"), ("sub", toJson t.sub)]
+  | .stopped m => Json.mkObj [("kind", "stopped"), ("machine", toJson m.id)]
 
 /-- A call that finds no disk has nothing to wait for: the code goes on at once. -/
 def run1 (w : World) (s : State) (i : Step) : State × List Effect :=
@@ -122,6 +132,7 @@ structure Run where
   purging : List Nat := []
   sub : Nat := 1
   file : Nat := 1
+  machine : Nat := 1
   now : Nat := 10
 
 def Run.after (r : Run) (w : World) (i : Step) : Run :=
@@ -134,6 +145,7 @@ def Run.after (r : Run) (w : World) (i : Step) : Run :=
     purging := (match i with | .drop id => r.purging.filter (· ≠ id) | _ => r.purging) ++ sends.toList
     sub := match i with | .mintAt _ _ => r.sub + 1 | _ => r.sub
     file := match i with | .input (.upload _ _) => r.file + 1 | _ => r.file
+    machine := match i with | .input (.reserve _) => r.machine + 1 | _ => r.machine
     now := r.now + 10 }
 
 /-- An input that fits the state, with late and second arrivals of any message ever sent. -/
@@ -157,14 +169,25 @@ def randomStep (seed : Nat) (r : Run) : Step :=
     else
       let id := from_ a busy
       match s.calls id with
-      | some (.pass _ _ none) => .input (.list id)
+      | some (.pass _ _ none) => match s.ending id with
+        | none => if s.machine.isSome || pick b 4 = 0 then .input (.look id) else .input (.list id)
+        | some none => .input (.list id)
+        | some (some _) => .input (.stop id)
       | some (.pass _ _ (some _)) => .input (.claim id)
       | some (.attempt _ _ none) => if pick b 8 = 0 then .input (.abandon id) else .input (.list id)
       | _ => if pick b 5 = 0 then .input (.abandon id) else .input (.publish id)
   let start := fun _ : Unit =>
     if free.isEmpty then goOn ()
     else if trashed && pick a 2 = 0 then Step.input (.restore id) else .input (.pass id)
-  if choice < 8 then .input (.upload 0 r.file)
+  -- Its sandbox and its setting, beside what the files go through.
+  let beside := fun _ : Unit => match pick b 8 with
+    | 0 | 1 | 2 => Step.input (.reserve r.machine)
+    | 3 => .input .release
+    | 4 => .input (.choose true)
+    | 5 => .input (.choose false)
+    | _ => .input (.apply 0)
+  if pick (next b) 6 = 0 then beside ()
+  else if choice < 8 then .input (.upload 0 r.file)
   else if choice < 18 then (if live then .input (.trash r.now) else start ())
   else if choice < 20 then .input .purge
   else if choice < 32 then (if live then deliver () else start ())
@@ -223,7 +246,15 @@ def directed : List (String × World × List Input) :=
       Controls.used ++ [.upload 0 2, .trash 5, .pass 0, .list 0, .claim 0, .deliver 4, .deliver 3]),
     ("the 7 days run out during a restore", {}, Controls.lastMinute ++ [.read 0]),
     ("the 7 days run out after a restore that crashed", {},
-      Controls.deleting ++ [.restore 1, .list 1, .deliver 3, .abandon 1, .expire, .restore 2])]
+      Controls.deleting ++ [.restore 1, .list 1, .deliver 3, .abandon 1, .expire, .restore 2]),
+    ("the sandbox of a delete ends before its disks", {},
+      Controls.used ++ [.reserve 1, .trash 5, .pass 0, .list 0, .look 0, .list 0, .stop 0, .list 0, .claim 0, .deliver 2]),
+    ("a pass that comes after a restore and a new sandbox", {}, Controls.replaced [] ++ [.look 0, .stop 0, .list 0, .claim 0]),
+    ("a sandbox a pass found is replaced after a restore", {}, Controls.replaced [.look 0] ++ [.stop 0, .list 0, .claim 0]),
+    ("a run holds a setting its workspace no longer has", {},
+      [.choose true, .choose false, .upload 0 1, .deliver 0, .deliver 1, .apply 0, .deliver 2]),
+    ("a workspace asks for fast saves and then for safe ones", {},
+      Controls.used ++ [.choose true, .apply 0, .deliver 2, .upload 0 2, .deliver 3, .choose false, .apply 0, .deliver 5])]
 
 /-- `spec-replay sandbox lifecycle <count> <length> <seed>`. -/
 def run (count length seed : Nat) : IO Unit := do
