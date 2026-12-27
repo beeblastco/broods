@@ -261,6 +261,7 @@ interface DreamModel {
   id: string;
 }
 
+type Redact = (text: string) => string;
 type Ask = (step: keyof typeof STEPS, prompt: string) => Promise<string>;
 
 let running = 0;
@@ -397,11 +398,9 @@ export async function runDream(
       });
       const serialize = (value: unknown): string =>
         redactSerialized(value, secretValues, TOOL_OUTPUT_CHARS);
-      const title = redactSensitiveText(
+      const title =
         outcome.subject ??
-          (status === "failed" ? "Dream" : "Dream: nothing new"),
-        secretValues,
-      );
+        (status === "failed" ? "Dream" : "Dream: nothing new");
       const { provider, id } = outcome.model ?? {
         provider: "unknown",
         id: "unknown",
@@ -497,6 +496,7 @@ export async function applyEdits(
   mayWrite: MayWrite,
   saveUndo: (files: DreamFile[]) => Promise<void>,
   changes: DreamChanges,
+  redact: Redact,
 ): Promise<void> {
   const planned = new Map<string, MemoryEdit>();
   const plan = async (
@@ -513,7 +513,11 @@ export async function applyEdits(
     const before = memory.files.get(file);
     const beforeLine = indexLineOf(memory.index, file);
     planned.set(file, {
-      change: { ...change, note: change.note.slice(0, NOTE_CHARS) },
+      change: {
+        kind: change.kind,
+        title: cleanMemoryTitle(redact(change.title)),
+        note: redact(change.note).slice(0, NOTE_CHARS),
+      },
       line: line,
       file: {
         workspaceId: workspace.workspaceId,
@@ -617,6 +621,7 @@ async function dreamFolder(
   ask: Ask,
   dreamId: string,
   changes: DreamChanges,
+  redact: Redact,
 ): Promise<string> {
   const target = await folderTarget(
     workspace.config.storage,
@@ -654,9 +659,10 @@ async function dreamFolder(
     },
     (files) => getStorage().dreams.saveFiles(dreamId, files),
     changes,
+    redact,
   );
 
-  return cleanMemoryTitle(edits.subject).slice(0, SUBJECT_CHARS);
+  return cleanMemoryTitle(redact(edits.subject)).slice(0, SUBJECT_CHARS);
 }
 
 // A model that wraps its JSON in prose still parses; one that breaks it gets a second try.
@@ -911,10 +917,7 @@ async function memoryWriteCheck(
 }
 
 // Tool text is redacted before it is cut, since half a secret matches nothing.
-function messageText(
-  { content }: ModelMessage,
-  redact: (text: string) => string,
-): string {
+function messageText({ content }: ModelMessage, redact: Redact): string {
   if (typeof content === "string") return content;
 
   return content
@@ -1042,6 +1045,10 @@ async function rewriteFolders(
 
   for (const folder of folders) {
     const changesBefore = changes.length;
+    const secretValues = folder.chats.flatMap(({ session }) =>
+      session.secretValues(),
+    );
+    const redact: Redact = (text) => redactSensitiveText(text, secretValues);
     try {
       const [{ session }] = folder.chats as [DreamChat];
       const call = modelCall(
@@ -1061,11 +1068,17 @@ async function rewriteFolders(
 
         return await call(step, prompt);
       };
-      const topic = await dreamFolder(folder, ask, dream.dreamId, changes);
+      const topic = await dreamFolder(
+        folder,
+        ask,
+        dream.dreamId,
+        changes,
+        redact,
+      );
       if (changes.length > changesBefore) subject ||= topic;
       chatsRead += folder.chats.length;
     } catch (cause) {
-      error = toErrorMessage(cause);
+      error = redact(toErrorMessage(cause));
       logError("Dream failed for one memory folder", {
         dreamId: dream.dreamId,
         error: error,
@@ -1073,15 +1086,10 @@ async function rewriteFolders(
     }
     // A folder that failed halfway still shows what it wrote.
     const writtenAt = Date.now();
-    const secretValues = folder.chats[0]?.session.secretValues();
     for (const { kind, note, title } of changes.slice(changesBefore)) {
-      spans.phase(
-        `phase.dream.${kind}`,
-        redactSensitiveText(title, secretValues),
-        writtenAt,
-        writtenAt,
-        { "dream.change": redactSensitiveText(note, secretValues) },
-      );
+      spans.phase(`phase.dream.${kind}`, title, writtenAt, writtenAt, {
+        "dream.change": note,
+      });
     }
   }
 

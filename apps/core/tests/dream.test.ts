@@ -271,6 +271,28 @@ describe("a dream", () => {
     expect(objects.get(key("MEMORY.md"))).toBe(index);
   });
 
+  it("stores no secret in its subject, titles, notes or trace", async () => {
+    // Starts just before the note is cut, so half of it would survive a late redaction.
+    const padding = "x".repeat(196);
+    objects.set(key("MEMORY.md"), "- [Key test-key](old.md) — old\n");
+    objects.set(key("old.md"), "The key is test-key.");
+    answer = (): string =>
+      JSON.stringify({
+        subject: "Retire test-key",
+        remove: [{ file: "old.md", note: `${padding}test-key` }],
+      });
+
+    const outcome = await dream([chat("a", [["user", "Drop the old key."]])]);
+
+    expect(outcome.changes).toHaveLength(1);
+    const shown = JSON.stringify([
+      outcome,
+      exporter.getFinishedSpans().map(({ attributes }) => attributes),
+    ]);
+    expect(shown).not.toContain("test-key");
+    expect(shown).not.toContain("xtest");
+  });
+
   it("shapes each person's private folder from that person's chats alone", async () => {
     const ann = chat("bsu:ann:1", [["user", "I am Ann, my code is teal."]]);
     const bob = chat("bsu:bob:1", [["user", "I am Bob, my code is rust."]]);
@@ -397,6 +419,7 @@ describe("applyEdits", () => {
         saved.push(...files);
       },
       changes,
+      (text) => text,
     );
 
     return changes;
