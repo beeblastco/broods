@@ -265,19 +265,20 @@ export async function handleHandChangesRoute(
   auth: CliAuth,
 ): Promise<Response> {
   if (req.method !== "GET") return methodNotAllowed(["GET"]);
-  const [result, held] = await Promise.all([
-    ctx.runQuery(internal.cli.sync.handChangesBySecretHash, {
-      secretHash: auth.secretHash,
-      project: route.project,
-      stage: route.stage,
-    }),
-    heldMcpHashes(ctx, auth.accountId, route),
-  ]);
+  const result = await ctx.runQuery(internal.cli.sync.handChangesBySecretHash, {
+    secretHash: auth.secretHash,
+    project: route.project,
+    stage: route.stage,
+  });
 
   // `deploy` reads only this before it syncs, so it answers what the stage holds too.
   return json({
-    ...(result ?? { syncedAt: null, changes: [], unchecked: null }),
-    heldMcpBundles: held,
+    ...(result?.handChanges ?? {
+      syncedAt: null,
+      changes: [],
+      unchecked: null,
+    }),
+    heldMcpBundles: result?.heldMcpBundles ?? {},
   });
 }
 
@@ -297,20 +298,19 @@ export async function handleManifestRoute(
   auth: CliAuth,
 ): Promise<Response> {
   if (req.method === "GET") {
-    const [result, held] = await Promise.all([
-      ctx.runQuery(internal.cli.sync.getManifestBySecretHash, {
+    const result = await ctx.runQuery(
+      internal.cli.sync.getManifestBySecretHash,
+      {
         secretHash: auth.secretHash,
         project: route.project,
         stage: route.stage,
-      }),
-      heldMcpHashes(ctx, auth.accountId, route),
-    ]);
+      },
+    );
 
     return result
       ? json({
           ...result,
           manifestHash: await manifestHash(result.manifest.resources),
-          heldMcpBundles: held,
         })
       : jsonError(404, "Manifest not found");
   }
@@ -743,19 +743,6 @@ async function heldMcpBundles(
 
       return held ? [[row.name, held]] : [];
     }),
-  );
-}
-
-// `heldMcpBundles` as a read answers it: server name to the sha256 a sync may name.
-async function heldMcpHashes(
-  ctx: ActionCtx,
-  accountId: Id<"accounts">,
-  route: { project: string; stage: string },
-): Promise<Record<string, string>> {
-  const held = await heldMcpBundles(ctx, accountId, route);
-
-  return Object.fromEntries(
-    [...held].map(([name, bundle]) => [name, bundle.sha256]),
   );
 }
 
