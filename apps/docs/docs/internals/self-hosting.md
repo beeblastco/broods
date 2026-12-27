@@ -412,6 +412,8 @@ Run one `file-system serve` with two secrets of 32 bytes or more (`openssl rand 
 file-system serve --listen 0.0.0.0:7001 --admin 0.0.0.0:7002 --tls-cert /etc/file-system/tls.crt --tls-key /etc/file-system/tls.key --data-dir /var/lib/file-system --store <object store URL>
 ```
 
+Broods needs [file-system](https://github.com/beeblastco/file-system) 0.2.0 or later, from its releases. An older build made from source, which may call itself 0.2.0 too, silently ignores conditions Broods now sends: the end of a conversation would then delete files that were written since, and a move could replace a file. The server's first line and `file-system --version` name the commit it was built from.
+
 Only inside a private cluster network that nothing outside it reaches may `--insecure` replace the two TLS flags, and the admin port then never leaves that network.
 
 Then set four variables on core and two on Convex:
