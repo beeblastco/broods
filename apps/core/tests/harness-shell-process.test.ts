@@ -16,13 +16,14 @@ const SLOW_KILL_MS = 1000;
 
 const bash: HarnessShellExecutor = {
   exec: async function (command) {
-    const run = Bun.spawnSync(["bash", "-c", command]);
+    const run = Bun.spawn(["bash", "-c", command], { stderr: "pipe" });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(run.stdout).text(),
+      new Response(run.stderr).text(),
+      run.exited,
+    ]);
 
-    return {
-      exitCode: run.exitCode ?? 1,
-      stdout: run.stdout.toString(),
-      stderr: run.stderr.toString(),
-    };
+    return { exitCode: exitCode, stdout: stdout, stderr: stderr };
   },
 };
 
@@ -212,6 +213,42 @@ describe("harness shell process", () => {
       await expect(
         process.stdin!.getWriter().write(new Uint8Array(1)),
       ).rejects.toThrow("write stdin");
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "ends a command whose run was stopped while it was being launched",
+    async () => {
+      const controller = new AbortController();
+      let root = "";
+      const launch = HarnessShellProcess.start({
+        executor: {
+          exec: async function (command, options) {
+            root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
+            const result = await bash.exec(command);
+            if (command.includes("setsid")) {
+              controller.abort(new Error("run stopped"));
+            }
+            // Both drivers look at the signal only once the sandbox has answered.
+            options?.abortSignal?.throwIfAborted();
+
+            return result;
+          },
+        },
+        command: "sleep 60",
+        workingDirectory: "/",
+        abortSignal: controller.signal,
+      });
+
+      await expect(launch).rejects.toThrow("run stopped");
+      const pid = (await bash.exec(`cat ${root}.pid`)).stdout.trim();
+      const gone = `for _ in $(seq 200); do ls ${root}.* 2>/dev/null || exit 0; sleep 0.01; done; exit 1`;
+      try {
+        expect((await bash.exec(gone)).exitCode).toBe(0);
+      } finally {
+        await bash.exec(`kill -KILL -${pid}; rm -f ${root}.*`);
+      }
     },
   );
 

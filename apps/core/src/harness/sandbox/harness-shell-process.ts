@@ -160,16 +160,20 @@ export class HarnessShellProcess {
       // The wrapper goes first, so a launch reported as failed can no longer start its command.
       `[ -s ${q(`${root}.pid`)} ] || { { kill -KILL "$!" -"$!"; wait "$!"; } 2>/dev/null; rm -f ${q(root)}.*; exit 1; }`,
     ].join("\n");
-    const result = await options.executor.exec(launch, {
-      ...(options.env ? { env: options.env } : {}),
-      ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
-    });
+    // No abort signal: a launch dropped halfway leaves a command that nothing can kill.
+    const result = await options.executor.exec(
+      launch,
+      options.env ? { env: options.env } : undefined,
+    );
     if (result.exitCode !== 0) {
       throw shellProcessError("spawn command", result);
     }
 
     const process = new HarnessShellProcess(options.executor, root, options);
-    if (options.abortSignal) void process.wait().catch(() => {});
+    if (options.abortSignal) {
+      void process.wait().catch(() => {});
+      options.abortSignal.throwIfAborted();
+    }
 
     return process;
   }
