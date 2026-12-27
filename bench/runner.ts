@@ -220,25 +220,27 @@ export function compareToBaselines(
   };
 }
 
-/** Measures a failing case once more with `measureAgain` and keeps the faster number. */
-export async function confirmFailures(
-  measurements: readonly BenchMeasurement[],
-  baselines: BenchBaselineFile,
-  environment: BenchEnvironment,
-  measureAgain: (name: string) => Promise<BenchMeasurement>,
-): Promise<BenchMeasurement[]> {
-  const { comparisons } = compareToBaselines(
-    measurements,
-    baselines,
-    environment,
+/** Clears a failing case only when `second`, a whole run of its own, has it as a steady pass. */
+export function confirmFailures(
+  first: readonly BenchComparison[],
+  second: readonly BenchComparison[],
+  policy: BenchPolicy,
+): BenchComparison[] {
+  const steadyPasses = new Map(
+    second
+      .filter(
+        ({ measurement, status }) =>
+          (status === "ok" || status === "improved") &&
+          measurement.rsdPct <= policy.noiseCeilingPct,
+      )
+      .map((comparison) => [comparison.measurement.name, comparison]),
   );
-  const confirmed: BenchMeasurement[] = [];
-  for (const { measurement, failing } of comparisons) {
-    const again = failing ? await measureAgain(measurement.name) : measurement;
-    confirmed.push(again.nsPerOp < measurement.nsPerOp ? again : measurement);
-  }
 
-  return confirmed;
+  return first.map((comparison) =>
+    comparison.failing
+      ? (steadyPasses.get(comparison.measurement.name) ?? comparison)
+      : comparison,
+  );
 }
 
 export async function measureCase(

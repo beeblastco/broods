@@ -62,10 +62,13 @@ bun bench/bundles.ts --check dashboard|cli   # payload budgets, run where each i
   baseline's, since a different arch shifts the paths unevenly and the ratio
   cannot cancel that.
 
-A case that would fail is measured once more in a fresh process, and the faster
-number is graded. One process can run a single case far slower than the next
-one does, with a low spread, so its samples alone do not show it. A real
-regression is slow both times.
+When a case fails, the whole suite runs once more in a fresh process and that run
+is graded by itself, with its own machine ratio. One process can run a single
+case far slower than the next one does, with a low spread, so its samples alone
+do not show it. The case clears only when the second run has it as a pass inside
+`noiseCeilingPct`; slow, noisy, skipped or missing keeps it red. `--out` keeps the
+first run. A regression close to the limit can still land under it in one of the
+two runs and pass.
 
 A case whose own spread exceeds `noiseCeilingPct` reports as `NOISY` and never
 fails on drift; it still fails the ceiling when even its fastest sample is over
