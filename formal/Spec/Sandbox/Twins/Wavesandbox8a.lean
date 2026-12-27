@@ -215,7 +215,7 @@ def reconnect (call externalId : Json) : Prog Json :=
 def lookUp (externalId : Json) : Prog Json :=
   withinReconnectBudget externalId (awaitEffect "this.#client.sandboxes.get" [externalId])
 
-/-- `#deleteFromHost`: a 404 or 410 means gone, and for a failed sandbox any error that reads so. -/
+/-- `#deleteFromHost`: the host's "not_found" means gone, and for a failed sandbox any error that reads so. -/
 def deleteFromHost (sandbox : Json) : Prog Unit := do
   let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
   if same state (toJson "terminating") then return
@@ -271,7 +271,7 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
     Prog.throwError "Error" "failed to reserve workdir sandbox (lost create race)"
   return (← reconnect call winner, false)
 
-/-- `#retireGone`: only the host's own answer drops the record, a dead state or a 404 or 410. -/
+/-- `#retireGone`: only the host's own answer drops the record, a dead state or "not_found". -/
 def retireGone (call key externalId cause : Json) : Prog Unit := do
   if !truthy (← Prog.effect "isSandboxGoneError" [cause]) then Prog.fail cause
   let why ← Prog.effect "toErrorMessage" [cause]

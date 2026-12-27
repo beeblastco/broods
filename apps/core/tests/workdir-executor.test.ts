@@ -107,6 +107,19 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
+// Workdir answers 404 "not_found" for a sandbox it does not have.
+function failedResponse(status: number): Response {
+  return jsonResponse(
+    {
+      error: {
+        code: status === 404 ? "not_found" : "failed",
+        message: "no such file or directory",
+      },
+    },
+    status,
+  );
+}
+
 // The status of each coming GET of a sandbox that fails, before the host answers normally again.
 let failedLooks: number[] = [];
 let failedDelete: number | null = null;
@@ -138,11 +151,7 @@ const fetchMock = mock(
     }
     if (method === "GET" && /^\/v1\/sandboxes\/[^/]+$/.test(path)) {
       const failure = failedLooks.shift();
-      if (failure !== undefined)
-        return jsonResponse(
-          { error: { code: "failed", message: "no such file or directory" } },
-          failure,
-        );
+      if (failure !== undefined) return failedResponse(failure);
 
       return jsonResponse(
         sandboxObject(path.split("/").pop()!, reconnectState),
@@ -150,11 +159,7 @@ const fetchMock = mock(
     }
     if (method === "POST" && path.endsWith("/exec")) {
       const failure = failedExecs.shift();
-      if (failure !== undefined)
-        return jsonResponse(
-          { error: { code: "failed", message: "no such file or directory" } },
-          failure,
-        );
+      if (failure !== undefined) return failedResponse(failure);
       if (execRefusal !== null) {
         return jsonResponse(
           { error: { code: "busy", message: "proxy" } },
@@ -174,11 +179,7 @@ const fetchMock = mock(
     if (method === "POST" && path.endsWith("/resume")) return resumeResponse();
     if (method === "DELETE") {
       await pendingDelete;
-      if (failedDelete !== null)
-        return jsonResponse(
-          { error: { code: "failed", message: "no such file or directory" } },
-          failedDelete,
-        );
+      if (failedDelete !== null) return failedResponse(failedDelete);
 
       return jsonResponse({});
     }
@@ -289,6 +290,13 @@ await mock.module("@aws-sdk/client-sts", () => ({
 
 const NS = "fs-0123456789abcdef0123456789abcdef01234567";
 const BASE = "https://workdir.test";
+const JOB_READ = {
+  externalId: "sbx_stored",
+  reservationKey: NS,
+  jobId: "job-1",
+  offset: 0,
+  maxBytes: 1_024,
+};
 
 // One macrotask, so work the run left off its clock (a delete, its catch) settles.
 function tick(): Promise<void> {
@@ -1758,45 +1766,70 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(storedSandboxExternalId).toBe("sbx_stored");
   });
 
-  it("gives up on a status the host does not answer in time", async (): Promise<void> => {
-    storedSandboxExternalId = "sbx_stored";
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE },
-    });
-    const asked = Promise.withResolvers<void>();
-    globalThis.fetch = ((): Promise<Response> => {
-      asked.resolve();
+  it.each([
+    {
+      name: "status",
+      look: (executor: WorkdirExecutor): Promise<unknown> =>
+        executor.getInstanceInfo({ namespace: NS }),
+    },
+    {
+      name: "background job",
+      look: (executor: WorkdirExecutor): Promise<unknown> =>
+        executor.readJob(JOB_READ),
+    },
+  ])(
+    "gives up on a $name the host does not answer in time",
+    async ({ look }): Promise<void> => {
+      storedSandboxExternalId = "sbx_stored";
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      const asked = Promise.withResolvers<void>();
+      globalThis.fetch = ((): Promise<Response> => {
+        asked.resolve();
 
-      return new Promise((): void => {});
-    }) as unknown as typeof fetch;
-    jest.useFakeTimers();
-    const info = executor
-      .getInstanceInfo({ namespace: NS })
-      .catch((error: unknown): unknown => error);
-    await asked.promise;
-    jest.advanceTimersByTime(60_000);
-    jest.useRealTimers();
+        return new Promise((): void => {});
+      }) as unknown as typeof fetch;
+      jest.useFakeTimers();
+      const info = look(executor).catch((error: unknown): unknown => error);
+      await asked.promise;
+      jest.advanceTimersByTime(60_000);
+      jest.useRealTimers();
 
-    expect(String(await info)).toContain("did not answer for sandbox");
-  });
+      expect(String(await info)).toContain("did not answer for sandbox");
+    },
+  );
 
-  it("keeps a sandbox when a proxy answers 404 with a page instead of the host", async (): Promise<void> => {
-    storedSandboxExternalId = "sbx_stored";
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE },
-    });
-    globalThis.fetch = (async (): Promise<Response> =>
-      new Response("<h1>Tunnel not found</h1>", {
-        status: 404,
-      })) as unknown as typeof fetch;
+  it.each([
+    { name: "a page", body: "<h1>Tunnel not found</h1>" },
+    { name: "no body", body: "" },
+    { name: "JSON of its own", body: '{"message":"route missing"}' },
+  ])(
+    "keeps a sandbox when a proxy answers 404 with $name",
+    async ({ body }): Promise<void> => {
+      storedSandboxExternalId = "sbx_stored";
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      globalThis.fetch = (async (): Promise<Response> =>
+        new Response(body, { status: 404 })) as unknown as typeof fetch;
 
-    await expect(executor.release({ namespace: NS })).rejects.toThrow("JSON");
-    expect(storedSandboxExternalId).toBe("sbx_stored");
-  });
+      await expect(executor.release({ namespace: NS })).rejects.toThrow();
+      await expect(
+        executor.run({
+          code: "echo again",
+          reservationKey: "tool:acct_1",
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        }),
+      ).rejects.toThrow();
+      expect(storedSandboxExternalId).toBe("sbx_stored");
+    },
+  );
 
   it.each([
     { status: 500, state: null },
@@ -1821,7 +1854,6 @@ describe("WorkdirSandboxExecutor.run", () => {
   it.each([
     { status: 500, gone: false },
     { status: 404, gone: true },
-    { status: 410, gone: true },
   ])(
     "settles a background job as gone when the host answers $status: $gone",
     async ({ status, gone }): Promise<void> => {
@@ -1835,13 +1867,7 @@ describe("WorkdirSandboxExecutor.run", () => {
       });
 
       const error = await executor
-        .readJob({
-          externalId: "sbx_stored",
-          reservationKey: NS,
-          jobId: "job-1",
-          offset: 0,
-          maxBytes: 1_024,
-        })
+        .readJob(JOB_READ)
         .catch((caught: unknown): unknown => caught);
 
       expect(error).toBeInstanceOf(Error);

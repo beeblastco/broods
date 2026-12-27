@@ -353,13 +353,13 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 
   async readJob(request: SandboxJobReadRequest): Promise<SandboxJobRead> {
-    const sandbox = await this.#client.sandboxes
-      .get(request.externalId)
-      .catch((error: unknown): never => {
+    const sandbox = await this.#lookUp(request.externalId).catch(
+      (error: unknown): never => {
         throw hostAnswersGone(error)
           ? new SandboxGoneError(toErrorMessage(error))
           : error;
-      });
+      },
+    );
     const state = mapWorkdirState(sandbox.state);
     if (state === "error" || state === "terminating") {
       throw new SandboxGoneError(
@@ -968,11 +968,12 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 }
 
-// The error text will not do: a host that fails can answer 500 with "no such file".
+// Workdir's own answer for a sandbox it does not have. A proxy's 404 lacks the code.
 function hostAnswersGone(error: unknown): boolean {
   return (
     error instanceof SandboxError &&
-    (error.status === 404 || error.status === 410)
+    error.status === 404 &&
+    error.code === "not_found"
   );
 }
 

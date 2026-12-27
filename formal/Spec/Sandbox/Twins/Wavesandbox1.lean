@@ -190,9 +190,9 @@ private def mapWorkdirState (args : Json) : Json :=
 /-- `hostAnswersGone`: traced, because only a trace shows the class of the error. -/
 private def hostAnswersGone (call : Json) : Prog Json := do
   let error := get (Twin.callArg call 0) "$error"
-  let status := get (get error "fields") "status"
+  let fields := get error "fields"
   return toJson (get error "$class" == toJson "SandboxError" &&
-    (status == toJson (404 : Nat) || status == toJson (410 : Nat)))
+    get fields "status" == toJson (404 : Nat) && get fields "code" == toJson "not_found")
 
 private def assertDistinctSandboxNames (args : Json) : Json := Id.run do
   let mut seen : List Json := []
