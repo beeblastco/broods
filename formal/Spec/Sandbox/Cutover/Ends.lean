@@ -25,6 +25,7 @@ def SweepOk (s : State) (c : Cleanup) : Prop :=
       ∀ f d, c.covers f = true → s.disk f = some d → f ∈ folders ∨ d.items = []
   | .mark => True
   | .made => clear ∧ c.account = false
+  | .trash => True
 
 /-- Whose cleanup it is. -/
 def Owns (s : State) (c : Cleanup) : Prop :=
@@ -94,6 +95,7 @@ theorem SweepOk.later {s t : State} {c : Cleanup} (own : Owns s c) (h : SweepOk 
         rw [covered_inside own covers t] at this; cases this
   · trivial
   · exact ⟨fun o ho => h.1 o (l.bucket o ho), h.2⟩
+  · trivial
 
 theorem Owns.later {s t : State} {c : Cleanup} (own : Owns s c) (l : Later s t) : Owns t c :=
   ⟨fun f h => l.ended f (own.1 f h), own.2⟩
@@ -344,12 +346,18 @@ theorem sweep_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.c
     · exact close_whole w id _
     · split
       · exact close_whole w id _
-      · exact sweepObjects_whole w id _ own
+      · dsimp only
+        split
+        · exact sweeps_whole w id _ _ own trivial
+        · exact sweepObjects_whole w id _ own
   · split
     · exact close_whole w id _
     · split
       · exact sweepAgain_whole w id c own
       · exact close_whole w id _
+  · split
+    · exact close_whole w id _
+    · exact sweepObjects_whole w id c own
 
 /-- How a cleanup ends that did not go through. -/
 def Undone (id : Nat) (e : Effect) : Prop := e = .cleanupFailed id ∨ e = .cleanupLeft id
@@ -484,8 +492,14 @@ theorem sweep_holds (s : State) (id : Nat) (c : Cleanup) (net : Net) (disks : c.
     · exact still (failed_holds s id)
     · split
       · exact still (left_holds s id)
-      · exact still (sweepObjects_holds s id _)
+      · dsimp only
+        split
+        · exact still (sweeps_holds s id _ _)
+        · exact still (sweepObjects_holds s id _)
   · rename_i h; exact absurd h made
+  · split
+    · exact still (failed_holds s id)
+    · exact still (sweepObjects_holds s id c)
 
 theorem sweepDrops_later (s : State) (id : Nat) (c : Cleanup) (left : List Folder) :
     Later s (sweepDrops {} s id c left).1 := by
@@ -546,12 +560,18 @@ theorem sweep_later (s : State) (id : Nat) (c : Cleanup) (net : Net) : Later s (
     · exact (failed_holds s id).2.2.2
     · split
       · exact (left_holds s id).2.2.2
-      · exact (sweepObjects_holds s id _).2.2.2
+      · dsimp only
+        split
+        · exact (sweeps_holds s id _ _).2.2.2
+        · exact (sweepObjects_holds s id _).2.2.2
   · split
     · exact (failed_holds s id).2.2.2
     · split
       · exact (sweepAgain_holds s id c).2.2.2
       · exact .of_same rfl rfl rfl rfl
+  · split
+    · exact (failed_holds s id).2.2.2
+    · exact (sweepObjects_holds s id c).2.2.2
 
 /-- What a cleanup did for a folder once it says so, or once the folder's disk went. -/
 theorem sweep_gone {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.cleanups id = some c) (net : Net)

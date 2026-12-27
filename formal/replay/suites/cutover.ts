@@ -190,6 +190,12 @@ export const suite: Suite = {
         "    const again = await isReopened();\n    const mark = await disk.mark();\n    const kept = again",
     },
     {
+      name: "a folder without a disk is not looked for in the trash",
+      file: INTEGRATIONS,
+      find: "!mark && KEPT_IN_TRASH",
+      replace: "!mark && pass < 0 && KEPT_IN_TRASH",
+    },
+    {
       name: "a changed folder is not looked at again",
       file: INTEGRATIONS,
       find: "const CLOSE_PASSES = 3;",
