@@ -320,18 +320,25 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     env?: Record<string, string>;
     timeoutSeconds?: number;
     abortSignal?: AbortSignal;
+    resendSignal?: AbortSignal;
   }): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     request.abortSignal?.throwIfAborted();
-    const response = await this.#exec(request.microvmId, request.endpoint, {
-      runtime: "bash",
-      code: request.code,
-      timeout_ms:
-        (request.timeoutSeconds ?? this.#config.timeout ?? 120) * 1000,
-      env: {
-        ...this.#sandboxEnvVars({ requestEnv: request.env }),
-        ...homeEnv(this.#workDir(request.reservationKey)),
+    const response = await this.#exec(
+      request.microvmId,
+      request.endpoint,
+      {
+        runtime: "bash",
+        code: request.code,
+        timeout_ms:
+          (request.timeoutSeconds ?? this.#config.timeout ?? 120) * 1000,
+        env: {
+          ...this.#sandboxEnvVars({ requestEnv: request.env }),
+          ...homeEnv(this.#workDir(request.reservationKey)),
+        },
       },
-    });
+      WARMUP_BUDGET_MS,
+      request.resendSignal ?? request.abortSignal,
+    );
     request.abortSignal?.throwIfAborted();
     // Cut output ends in the server's truncation marker, which callers would read as data.
     if (response.truncated === true) {
@@ -1321,14 +1328,20 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     endpoint: string,
     payload: SandboxExecRequest,
     budgetMs = WARMUP_BUDGET_MS,
+    resendSignal?: AbortSignal,
   ): Promise<SandboxExecResponse> {
-    const response = await this.#whileWarming(microvmId, budgetMs, () =>
-      this.#post(
-        { microvmId: microvmId, endpoint: endpoint },
-        { path: "/exec", body: payload, timeoutMs: payload.timeout_ms },
-        EXEC_RETRY,
-        (text): SandboxExecResponse => parseExecResponse(text, "MicroVM exec"),
-      ),
+    const response = await this.#whileWarming(
+      microvmId,
+      budgetMs,
+      () =>
+        this.#post(
+          { microvmId: microvmId, endpoint: endpoint },
+          { path: "/exec", body: payload, timeoutMs: payload.timeout_ms },
+          EXEC_RETRY,
+          (text): SandboxExecResponse =>
+            parseExecResponse(text, "MicroVM exec"),
+        ),
+      resendSignal,
     );
     this.#reportBurst(microvmId, response.burst);
 
@@ -1339,6 +1352,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     microvmId: string,
     budgetMs: number,
     post: () => Promise<Warming<T>>,
+    resendSignal?: AbortSignal,
   ): Promise<T> {
     const deadline = Date.now() + budgetMs;
     let wait = WARMUP_RETRY_MIN_DELAY_MS;
@@ -1351,6 +1365,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         );
       }
       await delay(wait);
+      resendSignal?.throwIfAborted();
       wait = Math.min(wait * 2, WARMUP_RETRY_MAX_DELAY_MS);
     }
   }

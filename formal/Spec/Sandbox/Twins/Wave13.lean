@@ -522,7 +522,8 @@ private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs :
     return .done (← parse text (field (field response "$response") "headers"))
 
 /-- `#whileWarming`: repeats a guest call while the VM answers that it is still starting. -/
-private def whileWarming (id : Json) (budgetMs : Int) (attempt : M Warm) : M Json := do
+private def whileWarming (id : Json) (budgetMs : Int) (attempt : M Warm)
+    (beforeResend : M Unit := pure ()) : M Json := do
   let deadline := (← nowMs) + budgetMs
   let mut wait := retryMinDelayMs
   for _ in List.range 128 do
@@ -534,6 +535,7 @@ private def whileWarming (id : Json) (budgetMs : Int) (attempt : M Warm) : M Jso
           [toJson s!"MicroVM {jsText id} did not become ready within {budgetMs}ms (last status {jsText status})"]
         return ← raise error
       delayMs wait
+      beforeResend
       wait := minInt (wait * 2) retryMaxDelayMs
   unsupported "more warm-up attempts than the model allows"
 
@@ -566,11 +568,16 @@ private def reportBurst (cfg id burst : Json) : M Unit := do
   drain 4
 
 /-- `#exec`. -/
-private def exec (cfg id endpoint payload : Json) (budgetMs : Int := warmupBudgetMs) : M Json := do
+private def exec (cfg id endpoint payload : Json) (budgetMs : Int := warmupBudgetMs)
+    (resendSignal : Json := undef) : M Json := do
   let timeoutMs := intOf (field payload "timeout_ms")
   let response ← whileWarming id budgetMs
     (post id endpoint "/exec" payload timeoutMs undef true fun text _ =>
       effect "parseExecResponse" [text, toJson "MicroVM exec"])
+    (do
+      if truthy resendSignal then
+        let _ ← effect "resendSignal?.throwIfAborted"
+        pure ())
   reportBurst cfg id (field response "burst")
   return response
 
@@ -998,7 +1005,8 @@ def runHarnessCommand (call : Json) : Prog Json :=
     let payload := ordered
       [("runtime", toJson "bash"), ("code", field request "code"), ("timeout_ms", toJson (seconds * 1000)),
        ("env", ordered (spreadAll [merged, homeVars]))]
-    let response ← exec cfg (field request "microvmId") (field request "endpoint") payload
+    let response ← exec cfg (field request "microvmId") (field request "endpoint") payload warmupBudgetMs
+      (orElse (field request "resendSignal") (field request "abortSignal"))
     abortCheck request
     if field response "truncated" == toJson true then
       return ← fail "MicroVM harness command output passed the exec cap"

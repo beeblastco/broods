@@ -2113,6 +2113,48 @@ describe("createSandboxExecutor", () => {
     expect(commands).toBe(2);
   });
 
+  it.each(["command", "file write"])(
+    "never sends a refused harness %s again once the run is stopped",
+    async (kind) => {
+      storedSandboxExternalId = "microvm-1";
+      const {
+        MicrovmHarnessDriver,
+      } = require("../src/harness/sandbox/microvm-harness-driver.ts");
+      const {
+        MicrovmSandboxExecutor,
+      } = require("../src/harness/sandbox/microvm-executor.ts");
+      const session = await new MicrovmHarnessDriver(
+        {
+          config: { provider: "lambda", persistent: true },
+          reservationKey: microvmNamespace(),
+        },
+        new MicrovmSandboxExecutor({ provider: "lambda", persistent: true }),
+      ).resumeSession({});
+      const run = new AbortController();
+      let calls = 0;
+      globalThis.fetch = guestFetch(async () => {
+        calls += 1;
+        run.abort(new Error("run stopped"));
+
+        return calls === 1
+          ? new Response("Rate limit exceeded", { status: 429 })
+          : Response.json(microvmExecPayload);
+      });
+
+      const sent =
+        kind === "command"
+          ? session.runCommand({ command: "x", abortSignal: run.signal })
+          : session.writeFile({
+              path: "/tmp/x",
+              content: new Uint8Array(1),
+              abortSignal: run.signal,
+            });
+
+      await expect(sent).rejects.toThrow("run stopped");
+      expect(calls).toBe(1);
+    },
+  );
+
   it.each([502, 503])(
     "never resends an MCP call the proxy answered with %i once the VM was ready",
     async (status) => {

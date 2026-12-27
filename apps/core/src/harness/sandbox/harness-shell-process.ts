@@ -33,6 +33,8 @@ export interface HarnessShellExecutor {
     options?: {
       env?: Record<string, string>;
       abortSignal?: AbortSignal;
+      /** Ends only the sending again of a refused call; the result of a sent one still comes. */
+      resendSignal?: AbortSignal;
     },
   ): Promise<{
     exitCode: number;
@@ -105,7 +107,8 @@ export class HarnessShellProcess {
   #killPromise: Promise<void> | undefined;
   #lookInFlight: Promise<ProcessLook> | undefined;
   #lastActiveAt = Date.now();
-  #woken = Promise.withResolvers<void>();
+  #pauseInFlight: Promise<void> | undefined;
+  #endPause: (() => void) | undefined;
 
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
@@ -122,8 +125,7 @@ export class HarnessShellProcess {
     if (options.stdin)
       this.stdin = processInputStream(executor, root, () => {
         this.#lastActiveAt = Date.now();
-        this.#woken.resolve();
-        this.#woken = Promise.withResolvers<void>();
+        this.#endPause?.();
       });
     this.#spools = {
       stdout: { path: `${root}.stdout`, offset: 0, cancelled: false },
@@ -190,10 +192,10 @@ export class HarnessShellProcess {
       `[ -s ${q(`${root}.pid`)} ] || { { kill -KILL "$!" -"$!"; wait "$!"; } 2>/dev/null; rm -f ${q(root)}.*; exit 1; }`,
     ].join("\n");
     // No abort signal: a launch dropped halfway leaves a command that nothing can kill.
-    const result = await options.executor.exec(
-      launch,
-      options.env ? { env: options.env } : undefined,
-    );
+    const result = await options.executor.exec(launch, {
+      ...(options.env ? { env: options.env } : {}),
+      ...(options.abortSignal ? { resendSignal: options.abortSignal } : {}),
+    });
     if (result.exitCode !== 0) {
       throw shellProcessError("spawn command", result);
     }
@@ -338,17 +340,20 @@ export class HarnessShellProcess {
     };
   }
 
-  /** The wait before the next look; a write to stdin ends it, because an answer may follow. */
+  /** One shared wait before the next look; a write to stdin ends it, as an answer may follow. */
   #pause(): Promise<void> {
-    const quietMs = Date.now() - this.#lastActiveAt;
-    const waited = delay(
-      Math.min(
-        Math.max(quietMs / 10, LOOK_MIN_INTERVAL_MS),
-        LOOK_MAX_INTERVAL_MS,
-      ),
-    );
+    this.#pauseInFlight ??= new Promise<void>((resolve) => {
+      const wait = Math.max(
+        (Date.now() - this.#lastActiveAt) / 10,
+        LOOK_MIN_INTERVAL_MS,
+      );
+      this.#endPause = resolve;
+      setTimeout(resolve, Math.min(wait, LOOK_MAX_INTERVAL_MS));
+    }).finally(() => {
+      this.#pauseInFlight = undefined;
+    });
 
-    return Promise.race([waited, this.#woken.promise]);
+    return this.#pauseInFlight;
   }
 }
 
@@ -377,10 +382,6 @@ export async function readHarnessStream(
   }
 
   return text + decoder.decode();
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function processFileStream(
