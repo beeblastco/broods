@@ -87,7 +87,7 @@ export async function extraUsageView(
       : [];
 
   return {
-    state: enforced ? await extraUsageState(ctx, org) : "off",
+    state: await extraUsageState(ctx, org),
     firstMonth: firstChargedMonth(),
     charged: charged,
     quantities: extra?.quantities ?? NO_EXTRA_USAGE,

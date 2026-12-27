@@ -843,6 +843,26 @@ test("the owner gets the page of the oldest unpaid invoice, and nobody else gets
   );
 });
 
+test("an owner listed as unlimited after a failed payment is not paused, and their bill shows no extra", async () => {
+  const t = await billingTest();
+  const org = await seedOrg(t, PAYER, "pro", "A");
+  await seedStage(t, org);
+  await recordAt(t, FEB_10, org.accountId, { egressGb: INCLUDED_EGRESS + 600 });
+  await sweepAt(t, FEB_10);
+  await deliver(t, "invoice.payment_failed", (await charges(t))[0]?._id);
+  expect(await extraUsageOf(t, org.accountId)).toBe("paused");
+
+  vi.stubEnv("BROODS_UNLIMITED_OWNERS", PAYER);
+  const budget = await t.query(internal.account.budget.get, {
+    accountId: org.accountId,
+  });
+  const bill = await billAt(t, org.accountId, FEB_20);
+
+  expect(budget).toMatchObject({ enforced: false, extraUsage: "off" });
+  expect(bill?.extraUsage).toEqual({ state: "off", soFarEur: 0, billedEur: 0 });
+  expect(extraOf(bill).egressGb).toEqual([0, null]);
+});
+
 test("an invoice of another kind changes no charge", async () => {
   const t = await billingTest();
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");

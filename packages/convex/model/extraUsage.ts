@@ -3,7 +3,7 @@
 
 import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
-import type { ResourceCaps } from "./planLimits";
+import { limitsApply, type ResourceCaps } from "./planLimits";
 import { EXTRA_USAGE_RATES_EUR } from "./extraUsageRates";
 import { DAYS_PER_MONTH } from "./pricing";
 
@@ -96,7 +96,13 @@ export async function extraUsageState(
   ctx: QueryCtx,
   org: Doc<"orgs"> | null,
 ): Promise<ExtraUsageState> {
-  if (org?.plan !== "pro" || firstChargedMonth() === null) return "off";
+  if (
+    org?.plan !== "pro" ||
+    firstChargedMonth() === null ||
+    !limitsApply(org.ownerAuthId)
+  ) {
+    return "off";
+  }
 
   return (await extraUsagePaused(ctx, org.ownerAuthId)) ? "paused" : "on";
 }
