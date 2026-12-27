@@ -85,8 +85,6 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
     (if isTruthy agentId then [("agentId", agentId)] else []) ++
     (match sealed with | .obj kvs => kvs.toList | _ => []))
   let _ ← Prog.effect "sendObs" [socket, ready]
-  if isTruthy turns then
-    discard <| Prog.effect "turns?.awaitTempo"
   if wantsHistory && isTruthy (field (field state "subs") stream) then
     return ← Prog.unsupported "the backfill may wait for the replaced one, and a pending promise is not recorded"
   if wantsHistory then

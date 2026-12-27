@@ -128,11 +128,6 @@ const OBS_SHED_BUFFERED_BYTES = 512 * 1024;
 const OBS_HISTORY_BUFFERED_BYTES = 256 * 1024;
 const OBS_DRAIN_POLL_MS = 20;
 const OBS_DRAIN_MAX_WAIT_MS = 5_000;
-// About one 10-step run: a replay this small goes out at once, so a quiet stage waits for nothing.
-const OBS_SMALL_REPLAY_ROWS = 50;
-// Live traces wait this long for Tempo's next rows; its own timeouts run to 15 s, and a run in
-// progress must not stay hidden for that.
-const OBS_HISTORY_SILENCE_MS = 1_000;
 // NATS or the client can stall halfway through a replay. A row of the trace list waits this long
 // for a slow client, because dropping one makes the client load everything again.
 const OBS_LIST_MAX_WAIT_MS = 2 * 60 * 1000;
@@ -264,7 +259,7 @@ export async function relayNatsMessages(
   },
   stream: "logs" | "traces",
   state: Pick<ObservabilitySocketState, "logsMinLevel">,
-  turns?: Pick<TraceTurns, "replaying">,
+  turns?: Pick<TraceTurns, "replaying" | "historyPending">,
 ): Promise<void> {
   const run = obsState.get(socket)?.runs[stream];
   const isReplaced = (): boolean => obsState.get(socket)?.runs[stream] !== run;
@@ -297,11 +292,23 @@ export async function relayNatsMessages(
         )
           continue;
 
-        await waitForObsDrain(
-          socket,
-          OBS_SHED_BUFFERED_BYTES,
-          (): boolean => isReplaced() || isQueueFull(),
-          turns?.replaying ? OBS_LIST_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
+        // While history still comes, a replay row goes only when nothing is unsent.
+        if (turns?.replaying)
+          await waitForObsDrain(
+            socket,
+            0,
+            (): boolean => !turns.historyPending || isReplaced(),
+            OBS_LIST_MAX_WAIT_MS,
+          );
+        // A history trace can take the room that woke this row, so it looks again.
+        while (
+          (await waitForObsDrain(
+            socket,
+            OBS_SHED_BUFFERED_BYTES,
+            (): boolean => isReplaced() || isQueueFull(),
+            turns?.replaying ? OBS_LIST_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
+          )) &&
+          socket.getBufferedAmount() > OBS_SHED_BUFFERED_BYTES
         );
         // A new subscribe or a close may have ended this one during the wait.
         if (isReplaced()) return;
@@ -702,8 +709,6 @@ async function handleObservabilitySubscribe(
     ...(agentId ? { agentId: agentId } : {}),
     ...sealedSeq(socket, live.cursor),
   });
-  // Not in the backfill: that waits for the one before it, while this replay is already held.
-  turns?.awaitTempo();
   if (wantsHistory)
     state.backfills[stream] = state.backfills[stream].then(
       (): Promise<void> | undefined =>
@@ -805,7 +810,6 @@ async function sendBackfill(
           else traces.set(row.traceId, [row]);
         }
         // One trace per message, each after a wait: a send past the backpressure limit closes it.
-        if (traces.size > 0) turns?.holdReplay();
         for (const rows of traces.values()) {
           await waitForObsDrain(
             socket,
@@ -823,7 +827,6 @@ async function sendBackfill(
           });
           if (!sent) return closeIncompleteList(socket);
         }
-        if (traces.size > 0) turns?.awaitTempo();
       }
       closer = {
         type: "backfill",
@@ -1186,7 +1189,6 @@ async function startLiveSubscription(
       return null;
     }
     if (pending === 0) turns?.replayed();
-    if (pending <= OBS_SMALL_REPLAY_ROWS) turns?.releaseReplay();
     void relayNatsMessages(
       socket,
       turns ? inTurn(socket, messages, turns, pending, isCurrent) : messages,
@@ -1198,7 +1200,6 @@ async function startLiveSubscription(
     return {
       unsubscribe: (): void => {
         messages.stop();
-        turns?.releaseReplay();
         turns?.replayed();
       },
       cursor: cursor,
@@ -1208,48 +1209,19 @@ async function startLiveSubscription(
   }
 }
 
-// Orders one traces subscribe: history rows as they come, the replay between and after them,
-// then the closer. A client takes a trace it has not seen by the closer as missing.
+// Orders one traces subscribe: history as it comes, the replay once the link is idle or history is
+// over, then the closer. A client takes a trace it has not seen by the closer as missing.
 class TraceTurns {
   replaying = true;
+  historyPending = true;
   private readonly replayEnd = Promise.withResolvers<void>();
-  private gate: { opened: Promise<void>; open: () => void } | null = null;
-  private silence: ReturnType<typeof setTimeout> | undefined;
   private stall: ReturnType<typeof setTimeout> | undefined;
-
-  constructor() {
-    this.holdReplay();
-  }
-
-  holdReplay(): void {
-    clearTimeout(this.silence);
-    if (this.gate) return;
-    const { promise, resolve } = Promise.withResolvers<void>();
-    this.gate = { opened: promise, open: resolve };
-  }
-
-  awaitTempo(): void {
-    this.silence = setTimeout(
-      (): void => this.releaseReplay(),
-      OBS_HISTORY_SILENCE_MS,
-    );
-  }
-
-  releaseReplay(): void {
-    clearTimeout(this.silence);
-    this.gate?.open();
-    this.gate = null;
-  }
-
-  async replayTurn(): Promise<void> {
-    while (this.replaying && this.gate) await this.gate.opened;
-  }
 
   // A replay that stalls closes the socket, whose cleanup then ends this wait.
   async finishReplay(
     socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
   ): Promise<void> {
-    this.releaseReplay();
+    this.historyPending = false;
     this.stall = setTimeout(
       (): void => closeIncompleteList(socket),
       OBS_LIST_MAX_WAIT_MS,
@@ -1277,7 +1249,7 @@ async function* inTurn(
   isCurrent: () => boolean,
 ): AsyncGenerator<JsMsg> {
   let replay: AsyncIterable<JsMsg> = messages;
-  if (pending > OBS_SMALL_REPLAY_ROWS) {
+  if (pending > 0) {
     const [ahead, held] = ReadableStream.from<JsMsg>(messages).tee();
     replay = held;
     void relayNatsMessages(
@@ -1291,7 +1263,6 @@ async function* inTurn(
   let left = pending;
   try {
     for await (const message of replay) {
-      await turns.replayTurn();
       if (!isCurrent()) return;
       yield message;
       turns.rowMoved();
@@ -1449,7 +1420,7 @@ async function waitForObsDrain(
   maxBufferedBytes = OBS_SHED_BUFFERED_BYTES,
   shouldStop = (): boolean => false,
   maxWaitMs = OBS_DRAIN_MAX_WAIT_MS,
-): Promise<void> {
+): Promise<boolean> {
   const deadline = Date.now() + maxWaitMs;
   while (
     socket.readyState === WebSocket.OPEN &&
@@ -1475,6 +1446,8 @@ async function waitForObsDrain(
       );
     });
   }
+
+  return socket.getBufferedAmount() <= maxBufferedBytes;
 }
 
 function sealedSeq(

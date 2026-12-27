@@ -208,22 +208,12 @@ def stopLogPoll (call : Json) : Prog Json := do
   let _ ← Prog.effect "clearInterval" [Twin.moduleValue call "timer"]
   return Twin.undefinedJson
 
-/-- `startLiveSubscription`'s `unsubscribe`: stops the NATS message stream, then opens the gate
-a traces replay waits at and marks that replay as ended. -/
+/-- `startLiveSubscription`'s `unsubscribe`: stops the NATS message stream, then marks a traces
+replay as ended. -/
 def stopLiveStream (call : Json) : Prog Json := do
   let _ ← Prog.effect "messages.stop" []
   if Twin.moduleValue call "turns" != Twin.undefinedJson then
-    discard <| Prog.effect "turns?.releaseReplay"
     discard <| Prog.effect "turns?.replayed"
-  return Twin.undefinedJson
-
-/-- `TraceTurns.releaseReplay`: stops waiting for Tempo and opens the gate if there is one. -/
-def releaseReplay (call : Json) : Prog Json := do
-  let gate := prop (Twin.self call) "gate"
-  discard <| Prog.effect "clearTimeout" [prop (Twin.self call) "silence"]
-  if gate != Json.null then
-    discard <| Prog.effect "this.gate?.open"
-  Prog.setChanged "self.gate" gate Json.null
   return Twin.undefinedJson
 
 /-- `TraceTurns.replayed`: marks the replay as over and lets the closing message go out. -/
@@ -249,7 +239,6 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/gateway/src/terminal.ts#natsSpentTickets/release" releaseTicket,
    Twin.traced "apps/gateway/src/observability.ts#startSandboxLogPoll/unsubscribe" stopLogPoll,
    Twin.traced "apps/gateway/src/observability.ts#startLiveSubscription/unsubscribe" stopLiveStream,
-   Twin.traced "apps/gateway/src/observability.ts#TraceTurns.releaseReplay" releaseReplay,
    Twin.traced "apps/gateway/src/observability.ts#TraceTurns.replayed" replayed,
    Twin.traced "apps/gateway/src/agent.ts#watchUserTokenLifetime/arg0" userTokenExpired]
 

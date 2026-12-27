@@ -670,7 +670,9 @@ private def waitDrain (call : Json) : Prog Json := do
   let limit := if u (Twin.callArg call 1) then 524288.0 else n (Twin.callArg call 1)
   let maxWait := if u (Twin.callArg call 3) then 5000.0 else n (Twin.callArg call 3)
   let now ← Prog.effect "Date.now"
-  drainPolls socket limit (n now + maxWait) 1024
+  let _ ← drainPolls socket limit (n now + maxWait) 1024
+  let left ← Prog.effect "socket.getBufferedAmount"
+  return toJson (if n left <= limit then true else false)
 
 private def openObsSocket (call : Json) : Prog Json := do
   let promise := Json.mkObj [("$opaque", j "Promise"), ("$fields", Json.mkObj [])]

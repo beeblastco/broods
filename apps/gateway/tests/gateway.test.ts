@@ -38,6 +38,7 @@ import {
   ALL_SANDBOXES,
   lokiBackfillQuery,
   lokiLogEntry,
+  notifyObservabilityDrain,
   sandboxLogEntry,
   type ObservabilityGatewayData,
   type ObservabilityScope,
@@ -3012,7 +3013,7 @@ test("two traces subscribes in a row keep only the newer one", async () => {
   }
 });
 
-test("trace history goes out before the replay and closes after it, and a row published meanwhile follows", async () => {
+test("on a busy link trace history goes out before the replay and closes after it, and a row published meanwhile follows", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
@@ -3026,6 +3027,7 @@ test("trace history goes out before the replay and closes after it, and a row pu
   const key = cursorKey("secret", TEST_SCOPE);
   const { socket, sent } = observabilitySocket(key);
 
+  socket.getBufferedAmount = (): number => 1;
   openObservabilitySocket(socket);
   try {
     await handleObservabilityMessage(
@@ -3074,6 +3076,7 @@ test.each([
     const key = cursorKey("secret", TEST_SCOPE);
     const first = observabilitySocket(key);
     const second = observabilitySocket(key);
+    first.socket.getBufferedAmount = (): number => 1;
     const send = first.socket.send.bind(first.socket);
     first.socket.send = (value: string): number => {
       if (first.socket.readyState !== WebSocket.OPEN) return 0;
@@ -3198,7 +3201,7 @@ test.each([
   },
   {
     name: "a dropped row after the replay leaves the socket open",
-    stallMs: 20_000,
+    stallMs: 30_000,
     stallAt: "r2",
     rows: ["r1", "r2", "live"],
     closes: [],
@@ -3314,7 +3317,7 @@ test.each([
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
       live.nats,
     );
-    for (let second = 0; second < 300; second += 1) {
+    for (let second = 0; second < 400; second += 1) {
       await settleMicrotasks();
       jest.advanceTimersByTime(1_000);
     }
@@ -3475,7 +3478,7 @@ test("a quiet stage shows its running task without waiting for the history", asy
 });
 
 test.each([1, 2])(
-  "a running task shows at once while a hanging Tempo holds the replay for one second (subscribe %i)",
+  "an idle link gets the replay at once while Tempo hangs (subscribe %i)",
   async (subscribes) => {
     jest.useFakeTimers();
     const originalFetch = globalThis.fetch;
@@ -3509,18 +3512,8 @@ test.each([1, 2])(
             { traceId: "done", kind: "task", status: "ok" },
           ]).nats,
         );
-      jest.advanceTimersByTime(900);
       await settleMicrotasks();
-      const early: ReturnType<typeof spans> = [
-        ["done", "running", false],
-        ["open", "running", false],
-      ];
-      expect(spans()).toEqual(early);
-
-      jest.advanceTimersByTime(100);
-      await settleMicrotasks();
-      expect(spans()).toEqual([
-        ...early,
+      expect(spans().filter(([, , whole]) => whole)).toEqual([
         ["done", "running", true],
         ["open", "running", true],
         ["open", "running", true],
@@ -3559,51 +3552,44 @@ test("a running task passes the history traces a slow client has not read yet", 
   }
 });
 
-test("time spent opening NATS does not count as Tempo silence", async () => {
-  jest.useFakeTimers();
+test("a history trace that takes the room a replay row waited for does not close the socket", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
-  const answer = tempoFetch(tempoSearchHits(3));
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    if (requestUrl(input).includes("/api/search"))
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
-    return answer(input);
-  }) as unknown as typeof fetch;
-  const live = liveTraceStream(["r1"]);
+  globalThis.fetch = tempoFetch(tempoSearchHits(3));
   const { socket, sent } = observabilitySocket();
+  const closes: Array<number | undefined> = [];
+  let buffered = 1024 * 1024;
+  socket.getBufferedAmount = (): number => buffered;
+  socket.close = (code?: number): void => void closes.push(code);
+  const send = socket.send.bind(socket);
+  socket.send = (value: string): number => {
+    if (JSON.parse(value).more === true) buffered = 1024 * 1024;
+
+    return send(value);
+  };
+  const drained = setInterval(() => {
+    buffered = 0;
+    notifyObservabilityDrain(socket);
+  }, 10);
 
   openObservabilitySocket(socket);
   try {
-    void handleObservabilityMessage(
+    await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
-      async () => {
-        await new Promise((resolve) => setTimeout(resolve, 2_000));
-
-        return live.nats();
-      },
+      liveTraceStream(["r1", "r2"]).nats,
     );
-    for (let ms = 0; ms < 3_000; ms += 100) {
-      jest.advanceTimersByTime(100);
-      await settleMicrotasks();
-    }
-
-    expect(sent.map((message) => message.type)).toEqual([
-      "ready",
-      "backfill",
-      "backfill",
-      "backfill",
-      "span",
-      "backfill",
-    ]);
-    cleanupObservabilitySocket(socket);
-    // Past the timeouts of the Tempo requests.
-    jest.advanceTimersByTime(20_000);
-    await settleMicrotasks();
-    expect(jest.getTimerCount()).toBe(0);
+    await waitForCondition(
+      () =>
+        closes.length > 0 ||
+        sent.some((message) => message.type === "backfill" && !message.more),
+      200,
+    );
+    expect(closes).toEqual([]);
+    expect(sent.filter((message) => message.type === "span")).toHaveLength(2);
   } finally {
+    clearInterval(drained);
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;
     process.env.TEMPO_URL = originalTempoUrl;
@@ -3618,7 +3604,6 @@ test("a row published after the replay does not wait for the history still loadi
   const answer = tempoFetch(tempoSearchHits(30));
   let lookups = 0;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
-    // Every group of traces takes less than the silence that opens the gate.
     if (!requestUrl(input).includes("/api/search"))
       await new Promise((resolve) => setTimeout(resolve, 300));
     lookups += 1;
@@ -4916,7 +4901,7 @@ test("a replaced subscribe lets go of its replay while the socket is still full"
       messages(),
       "traces",
       { logsMinLevel: "INFO" },
-      { replaying: true },
+      { replaying: true, historyPending: false },
     );
     await settleMicrotasks();
     jest.advanceTimersByTime(20);
