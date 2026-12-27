@@ -76,8 +76,15 @@ export interface CompileOptions {
   useRuntimeStage?: boolean;
 }
 
-export interface CompiledProject {
+/** What the code declares, without the version and bundles `putManifest` needs. */
+export type ManifestOutline = Omit<CliManifest, "version">;
+
+export interface ProjectOutline {
   config: BroodsProjectConfig;
+  manifest: ManifestOutline;
+}
+
+export interface CompiledProject extends ProjectOutline {
   manifest: CliManifest;
   resources: AnyResource[];
   resourceAliases: ResourceAliases;
@@ -194,9 +201,26 @@ const INLINE_AGENT_HOOK_EVENTS: Record<keyof AgentHooks, AgentHookEventName> = {
 
 type InlineAgentHookName = keyof typeof INLINE_AGENT_HOOK_EVENTS;
 
+/** The full manifest, every skill, hook and hosted MCP server bundled: to sync or diff. */
 export async function compileProject(
   options: CompileOptions = {},
 ): Promise<CompiledProject> {
+  const { manifest, ...project } = await loadProject(options, true);
+
+  return { ...project, manifest: { version: 1, ...manifest } };
+}
+
+/** The same project with nothing bundled: for names, agent configs and `env()` references. */
+export async function outlineProject(
+  options: CompileOptions = {},
+): Promise<ProjectOutline> {
+  return await loadProject(options, false);
+}
+
+async function loadProject(
+  options: CompileOptions,
+  bundled: boolean,
+): Promise<Omit<CompiledProject, "manifest"> & ProjectOutline> {
   const cwd = options.cwd ?? process.cwd();
   loadBroodsRuntimeConfig(cwd);
   const root = resolve(cwd, PROJECT_DIR);
@@ -241,7 +265,7 @@ export async function compileProject(
   const sortedResources = (
     await Promise.all(
       resourceExports.map((entry): Promise<CliManifestResource[]> =>
-        toManifestResources(entry, root, reach),
+        toManifestResources(entry, root, reach, bundled),
       ),
     )
   )
@@ -268,7 +292,6 @@ export async function compileProject(
     resourceAliases: resourceAliases,
     channels: channels,
     manifest: {
-      version: 1,
       project: config.project!,
       stage: stage,
       resources: manifestResources,
@@ -280,7 +303,7 @@ export async function compileProject(
  * The env vars `dev` syncs: `env("NAME")` anywhere, `${NAME}` only where the sync resolves it
  * (workspace configs, agent mcp entries, MCP server headers). Never unrelated `.env` keys.
  */
-export function collectEnvRefNames(manifest: CliManifest): string[] {
+export function collectEnvRefNames(manifest: ManifestOutline): string[] {
   const names = new Set<string>();
 
   for (const resource of manifest.resources) {
@@ -1071,10 +1094,16 @@ async function toManifestResources(
   entry: ExportedResource,
   projectRoot: string,
   reach: DeclaredReach,
+  bundled: boolean,
 ): Promise<CliManifestResource[]> {
   const resource = entry.resource;
   if (resource.kind === "agent") {
-    const normalized = normalizeAgentConfig(resource, projectRoot, reach);
+    const normalized = normalizeAgentConfig(
+      resource,
+      projectRoot,
+      reach,
+      bundled,
+    );
 
     return [
       ...(normalized.hookResource ? [normalized.hookResource] : []),
@@ -1108,7 +1137,7 @@ async function toManifestResources(
       kind: resource.kind,
       name: resource.name,
       ...(resource.description ? { description: resource.description } : {}),
-      config: await normalizeConfig(entry, projectRoot),
+      config: await normalizeConfig(entry, projectRoot, bundled),
     },
   ];
 }
@@ -1158,9 +1187,10 @@ function assertNotReachWildcard(name: string, id: string): void {
 async function normalizeConfig(
   entry: ExportedResource,
   projectRoot: string,
+  bundled: boolean,
 ): Promise<unknown> {
   const resource = entry.resource;
-  if (resource.kind === "skill") {
+  if (resource.kind === "skill" && bundled) {
     return await normalizeSkillConfig(
       resource.config as { path: string },
       projectRoot,
@@ -1181,6 +1211,7 @@ async function normalizeConfig(
       entry,
       resource.config as McpDefinitionConfig,
       projectRoot,
+      bundled,
     );
   }
 
@@ -1473,6 +1504,7 @@ function normalizeAgentConfig(
   resource: Extract<AnyResource, { kind: "agent" }>,
   _projectRoot: string,
   reach: DeclaredReach,
+  bundled: boolean,
 ): { config: unknown; hookResource?: CliManifestResource } {
   const config = { ...(resource.config as Record<string, unknown>) };
   validateProviderConfig(resource.name, config.provider);
@@ -1491,7 +1523,11 @@ function normalizeAgentConfig(
   });
   assertSkillCap(resource);
   assertToolsSurviveSync(resource);
-  const inlineHooks = normalizeInlineAgentHooks(resource.name, config.hooks);
+  const inlineHooks = normalizeInlineAgentHooks(
+    resource.name,
+    config.hooks,
+    bundled,
+  );
   if (inlineHooks) {
     config.hooks = inlineHooks.agentHooksConfig;
   } else if (config.hooks !== undefined) {
@@ -1567,13 +1603,14 @@ function normalizeAgentConfig(
 function normalizeInlineAgentHooks(
   agentName: string,
   hooks: unknown,
+  bundled: boolean,
 ):
   | {
       agentHooksConfig: Record<string, unknown>;
       hookResource: CliManifestResource;
     }
   | undefined {
-  if (hooks === undefined) return undefined;
+  if (hooks === undefined || !bundled) return undefined;
   if (!hooks || typeof hooks !== "object" || Array.isArray(hooks)) {
     throw new Error(`Agent "${agentName}" config.hooks must be an object`);
   }
@@ -1819,6 +1856,7 @@ async function normalizeMcpConfig(
   entry: ExportedResource,
   config: McpDefinitionConfig,
   projectRoot: string,
+  bundled: boolean,
 ): Promise<Record<string, unknown>> {
   const { handler, ...rest } = config;
   const connections = [handler, config.url, config.sandbox].filter(
@@ -1829,15 +1867,13 @@ async function normalizeMcpConfig(
       `MCP server "${entry.resource.name}" declares more than one of url, handler and sandbox; pick one`,
     );
   }
-  if (handler === undefined) {
-    if (connections === 0) {
-      throw new Error(
-        `MCP server "${entry.resource.name}" needs url (external), handler (hosted) or sandbox (on a machine)`,
-      );
-    }
-
-    return rewriteValues(rest) as Record<string, unknown>;
+  if (connections === 0) {
+    throw new Error(
+      `MCP server "${entry.resource.name}" needs url (external), handler (hosted) or sandbox (on a machine)`,
+    );
   }
+  if (handler === undefined || !bundled)
+    return rewriteValues(rest) as Record<string, unknown>;
 
   const manifestPath = relative(projectRoot, entry.file).split("\\").join("/");
   assertSafeBundlePath(manifestPath, "MCP server");

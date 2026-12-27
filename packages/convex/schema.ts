@@ -1785,6 +1785,11 @@ export default defineSchema({
       "projectId",
       "stageId",
     ])
+    .index("by_accountId_and_status_and_lastUsedAt", [
+      "accountId",
+      "status",
+      "lastUsedAt",
+    ])
     .index("by_externalId", ["externalId"])
     .index("by_lastUsedAt", ["lastUsedAt"])
     .index("by_ephemeral_and_lastUsedAt", ["ephemeral", "lastUsedAt"])

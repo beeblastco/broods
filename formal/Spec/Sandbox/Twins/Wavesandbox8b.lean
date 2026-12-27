@@ -220,7 +220,7 @@ private def vercelReattach (self config request key storedName : Json) : Prog (O
       if field sandbox "networkId" != networkId then
         let target := if isUndef networkId then Json.null else networkId
         let _ ← Prog.effect "sandbox.update" [Json.mkObj [("networkId", target)]]
-      ignoring "saveSandboxInstance"
+      Prog.spawn "saveSandboxInstance"
         [provider, key, storedName, field (field config "controlPlane") "accountId"]
       vercelUpsert config sandbox request key storedName
       return some sandbox

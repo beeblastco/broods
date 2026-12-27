@@ -1,5 +1,6 @@
 import { describe, expect, jest, spyOn, test } from "bun:test";
 import { runtime } from "../../../../apps/core/src/shared/convex/runtime.ts";
+import { fillerLease } from "../../../../apps/core/tests/helpers/filler-lease.ts";
 
 const {
   dispatchInProcessWorker,
@@ -19,6 +20,7 @@ function holdSlots(releases: Array<() => void>): void {
         new Promise<void>((resolve): void => {
           releases.push(resolve);
         }),
+      fillerLease(i),
     );
   }
 }

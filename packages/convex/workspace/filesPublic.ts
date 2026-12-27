@@ -5,7 +5,7 @@ import { v } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { action, type ActionCtx } from "../_generated/server";
-import { authKit, type AuthUser } from "../auth";
+import { requireAuthUser } from "../model/authUser";
 import {
   deleteWorkspacePath,
   listWorkspaceFiles,
@@ -120,19 +120,12 @@ export const upload = action({
   },
 });
 
-async function requireActionUser(ctx: ActionCtx): Promise<AuthUser> {
-  const user = await authKit.getAuthUser(ctx);
-  if (!user) throw new Error("User not found or not authenticated");
-
-  return user;
-}
-
 async function resolveWorkspace(
   ctx: ActionCtx,
   args: { projectId: Id<"projects">; workspaceId: string },
   requiredRole?: "admin",
 ): Promise<RuntimeWorkspace> {
-  const user = await requireActionUser(ctx);
+  const user = await requireAuthUser(ctx);
   const workspace: RuntimeWorkspace | null = await ctx.runQuery(
     internal.workspace.files.resolveRuntimeWorkspaceInternal,
     {
