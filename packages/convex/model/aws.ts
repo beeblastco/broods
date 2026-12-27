@@ -25,12 +25,10 @@ interface AwsAccess {
   secretAccessKey: string;
 }
 
-// Core's S3Access, but credentials are required: a foreign bucket never sees "platform", our role.
-export interface S3Access {
-  credentials: AssumedCredentials | "platform";
-  region?: string;
-  endpoint?: string;
-}
+// Core's S3Access, but "platform", our own role, never goes to a store at another address.
+export type S3Access =
+  | { credentials: AssumedCredentials; region?: string; endpoint?: string }
+  | { credentials: "platform"; region?: undefined; endpoint?: undefined };
 
 // An operation passes one access object to all its calls: they share a client, no one else does.
 const clients = new WeakMap<S3Access, S3Client>();

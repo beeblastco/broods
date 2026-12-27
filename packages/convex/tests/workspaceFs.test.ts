@@ -237,6 +237,26 @@ test("a move of a path with an empty folder name writes no marker over a file's 
   ]);
 });
 
+test("a cut off move of a path with an empty folder name can be run again", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (const path of ["a//x.txt", "a//y.txt"])
+    bucket.set(`${root}${path}`, new Uint8Array(1));
+  const send = mockSend.getMockImplementation()!;
+  mockSend.mockImplementation(async (command) => {
+    if (command instanceof DeleteObjectCommand) throw new Error("cut off");
+
+    return send(command);
+  });
+
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow("cut off");
+  mockSend.mockImplementation(send);
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(
+    [...bucket.keys()].map((key) => key.slice(root.length)).sort(),
+  ).toEqual(["", "b/", "b//x.txt", "b//y.txt"]);
+});
+
 test("a move into a folder leaves what is stored under its marker's name", async () => {
   const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
   const kept = [root, `${root}notes/`, `${root}notes/deep/`];

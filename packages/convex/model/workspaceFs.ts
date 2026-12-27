@@ -182,6 +182,11 @@ export async function renameWorkspacePath(
   const target = await resolveTarget(ref);
   const sourceKey = `${target.prefix}${path}`;
   const destinationKey = `${target.prefix}${newPath}`;
+  // First, because each folder in this path costs two lookups below.
+  if (Buffer.byteLength(destinationKey) > MAX_KEY_BYTES)
+    throw new ClientError(
+      `The new path is over ${MAX_KEY_BYTES} bytes, too long to store, so this move changed nothing`,
+    );
   const above = foldersOf(destinationKey, target.prefix);
   const sourceAbove = new Set(foldersOf(sourceKey, target.prefix));
   const [sources, taken, filesAbove, markersAbove] = await Promise.all([
@@ -260,25 +265,20 @@ export async function renameWorkspacePath(
         target.access,
       );
     } else {
-      const now = await Promise.all(
-        [from, copy].map((file) =>
-          findS3Object(target.bucket, file.key, target.access),
-        ),
-      );
-      if (
-        [from, copy].some(
-          (file, at) =>
-            now[at]?.size !== file.size ||
-            // An upload rewrites the empty markers above it, which changes nothing in them.
-            (file.size !== 0 &&
-              (now[at]?.etag !== file.etag ||
-                now[at]?.lastModified !== file.lastModified)),
+      for (const file of [from, copy]) {
+        const now = await findS3Object(target.bucket, file.key, target.access);
+        if (
+          now?.size !== file.size ||
+          // An upload rewrites the empty markers above it, which changes nothing in them.
+          (!isFolderMarker(file) &&
+            (now?.etag !== file.etag ||
+              now?.lastModified !== file.lastModified))
         )
-      )
-        throw new ClientError(
-          `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
-          "conflict",
-        );
+          throw new ClientError(
+            `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
+            "conflict",
+          );
+      }
     }
     await deleteS3Object(target.bucket, from.key, target.access);
   });
@@ -410,7 +410,10 @@ async function findBlocker(
   return undefined;
 }
 
-/** The folders `key` sits in, from `root` down: `b/c/d.txt` under `b` sits in `b` and `b/c`. */
+/**
+ * The folders `key` sits in, from `root` down: `b/c/d.txt` under `b` sits in `b` and `b/c`. An
+ * empty folder name counts as part of the next one, since `b/` is the marker of `b`.
+ */
 function foldersOf(key: string, root: string): string[] {
   const folders: string[] = [];
   for (
@@ -418,7 +421,7 @@ function foldersOf(key: string, root: string): string[] {
     at !== -1;
     at = key.indexOf("/", at + 1)
   )
-    folders.push(key.slice(0, at));
+    if (key[at - 1] !== "/") folders.push(key.slice(0, at));
 
   return folders;
 }
@@ -428,7 +431,7 @@ function isFolderMarker({ key, size }: S3ObjectInfo): boolean {
   return key.endsWith("/") && size === 0;
 }
 
-/** Equal bytes, content type and mode: all that a copy keeps, so either file can go. */
+/** Equal bytes, content type, encoding and mode, so either file can go. */
 async function isSameFile(
   target: WorkspaceFsTarget,
   a: S3ObjectInfo,
@@ -449,6 +452,7 @@ async function isSameFile(
 
   return (
     left?.ContentType === right?.ContentType &&
+    left?.ContentEncoding === right?.ContentEncoding &&
     left?.Metadata?.["file-permissions"] ===
       right?.Metadata?.["file-permissions"]
   );

@@ -13,6 +13,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { s3Client, type S3Access } from "./aws";
+import { ClientError } from "./clientError";
 
 // The workdir FUSE mount presents these to the sandbox guest as file owner and group.
 const SANDBOX_GID = "990";
@@ -143,7 +144,10 @@ export async function ensureS3DirectoryMarkers(
   }
 }
 
-/** Runs a few at a time. After a failure it starts no more, and rejects once none is running. */
+/**
+ * Runs a few at a time. After a failure it starts no more, and rejects once none is running, with
+ * the error that is meant for the caller if there is one.
+ */
 export async function forEachS3<T>(
   items: T[],
   run: (item: T) => Promise<void>,
@@ -160,7 +164,8 @@ export async function forEachS3<T>(
     }
   };
   await Promise.all(Array.from({ length: S3_CONCURRENCY }, work));
-  if (errors.length > 0) throw errors[0];
+  if (errors.length > 0)
+    throw errors.find((error) => error instanceof ClientError) ?? errors[0];
 }
 
 /** One object without its body. A list, because a role that may list only under a prefix gets 403,
