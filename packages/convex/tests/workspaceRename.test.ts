@@ -3,14 +3,19 @@ import { renameWorkspacePath } from "../model/workspaceFs";
 import { workspaceNamespace } from "../model/workspaceRules";
 
 const objects = vi.hoisted(() => new Map<string, string>());
+let writesLeft = Infinity;
+// How S3 ends the ETag of a multipart upload, as every file a sandbox writes is; a copy has none.
+const MULTIPART = "-1";
 
 vi.mock("../model/s3", () => ({
   copyS3Object: vi.fn(
     async (_from: string, source: string, _to: string, key: string) => {
-      objects.set(key, objects.get(source) ?? "missing");
+      spendWrite();
+      objects.set(key, (objects.get(source) ?? "missing").replace("-1", ""));
     },
   ),
   deleteS3Object: vi.fn(async (_bucket: string, key: string) => {
+    spendWrite();
     objects.delete(key);
   }),
   ensureS3DirectoryMarkers: vi.fn(),
@@ -33,77 +38,130 @@ beforeEach(() => {
   objects.clear();
 });
 
-test.each([
+test.each<{
+  name: string;
+  files: Record<string, string>;
+  move: [string, string];
+  message: string;
+}>([
   {
     name: "a file onto a file",
     files: { "x.txt": "new", "y.txt": "old" },
     move: ["x.txt", "y.txt"],
-    lost: "y.txt",
+    message: "y.txt already exists",
+  },
+  {
+    name: "a file onto a folder",
+    files: { x: "file", "b/y.txt": "old" },
+    move: ["x", "b"],
+    message: "b already exists",
+  },
+  {
+    name: "a folder onto a file",
+    files: { "a/x.txt": "new", b: "old" },
+    move: ["a", "b"],
+    message: "b already exists",
   },
   {
     name: "a folder into one that holds the same file",
     files: { "a/x.txt": "new", "b/x.txt": "old", "b/z.txt": "other" },
     move: ["a", "b"],
-    lost: "b/x.txt",
+    message: "b/x.txt already exists",
   },
   {
-    name: "a folder up onto its own file of equal content",
-    files: { "a/b/x.txt": "same", "a/b/b/x.txt": "same" },
-    move: ["a/b", "a"],
-    lost: "a/b/x.txt",
+    name: "a folder into one where its file is a folder",
+    files: { "a/x": "file", "b/x/y.txt": "old" },
+    move: ["a", "b"],
+    message: "b/x already exists",
   },
-  // S3 lists `a.txt` before `b/` and `x.txt` after it, so each loses a different file.
-  ...["a.txt", "x.txt"].map((file) => ({
-    name: `a folder up onto its own ${file}`,
-    files: { [`a/b/${file}`]: "outer", [`a/b/b/${file}`]: "inner" },
+  {
+    name: "a folder into one where its folder is a file",
+    files: { "a/x/": "", "a/x/y.txt": "new", "b/x": "old" },
+    move: ["a", "b"],
+    message: "b/x already exists",
+  },
+  {
+    name: "a folder up while it holds a folder of its own name",
+    files: { "a/b/x.txt": "outer", "a/b/b/y.txt": "inner" },
     move: ["a/b", "a"],
-    lost: `a/b/${file}`,
-  })),
+    message: "a/b holds an item that would land inside a/b again",
+  },
 ])("moving $name is refused and changes nothing", async (row) => {
   fill(row.files);
 
   await expect(
     renameWorkspacePath(REF, row.move[0], row.move[1]),
-  ).rejects.toThrow(`${row.lost} already exists, so nothing was moved`);
+  ).rejects.toMatchObject({
+    data: { code: "conflict", message: expect.stringContaining(row.message) },
+  });
 
   expect(files()).toEqual(row.files);
 });
 
-test("a move cut off halfway can be run again", async () => {
-  fill({ "a/x.txt": "x", "a/y.txt": "y", "b/x.txt": "x" });
+test("files with no ETag are never taken for equal", async () => {
+  fill({ "a/x.txt": "", "b/x.txt": "" });
 
-  await renameWorkspacePath(REF, "a", "b");
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow(
+    "b/x.txt already exists",
+  );
+});
 
-  expect(files()).toEqual({ "b/x.txt": "x", "b/y.txt": "y" });
+test.each([
+  { name: "to a new name", from: "a", to: "b", etag: "", step: 1 },
+  { name: "up onto its parent", from: "c/a", to: "c", etag: "", step: 1 },
+  // Every second write: a file copied but not yet deleted has another ETag, so it is refused.
+  { name: "of sandbox files", from: "a", to: "b", etag: MULTIPART, step: 2 },
+])("a folder move $name cut off halfway can be run again", async (row) => {
+  const names = ["x.txt", "y/z.txt", "z.txt"];
+  for (let cut = 0; cut < names.length * 2; cut += row.step) {
+    objects.clear();
+    fill(
+      Object.fromEntries(
+        names.map((name) => [`${row.from}/${name}`, `${name}${row.etag}`]),
+      ),
+    );
+    writesLeft = cut;
+
+    await expect(renameWorkspacePath(REF, row.from, row.to)).rejects.toThrow(
+      "cut off",
+    );
+    writesLeft = Infinity;
+    await renameWorkspacePath(REF, row.from, row.to);
+
+    expect(files()).toEqual(
+      Object.fromEntries(names.map((name) => [`${row.to}/${name}`, name])),
+    );
+  }
 });
 
 test("a folder joins one that holds other files", async () => {
   fill({
-    "a/": "",
+    "a/": "marker",
     "a/x.txt": "x",
-    "b/": "",
+    "b/": "own marker",
     "b/y.txt": "y",
     "b-2/x.txt": "z",
   });
 
-  await renameWorkspacePath(REF, "a", "b");
+  expect(await renameWorkspacePath(REF, "a", "b")).toBe(2);
 
-  expect(files()).toMatchObject({ "b/x.txt": "x", "b/y.txt": "y" });
-  expect(files()).not.toHaveProperty("a/x.txt");
-});
-
-test("a move up with no shared name still works", async () => {
-  fill({ "a/b/": "", "a/b/x.txt": "outer", "a/b/b/": "", "a/b/b/y.txt": "in" });
-
-  expect(await renameWorkspacePath(REF, "a/b", "a")).toBe(4);
-
-  expect(files()).toMatchObject({ "a/x.txt": "outer", "a/b/y.txt": "in" });
+  expect(files()).toEqual({
+    "b/": "own marker",
+    "b/x.txt": "x",
+    "b/y.txt": "y",
+    "b-2/x.txt": "z",
+  });
 });
 
 function files(): Record<string, string> {
   return Object.fromEntries(
     [...objects].map(([key, body]) => [key.slice(ROOT.length), body]),
   );
+}
+
+function spendWrite(): void {
+  if (writesLeft === 0) throw new Error("cut off");
+  writesLeft -= 1;
 }
 
 function fill(entries: Record<string, string>): void {

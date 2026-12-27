@@ -5100,8 +5100,12 @@ paths:
       tags: [Workspaces]
       summary: Rename a workspace file or folder
       description: >-
-        Refused with 400, and nothing moves, when a file would land on one that already exists. The
-        message names that file. A folder can move into an existing folder when no file names clash.
+        Refused with 409, and nothing moves, when a file would land on another file, on a folder of
+        the same name, or back inside the folder being moved. The message names the item. A folder
+        can move into an existing folder when nothing clashes. A folder moves one file at a time, so
+        a call that fails halfway leaves the rest in place, and the same call again moves it. The
+        check runs before the move: a file another writer adds at the destination meanwhile is
+        overwritten.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -5138,6 +5142,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: Something already has that name at the destination, or an item would land back inside the folder being moved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags: [Workspaces]
       summary: Delete a workspace file or folder

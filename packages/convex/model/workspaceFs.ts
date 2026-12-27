@@ -16,7 +16,6 @@ import {
   s3ObjectExists,
   s3ObjectSize,
   writeS3Object,
-  type S3ObjectInfo,
 } from "./s3";
 import {
   MAX_WORKSPACE_FILE_BYTES,
@@ -165,85 +164,47 @@ export async function renameWorkspacePath(
   const target = await resolveTarget(ref);
   const sourceKey = `${target.prefix}${path}`;
   const destinationKey = `${target.prefix}${newPath}`;
-  const exact = await headS3Object(target.bucket, sourceKey, target.access);
-  const descendants = await listS3Prefix(
-    target.bucket,
-    `${sourceKey}/`,
-    target.access,
-  );
-  if (!exact && descendants.length === 0)
+  const [sources, taken] = await Promise.all([
+    etagsAt(target, sourceKey),
+    etagsAt(target, destinationKey),
+  ]);
+  if (sources.size === 0)
     throw new ClientError("Workspace path not found", "not_found");
-  const etags = (
-    objects: S3ObjectInfo[],
-  ): Array<[string, string | undefined]> =>
-    objects.map((object) => [object.key, object.etag]);
-  const sources = new Map(etags(descendants));
-  const taken = new Map(
-    descendants.length > 0
-      ? etags(
-          await listS3Prefix(
-            target.bucket,
-            `${destinationKey}/`,
-            target.access,
-          ),
-        )
-      : [],
-  );
-  if (exact) {
-    sources.set(sourceKey, exact.ETag);
-    const file = await headS3Object(
-      target.bucket,
-      destinationKey,
-      target.access,
+  const moves = [...sources].map(([key, etag]) => ({
+    from: key,
+    to: `${destinationKey}${key.slice(sourceKey.length)}`,
+    etag: etag,
+  }));
+  // Run again after a cut, such a move could not tell a moved file from one still to move.
+  if (moves.some(({ to }) => `${to}/`.startsWith(`${sourceKey}/`)))
+    throw new ClientError(
+      `${path} holds an item that would land inside ${path} again, so nothing was moved. Rename that item first`,
+      "conflict",
     );
-    if (file) taken.set(destinationKey, file.ETag);
-  }
-  // S3 overwrites without asking. Equal content is what an earlier, cut off try of this move left,
-  // unless that file is part of the move itself.
-  for (const [key, etag] of sources) {
-    const moved = `${destinationKey}${key.slice(sourceKey.length)}`;
-    if (key.endsWith("/") || !taken.has(moved)) continue;
-    if (sources.has(moved) || taken.get(moved) !== etag)
-      throw new ClientError(
-        `${moved.slice(target.prefix.length)} already exists, so nothing was moved. Rename or delete it first`,
+  const blocker = findBlocker(moves, taken, destinationKey);
+  if (blocker !== undefined)
+    throw new ClientError(
+      `${blocker.slice(target.prefix.length)} already exists, so nothing was moved`,
+      "conflict",
+    );
+
+  // Each source goes right after its own copy, so running a cut off move again finishes it.
+  for (const { from, to } of moves) {
+    if (!taken.has(to)) {
+      await ensureS3DirectoryMarkers(target.bucket, to, target.access);
+      await copyS3Object(
+        target.bucket,
+        from,
+        target.bucket,
+        to,
+        {},
+        target.access,
       );
+    }
+    await deleteS3Object(target.bucket, from, target.access);
   }
 
-  if (exact) {
-    await ensureS3DirectoryMarkers(
-      target.bucket,
-      destinationKey,
-      target.access,
-    );
-    await copyS3Object(
-      target.bucket,
-      sourceKey,
-      target.bucket,
-      destinationKey,
-      {},
-      target.access,
-    );
-  }
-  for (const object of descendants) {
-    const moved = `${destinationKey}${object.key.slice(sourceKey.length)}`;
-    await ensureS3DirectoryMarkers(target.bucket, moved, target.access);
-    await copyS3Object(
-      target.bucket,
-      object.key,
-      target.bucket,
-      moved,
-      {},
-      target.access,
-    );
-  }
-  await Promise.all(
-    descendants.map((object) =>
-      deleteS3Object(target.bucket, object.key, target.access),
-    ),
-  );
-  if (exact) await deleteS3Object(target.bucket, sourceKey, target.access);
-
-  return descendants.length + (exact ? 1 : 0);
+  return moves.length;
 }
 
 export async function uploadWorkspaceFile(
@@ -322,6 +283,55 @@ export async function workspaceFileDownloadUrl(
     throw new ClientError("Workspace file not found", "not_found");
 
   return await getS3ObjectUrl(target.bucket, key, {}, target.access);
+}
+
+/** The file at `key` and everything in the folder of that name, each with its ETag. */
+async function etagsAt(
+  target: WorkspaceFsTarget,
+  key: string,
+): Promise<Map<string, string | undefined>> {
+  const [file, below] = await Promise.all([
+    headS3Object(target.bucket, key, target.access),
+    listS3Prefix(target.bucket, `${key}/`, target.access),
+  ]);
+  const etags = new Map(below.map((object) => [object.key, object.etag]));
+  if (file) etags.set(key, file.ETag);
+
+  return etags;
+}
+
+/** The first taken path a move would overwrite, or need as a folder where a file is, or reverse. */
+function findBlocker(
+  moves: { to: string; etag: string | undefined }[],
+  taken: Map<string, string | undefined>,
+  root: string,
+): string | undefined {
+  const takenFolders = new Set(
+    [...taken.keys()].flatMap((key) => foldersOf(key, root)),
+  );
+  for (const { to, etag } of moves) {
+    const file = foldersOf(to, root).find((folder) => taken.has(folder));
+    if (file !== undefined) return file;
+    if (to.endsWith("/")) continue;
+    if (takenFolders.has(to)) return to;
+    // Equal content is what a cut off try of this move left behind.
+    if (taken.has(to) && (!etag || taken.get(to) !== etag)) return to;
+  }
+
+  return undefined;
+}
+
+/** The folders `key` sits in, from `root` down: `b/c/d.txt` under `b` sits in `b` and `b/c`. */
+function foldersOf(key: string, root: string): string[] {
+  const folders: string[] = [];
+  for (
+    let at = key.indexOf("/", root.length);
+    at !== -1;
+    at = key.indexOf("/", at + 1)
+  )
+    folders.push(key.slice(0, at));
+
+  return folders;
 }
 
 // Mirrors core's resolveS3ReadTarget, without the per-conversation isolation suffix.
