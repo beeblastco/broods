@@ -305,8 +305,8 @@ def settled (call : Json) : Prog Json := do
 /-- `codeOf`: the code in a refusal's body, if it has one. -/
 def codeOf (call : Json) : Prog Json := do
   if responseOk (Twin.callArg call 0) then return undef
-  let _ ← Prog.effect "response.clone"
-  match ← Prog.attempt "response.clone().json" with
+  let _ ← Prog.effect "response .clone"
+  match ← Prog.attempt "response .clone() .json" with
   | .ok body => return field body "code"
   | .threw _ _ => return undef
   | .pending => Prog.unsupported "a refusal whose body never came"
@@ -372,8 +372,10 @@ private def make (self : Json) (body : String) : Prog Json := do
   let put := send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
   let made ← put
   if (← Prog.effect "codeOf" [made]) != .str "purging" then return made
-  let _ ← send self "DELETE" "?purge=1&if_seq=0&if_identity=none" [] none
-  let _ ← Prog.effect "purged.body?.cancel"
+  let purged ← send self "DELETE" "?purge=1&if_seq=0&if_identity=none" [] none
+  -- A 204 has no body to give up.
+  if status purged != 204 then
+    let _ ← Prog.effect "purged.body?.cancel"
   put
 
 /-- `new Date(mtime_ns / 1e6).toISOString()`: the time value truncates to whole milliseconds. -/
@@ -1007,7 +1009,8 @@ def forward (call : Json) : Prog Json := do
     | .obj kvs => if isUndef (field init "headers") then [] else kvs.toList.filter (!·.1.startsWith "$")
     | _ => []
   let body := field init "body"
-  let url := .str s!"{str (field server "url")}/v1/disks/{str (Twin.field self "id")}{str (Twin.callArg call 1)}"
+  let route ← Prog.effect "knownFields" [Twin.callArg call 0, Twin.callArg call 1]
+  let url := .str s!"{str (field server "url")}/v1/disks/{str (Twin.field self "id")}{str route}"
   let sent := [("method", Twin.callArg call 0),
     ("headers", Json.mkObj (given ++ [("Authorization", .str s!"Bearer {str (field server "bearer")}")]))]
   let response ← if truthy body then
@@ -1078,6 +1081,30 @@ private def formEncode (text : String) : String :=
     if byte.toNat < 128 && (c.isAlphanum || "*-._".toList.contains c) then c.toString
     else if c == ' ' then "+"
     else "%" ++ Access.Js.upperHexByte byte.toNat
+
+/-- `FORWARDED_FIELDS`: the query fields that a passed on call takes. -/
+def forwardedFields : String → List String
+  | "GET /file" | "HEAD /file" => ["path"]
+  | "PUT /file" => ["path", "mode", "uid", "gid", "if_version"]
+  | "POST /file" => ["path", "append", "create", "mode", "uid", "gid", "if_version"]
+  | "PATCH /file" => ["path", "mode", "if_version"]
+  | "DELETE /file" => ["path", "recursive", "if_version"]
+  | "GET /files" => ["path", "recursive", "limit", "cursor"]
+  | "POST /rename" => ["if_version"]
+  | _ => []
+
+/-- `knownFields`: the route with only the query fields that the call takes. -/
+def knownFields (call : Json) : Prog Json := do
+  let parts := (str (Twin.callArg call 1)).splitOn "?"
+  let path := parts.headD ""
+  let known := forwardedFields s!"{str (Twin.callArg call 0)} {path}"
+  let mut kept : List String := []
+  for pair in ((parts.drop 1).headD "").splitOn "&" do
+    let name := (pair.splitOn "=").headD ""
+    if known.contains name then
+      let some value := queryParam pair name | Prog.unsupported "a field URLSearchParams decodes leniently"
+      kept := kept ++ [s!"{name}={formEncode (value.getD "")}"]
+  return .str (if kept.isEmpty then path else s!"{path}?{"&".intercalate kept}")
 
 /-- `mintedClaims`: a files token signed with the secret now, or the previous one while it rotates. -/
 def mintedClaims (call : Json) : Prog Json := do
@@ -1235,6 +1262,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "FileSystemDisk.revoke") revoke,
    Twin.traced (model "FileSystemDisk.endSubBefore") endSubBefore,
    Twin.traced (model "FileSystemDisk.forward") forward,
+   Twin.traced (model "knownFields") knownFields,
    Twin.traced (model "FileSystemDisk.revokeSub") revokeSub,
    Twin.traced (model "FileSystemDisk.setSaves") setSaves,
    Twin.traced (model "ackOf") ackOf,

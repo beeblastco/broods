@@ -89,10 +89,12 @@ private def readBeforeClose (call : Json) : Prog Json := do
     return Twin.undefinedJson
   let closed ← Prog.effect "adapter.closes" [Twin.callArg call 3]
   if isUndefined closed then return Twin.undefinedJson
-  let _ ← Prog.effect "lastMessageOf" [Twin.callArg call 0, member closed "conversationKey"]
+  Prog.spawn "lastMessageOf" [Twin.callArg call 0, member closed "conversationKey"]
   let now ← Prog.effect "Date.now"
-  return Json.mkObj [("arrivedAt", now), ("closedAt", member closed "closedAt"),
-    ("lastMessage", Json.mkObj [("$opaque", toJson "Promise")])]
+  let closedAt := member closed "closedAt"
+  return Json.mkObj ([("arrivedAt", now),
+      ("lastMessage", Json.mkObj [("$opaque", toJson "Promise"), ("$fields", Json.mkObj [])])] ++
+    if isUndefined closedAt then [] else [("closedAt", closedAt)])
 
 /-- `deleteClosedFolder`: reads which disk it is and how often it changed, asks for a new message, and
 purges the disk only as it was then, by the fence of the workspace's row. One in the trash stays, and is said so. A run of before the close may write past that, so it is tried

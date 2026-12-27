@@ -189,7 +189,10 @@ async function linkRequest(
     await fileTarget(workspace, resolved.path, link === "upload"),
     new URLSearchParams(),
   );
-  if (link === "upload" || (!response.ok && response.status !== 416)) {
+  if (
+    link === "upload" ||
+    (!response.ok && ![412, 416].includes(response.status))
+  ) {
     await response.body?.cancel();
 
     return response.ok
@@ -250,7 +253,8 @@ async function fileSystemFile(
   )
     query.set("mode", String(FILE_MODE));
   query.set("path", target.path);
-  // An empty one is passed on too: it names no version, so the write is refused.
+  // An empty one is passed on too: it names no version, so the write is refused. A read takes none,
+  // and is judged by the version it got.
   const ifMatch = request.headers.get("if-match");
   if (ifMatch !== null) query.set("if_version", ifMatch.replace(/^"|"$/g, ""));
   const range = request.headers.get("range");
@@ -275,6 +279,21 @@ async function fileSystemFile(
   }
   const version = upstream.headers.get("x-file-system-version");
   if (version) headers.set("ETag", `"${version}"`);
+  if (
+    version &&
+    ifMatch !== null &&
+    (request.method === "GET" || request.method === "HEAD") &&
+    !namesVersion(ifMatch, version)
+  ) {
+    await upstream.body?.cancel();
+
+    return errorResponse(
+      412,
+      "The file is no longer at the version that If-Match names",
+      {},
+      { ETag: `"${version}"` },
+    );
+  }
   if (upstream.status === 404) {
     await upstream.body?.cancel();
 
@@ -288,6 +307,15 @@ async function fileSystemFile(
     status: upstream.status,
     headers: headers,
   });
+}
+
+// `If-Match` is a list of quoted versions, or `*` for any.
+function namesVersion(ifMatch: string, version: string): boolean {
+  const named = new Set(
+    ifMatch.split(",").map((tag) => tag.trim().replace(/^"|"$/g, "")),
+  );
+
+  return named.has("*") || named.has(version);
 }
 
 export function auditActorOf(

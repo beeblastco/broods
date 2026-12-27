@@ -23,6 +23,25 @@ const WAIT_SECONDS = {
   // A listing, an import and a relist work before they answer; a file's bytes take long to come.
   slow: 600,
 };
+// The query fields that `forward` passes on, by call: the file server refuses one with another.
+const FORWARDED_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  "GET /file": ["path"],
+  "HEAD /file": ["path"],
+  "PUT /file": ["path", "mode", "uid", "gid", "if_version"],
+  "POST /file": [
+    "path",
+    "append",
+    "create",
+    "mode",
+    "uid",
+    "gid",
+    "if_version",
+  ],
+  "PATCH /file": ["path", "mode", "if_version"],
+  "DELETE /file": ["path", "recursive", "if_version"],
+  "GET /files": ["path", "recursive", "limit", "cursor"],
+  "POST /rename": ["if_version"],
+};
 const SAVE_ROUTE = /^(?:$|\?mode=|\/(?:files?|rename|snapshots|branches)\b)/;
 const SLOW_ROUTE = /^\/(?:files|import\/|relist)/;
 // The most entries one page of a recursive listing takes.
@@ -1099,10 +1118,9 @@ export class FileSystemDisk {
   }
 
   /**
-   * One call with a body streamed either way, its refusals left to the caller. Like every call here
-   * a 502 sends a plain disk's keys again: without a body it is repeated, with one, which is spent,
-   * it throws that nothing was written. A change is given up when no answer came in time after its
-   * last byte.
+   * One call with its body streamed and its refusals left to the caller; a query field it does not
+   * take is left out. A 502 sends a plain disk's keys again: without a body the call is repeated,
+   * else it throws that nothing was written. A change is given up when no answer came in time.
    */
   async forward(
     method: string,
@@ -1112,7 +1130,7 @@ export class FileSystemDisk {
       headers?: Record<string, string>;
     } = {},
   ): Promise<Response> {
-    const url = `${this.#server.url}/v1/disks/${this.id}${route}`;
+    const url = `${this.#server.url}/v1/disks/${this.id}${knownFields(method, route)}`;
     const headers = {
       ...init.headers,
       Authorization: `Bearer ${this.#server.bearer}`,
@@ -1757,6 +1775,19 @@ function hidesPrivate(
   source: { exclude_patterns?: string[] } | undefined,
 ): boolean {
   return source?.exclude_patterns?.includes(PRIVATE_FOLDERS) === true;
+}
+
+// `route` with only the query fields that a call to it takes.
+function knownFields(method: string, route: string): string {
+  const [path = "", query] = route.split("?");
+  const known = FORWARDED_FIELDS[`${method} ${path}`] ?? [];
+  const kept = [...new URLSearchParams(query)].filter(([field]): boolean =>
+    known.includes(field),
+  );
+
+  return kept.length > 0
+    ? `${path}?${new URLSearchParams(kept).toString()}`
+    : path;
 }
 
 function tooLate(wait: keyof typeof WAIT_SECONDS): ClientError {

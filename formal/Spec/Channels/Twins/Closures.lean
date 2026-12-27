@@ -738,10 +738,10 @@ private def githubCloses (call : Json) : Prog Json := do
   let key ← Prog.effect "threadConversationKey" [.str resource, repository, number]
   let closedAt ← match get (get payload resource) "closed_at" with
     | .str time => match Access.Js.isoMillis time with
-      | some millis => pure (toJson millis)
+      | some millis => pure [("closedAt", toJson millis)]
       | none => return ← Prog.unsupported "a time Date.parse reads differently"
-    | _ => pure undef
-  return Json.mkObj [("conversationKey", key), ("closedAt", closedAt)]
+    | _ => pure []
+  return Json.mkObj ([("conversationKey", key)] ++ closedAt)
 
 /-- `createGitHubChannel`'s `authenticate`. -/
 private def githubAuthenticate (call : Json) : Prog Json :=
