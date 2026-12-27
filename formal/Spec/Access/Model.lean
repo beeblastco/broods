@@ -340,7 +340,7 @@ def publicConversation (value account : String) (agent : Option String) : String
   if unscoped.startsWith "api:" then (unscoped.drop 4).toString else unscoped
 
 def reservedEvents : List String :=
-  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "linear:", "notion:", "slack:",
+  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "gmail:", "linear:", "notion:", "slack:",
    "slack-command:", "teams:", "tg:", "twilio:", "discord:", "pancake:", "subagent~", "zalo:",
    "instagram:", "messenger:", "whatsapp:"]
 

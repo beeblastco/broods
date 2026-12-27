@@ -17,6 +17,7 @@ import { credentialPrefixes } from "./credential-prefixes.ts";
 import { devWatch } from "./dev-watch.ts";
 import { directRunStage } from "./direct-run-stage.ts";
 import { edgeHeaders } from "./edge-headers.ts";
+import { gmailChannel } from "./gmail-channel.ts";
 import { githubRepo } from "./github-repo.ts";
 import { deployHistory } from "./deploy-history.ts";
 import { handChanges } from "./hand-changes.ts";
@@ -163,6 +164,7 @@ export const verifyCases: readonly VerifyCase[] = [
   sensitiveMcp,
   traceReveal,
   workToolWebhooks,
+  gmailChannel,
   webhookHandshake,
   bodyBudget,
   connections,
