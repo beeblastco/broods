@@ -3283,58 +3283,65 @@ test("a quiet stage shows its running task without waiting for the history", asy
   }
 });
 
-test("a running task shows at once while a hanging Tempo holds the replay for one second", async () => {
-  jest.useFakeTimers();
-  const originalFetch = globalThis.fetch;
-  const originalTempoUrl = process.env.TEMPO_URL;
-  process.env.TEMPO_URL = "http://tempo.example";
-  globalThis.fetch = (() =>
-    new Promise<Response>(() => {})) as unknown as typeof fetch;
-  const { socket, sent } = observabilitySocket(cursorKey("secret", TEST_SCOPE));
-  const spans = (): Array<[unknown, unknown, boolean]> =>
-    sent
-      .filter((message) => message.type === "span")
-      .map(({ entry, seq }) => {
-        const row = entry as Partial<ObservabilitySpanRow>;
-
-        return [row.traceId, row.status, seq !== undefined];
-      });
-
-  openObservabilitySocket(socket);
-  try {
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
-      liveTraceStream([
-        { traceId: "done", kind: "task", status: "running" },
-        { traceId: "open", kind: "task", status: "running" },
-        { traceId: "open", kind: "model.step", status: "running" },
-        { traceId: "done", kind: "task", status: "ok" },
-      ]).nats,
+test.each([1, 2])(
+  "a running task shows at once while a hanging Tempo holds the replay for one second (subscribe %i)",
+  async (subscribes) => {
+    jest.useFakeTimers();
+    const originalFetch = globalThis.fetch;
+    const originalTempoUrl = process.env.TEMPO_URL;
+    process.env.TEMPO_URL = "http://tempo.example";
+    globalThis.fetch = (() =>
+      new Promise<Response>(() => {})) as unknown as typeof fetch;
+    const { socket, sent } = observabilitySocket(
+      cursorKey("secret", TEST_SCOPE),
     );
-    jest.advanceTimersByTime(900);
-    await settleMicrotasks();
-    const early: ReturnType<typeof spans> = [
-      ["done", "running", false],
-      ["open", "running", false],
-    ];
-    expect(spans()).toEqual(early);
+    const spans = (): Array<[unknown, unknown, boolean]> =>
+      sent
+        .slice(sent.findLastIndex((message) => message.type === "ready"))
+        .filter((message) => message.type === "span")
+        .map(({ entry, seq }) => {
+          const row = entry as Partial<ObservabilitySpanRow>;
 
-    jest.advanceTimersByTime(100);
-    await settleMicrotasks();
-    expect(spans()).toEqual([
-      ...early,
-      ["done", "running", true],
-      ["open", "running", true],
-      ["open", "running", true],
-      ["done", "ok", true],
-    ]);
-  } finally {
-    cleanupObservabilitySocket(socket);
-    globalThis.fetch = originalFetch;
-    process.env.TEMPO_URL = originalTempoUrl;
-  }
-});
+          return [row.traceId, row.status, seq !== undefined];
+        });
+
+    openObservabilitySocket(socket);
+    try {
+      for (let count = 0; count < subscribes; count += 1)
+        await handleObservabilityMessage(
+          socket,
+          JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+          liveTraceStream([
+            { traceId: "done", kind: "task", status: "running" },
+            { traceId: "open", kind: "task", status: "running" },
+            { traceId: "open", kind: "model.step", status: "running" },
+            { traceId: "done", kind: "task", status: "ok" },
+          ]).nats,
+        );
+      jest.advanceTimersByTime(900);
+      await settleMicrotasks();
+      const early: ReturnType<typeof spans> = [
+        ["done", "running", false],
+        ["open", "running", false],
+      ];
+      expect(spans()).toEqual(early);
+
+      jest.advanceTimersByTime(100);
+      await settleMicrotasks();
+      expect(spans()).toEqual([
+        ...early,
+        ["done", "running", true],
+        ["open", "running", true],
+        ["open", "running", true],
+        ["done", "ok", true],
+      ]);
+    } finally {
+      cleanupObservabilitySocket(socket);
+      globalThis.fetch = originalFetch;
+      process.env.TEMPO_URL = originalTempoUrl;
+    }
+  },
+);
 
 test("time spent opening NATS does not count as Tempo silence", async () => {
   jest.useFakeTimers();

@@ -699,6 +699,8 @@ async function handleObservabilitySubscribe(
     ...(agentId ? { agentId: agentId } : {}),
     ...sealedSeq(socket, live.cursor),
   });
+  // Not in the backfill: that waits for the one before it, while this replay is already held.
+  turns?.awaitTempo();
   if (wantsHistory)
     state.backfills[stream] = state.backfills[stream].then(
       (): Promise<void> | undefined =>
@@ -781,7 +783,6 @@ async function sendBackfill(
         throw new Error("Trace history is not configured (TEMPO_URL)");
       let failures = 0;
       let nextTo: number | undefined;
-      turns?.awaitTempo();
       for await (const chunk of fetchTempoBackfill(
         tempoUrl,
         scope,
