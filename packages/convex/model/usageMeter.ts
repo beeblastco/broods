@@ -364,7 +364,7 @@ export async function budgetUsage(
       : (meter?.storageGb ?? null),
   );
   const enforced = isManagedService();
-  const caps = PLAN_LIMITS[plan].caps;
+  const caps = capsFor(org, plan);
   const orgShares = enforced ? capShares(totals, caps) : costShares(usage);
   // An account no org owns is its own pool.
   const pool =
@@ -558,6 +558,17 @@ function billedSize(
   };
 }
 
+// `BROODS_SANDBOX_HOURS` is `<owner auth id>=<hours>`, comma separated: our own accounts only.
+function capsFor(org: Doc<"orgs"> | null, plan: Plan): ResourceCaps {
+  const caps = PLAN_LIMITS[plan].caps;
+  const own = process.env.BROODS_SANDBOX_HOURS?.split(",")
+    .map((entry) => entry.trim().split("="))
+    .find(([owner]) => org !== null && owner === org.ownerAuthId);
+  const hours = Number(own?.[1]);
+
+  return hours > 0 ? { ...caps, sandboxHours: hours } : caps;
+}
+
 function capShares(
   amounts: UsageAmounts,
   caps: ResourceCaps,
@@ -653,7 +664,7 @@ async function readBudget(
   const pool = await readPool(ctx, accountId, org, month, true);
   const shares = capShares(
     toAmounts(pool.usage, pool.storageGb),
-    PLAN_LIMITS[plan].caps,
+    capsFor(org, plan),
   );
 
   return {
