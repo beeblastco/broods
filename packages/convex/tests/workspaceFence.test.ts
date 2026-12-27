@@ -64,7 +64,7 @@ test("a delete that reaches the disk after a restore and an upload does nothing"
   expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
   expect(await upload(path, "late.txt")).toBe(201);
   late.release();
-  await deleting;
+  expect((await deleting).body).toEqual({ deleted: true });
   await passes(3 * HOUR);
 
   expect(files(seeded.disk)).toEqual(["kept.txt", "late.txt"]);
@@ -137,6 +137,22 @@ test("a purge whose call dies is finished by its passes and never comes back ove
   expect((await call(t, "POST", `${path}/undelete`)).status).toBe(404);
   expect(await upload(path, "late.txt")).toBe(404);
   expect(await row(seeded.workspaceId)).toBeNull();
+});
+
+test("a purge that a later one overtook says that files are left", async () => {
+  const late = hold("GET", "/v1/disks?");
+  const purging = call(t, "DELETE", `${path}?purge=1`);
+  await late.reached;
+  await t.mutation(internal.workspace.configs.purge, {
+    accountId: seeded.accountId,
+    workspaceId: seeded.workspaceId,
+  });
+  late.release();
+
+  expect((await purging).body).toEqual({ deleted: true, filesPending: true });
+  expect(fileSystem.disks.size).toBe(1);
+  await passes(HOUR);
+  expect(fileSystem.disks.size).toBe(0);
 });
 
 test("a purge the file server does not answer is done for the user, and its passes go on until it is", async () => {

@@ -215,11 +215,14 @@ async function deleteWorkspace(
   let filesPending = false;
   try {
     if (purge) await endSandboxes().catch((): void => {});
-    await ctx.runAction(internal.aws.workspaceFiles.deleteDisks, {
-      ...ref,
-      fence: fence,
-      purge: purge,
-    });
+    const stands: boolean = await ctx.runAction(
+      internal.aws.workspaceFiles.deleteDisks,
+      { ...ref, fence: fence, purge: purge },
+    );
+    // A later delete or purge took over and may still be at it; after a restore nothing is pending.
+    filesPending =
+      !stands &&
+      (await ctx.runQuery(internal.workspace.configs.getById, ref)) === null;
   } catch (error) {
     filesPending = true;
     console.warn(`disks of workspace ${existing._id} remain`, error);
