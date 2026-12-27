@@ -226,10 +226,8 @@ def resolveS3MountIdentity (call : Json) : Prog Json := do
 def isMicrovmGone (call : Json) : Prog Json := do
   let error := field (Twin.callArg call 0) "$error"
   if isUndef error then return ← Prog.unsupported "not an Error"
-  if field error "$class" == toJson "MicrovmGoneError" then return toJson true
-  let message := (str (field error "message")).toLower
-  return toJson (field error "name" == toJson "ResourceNotFoundException" ||
-    contains message "not found" || contains message "not exist")
+  return toJson (field error "$class" == toJson "MicrovmGoneError" ||
+    field error "name" == toJson "ResourceNotFoundException")
 
 /-- What `isSandboxGoneError` reads from a message; `ENOTFOUND` is a failed host name lookup. -/
 private def saysGone (message : Json) : Bool :=
@@ -455,16 +453,15 @@ def microvmRelease (call : Json) : Prog Json := do
   stateDropped call "authTokens" (·.startsWith (str microvmId ++ ":"))
   let command ← Prog.effect "new TerminateMicrovmCommand"
     [Json.mkObj [("microvmIdentifier", microvmId)]]
-  let sent ← Prog.attempt "this.#client .send" [command]
-  let terminated ←
-    match sent with
-    | .ok _ => pure true
-    | .threw error _ => do
-      let gone ← Prog.effect "isMicrovmGone" [error]
-      pure (truthy gone)
-    | .pending => Prog.unsupported "termination never settled"
-  if !terminated then
-    return ← Prog.throwError "Error" s!"failed to terminate MicroVM {str microvmId}"
+  let sent ← Prog.attempt "this.#client.send" [command]
+  match sent with
+  | .ok _ => pure ()
+  | .threw error _ =>
+    let gone ← Prog.effect "isMicrovmGone" [error]
+    if !truthy gone then
+      return ← Prog.throwError "Error"
+        s!"failed to terminate MicroVM {str microvmId} ({str (field (field error "$error") "name")})"
+  | .pending => return ← Prog.unsupported "termination never settled"
   let _ ← Prog.attempt "deleteSandboxInstance"
     [toJson "lambda", key, field (field config "controlPlane") "accountId", microvmId]
   return undef

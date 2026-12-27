@@ -431,20 +431,22 @@ private def authToken (id : Json) (port : Nat) : M Json := do
     (Json.mkObj [("token", token), ("expiresAt", toJson (now + authTtlMs))])
   return token
 
-/-- `#terminate`: true when the VM is gone, including one that was already gone. -/
-private def terminate (id : Json) : M Bool := do
+/-- `#terminate`: returns once the VM is gone or ending, and raises with AWS's error name otherwise. -/
+private def terminate (id : Json) : M Unit := do
   cacheDelete .tokens fun key => !key.startsWith s!"{jsText id}:"
   let command ← effect "new TerminateMicrovmCommand" [commandInput id]
-  match ← outcomeOf "this.#client .send" [command] with
-  | .ok _ => return true
-  | .threw error _ => return truthy (← effect "isMicrovmGone" [error])
+  match ← outcomeOf "this.#client.send" [command] with
+  | .ok _ => pure ()
+  | .threw error _ =>
+    if !truthy (← effect "isMicrovmGone" [error]) then
+      fail s!"failed to terminate MicroVM {jsText id} ({str (field (field error "$error") "name")})"
   | .pending => unsupported "terminate never settled"
 
 /-- `#terminate` without waiting, as the ephemeral run's `finally` hands it to `waitUntil`. -/
 private def terminateDetached (id : Json) : M Unit := do
   cacheDelete .tokens fun key => !key.startsWith s!"{jsText id}:"
   let command ← effect "new TerminateMicrovmCommand" [commandInput id]
-  rawSpawn "this.#client .send" [command]
+  rawSpawn "this.#client.send" [command]
   drain 4
   let _ ← effect "waitUntil" [promiseRef]
 
@@ -459,7 +461,7 @@ private def reconnect (cfg id : Json) : M (Json × Json) := do
   if !truthy terminalFirst && truthy (field info "imageArn") then
     let running ← effect "microvmImageName" [field info "imageArn"]
     if running != (← imageName cfg) then
-      let _ ← terminate id
+      terminate id
       let error ← effect "new MicrovmGoneError"
         [toJson s!"MicroVM {jsText id} runs {jsText (field info "imageArn")}, not the sandbox's image"]
       return ← raise error
@@ -834,27 +836,21 @@ private def acquire (call cfg request : Json) : M Acquired := do
   let claimed ← attemptM (effect "claimSandboxInstance"
     [provider, keyJson, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds"])
   match claimed with
-  | .error _ => return ← unsupported "the claim was rejected and both sides are undone together"
+  | .error _ => return ← unsupported "a rejected claim and its rollback are not modelled"
   | .ok won =>
     if truthy won then
       queueUpsert cfg keyJson id (field request "metadata") [("logStream", stream)]
       cacheTarget cfg key id endpoint
       return { id := id, endpoint := endpoint, first := true }
+  match ← attemptM (terminate id) with
+  | .ok _ => pure ()
+  | .error error =>
+    if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
   let winner ← effect "getSandboxExternalId" [provider, keyJson]
-  let _ ← terminate id
-  let reconnected ←
-    if truthy winner then
-      match ← attemptM (reconnect cfg winner) with
-      | .ok target => pure (some target)
-      | .error error =>
-        if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
-        pure none
-    else pure none
-  match reconnected with
-  | none => fail "failed to reserve MicroVM (lost create race)"
-  | some target =>
-    cacheTarget cfg key target.1 target.2
-    return { id := target.1, endpoint := target.2, first := false }
+  if !truthy winner then return ← fail "failed to reserve MicroVM (lost create race)"
+  let target ← reconnect cfg winner
+  cacheTarget cfg key target.1 target.2
+  return { id := target.1, endpoint := target.2, first := false }
 
 /-! ## run -/
 
@@ -983,7 +979,13 @@ def resumeHarnessReservation (call : Json) : Prog Json :=
     if !truthy id then
       let gone ← effect "new SandboxGoneError" [toJson "no reserved MicroVM for this Harness session"]
       return ← raise gone
-    let (_, endpoint) ← reconnect cfg id
+    let (_, endpoint) ← match ← attemptM (reconnect cfg id) with
+      | .ok target => pure target
+      | .error error =>
+        if !truthy (← effect "isMicrovmGone" [error]) then return ← raise error
+        let message ← effect "toErrorMessage" [error]
+        let gone ← effect "new MicrovmGoneError" [message, Json.mkObj [("cause", error)]]
+        return ← raise gone
     runLifecycle cfg id endpoint (← workDirOf cfg (str key)) warmupBudgetMs
       (field request "abortSignal")
     let _ ← outcomeOf "saveSandboxInstance"
