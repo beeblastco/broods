@@ -5428,6 +5428,10 @@ paths:
     patch:
       tags: [Workspaces]
       summary: Rename a workspace file or folder
+      description: >-
+        A file replaces the file at `newPath`. A folder moves only to an unused name or an empty
+        folder, or it is refused with 409 and nothing moves. For example, `a/b` cannot move to `a`:
+        rename it to an unused name first, then move it.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -5464,6 +5468,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`newPath` is a folder with files in it"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags: [Workspaces]
       summary: Delete workspace files or folders

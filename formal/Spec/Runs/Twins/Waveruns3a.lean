@@ -263,11 +263,13 @@ def getConnection (call : Json) : Prog Json := do
     return ← Prog.throwError "Error" "NATS_URL is not configured"
   return connection
 
-/-- `LiveNatsPublisher.close`. -/
+/-- `LiveNatsPublisher.close`. A flush that fails or outlasts the 2 s wait is ignored. -/
 def close (call : Json) : Prog Json := do
   if !truthy (Twin.field (Twin.self call) "connectionPromise") then
     return Twin.undefinedJson
-  let _ ← Prog.attempt "connection.flush"
+  -- A race, so the slower of the two may still be pending.
+  let _ ← Prog.par
+    [("connection.flush", .arr #[]), ("Bun.sleep", .arr #[toJson (2000 : Nat)])] true .done
   return Twin.undefinedJson
 
 /-- `LiveNatsPublisher.publish`: never throws. A failed stream setup is only logged. -/
@@ -615,7 +617,9 @@ def directAdmissionResponse (call : Json) : Prog Json := do
   let admission := Twin.callArg call 1
   if let some (status, message, code) := refusal (field admission "outcome") then
     return ← refuse status message code
-  let publicEventId ← Prog.effect "publicEventIdFromScoped" [field admission "eventId", event]
+  let publicEventId ← Prog.effect "publicEventIdForScope"
+    [field admission "eventId", field event "accountId", field event "agentId",
+     field event "publicEventId"]
   let runId := orElse (field admission "runId") (field event "runId")
   let statusUrl ← Prog.effect "directStatusUrl" [Json.mkObj [("runId", runId)]]
   Prog.effect "jsonResponse" [toJson (202 : Nat), Json.mkObj
@@ -625,17 +629,12 @@ def directAdmissionResponse (call : Json) : Prog Json := do
       ("requestedMode", field event "requestedMode")] ++
      (if truthy statusUrl then [("statusUrl", statusUrl)] else []))]
 
-/-- `publicEventIdFromScoped`. -/
-def publicEventIdFromScoped (call : Json) : Prog Json :=
-  let event := Twin.callArg call 1
-  Prog.effect "publicEventIdForScope"
-    [Twin.callArg call 0, field event "accountId", field event "agentId",
-     field event "publicEventId"]
-
 /-- `bindAsyncToolResultSandbox`. -/
 def bindAsyncToolResultSandbox (call : Json) : Prog Json :=
+  let jobWatch := Twin.callArg call 2
   Prog.effect "runtime.mutate" ["bindAsyncToolResultSandbox", Json.mkObj
-    [("resultId", Twin.callArg call 0), ("sandbox", Twin.callArg call 1)]]
+    ([("resultId", Twin.callArg call 0), ("sandbox", Twin.callArg call 1)] ++
+     if undef jobWatch then [] else [("jobWatch", jobWatch)])]
 
 /-- `markAsyncToolResultCompleted`: only a row still processing moves. -/
 def markAsyncToolResultCompleted (call : Json) : Prog Json := do
@@ -709,7 +708,6 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/continuation.ts#waitUntilMs" waitUntilMs,
    Twin.traced "apps/core/src/harness/responses.ts#natsStartResponse" natsStartResponse,
    Twin.traced "apps/core/src/harness/responses.ts#directAdmissionResponse" directAdmissionResponse,
-   Twin.traced "apps/core/src/harness/responses.ts#publicEventIdFromScoped" publicEventIdFromScoped,
    Twin.traced "apps/core/src/harness/async-tool-result.ts#bindAsyncToolResultSandbox" bindAsyncToolResultSandbox,
    Twin.traced "apps/core/src/harness/async-tool-result.ts#markAsyncToolResultCompleted" markAsyncToolResultCompleted,
    Twin.traced "apps/core/src/harness/async-tool-result.ts#markAsyncToolHandback" markAsyncToolHandback,

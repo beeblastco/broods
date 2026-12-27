@@ -564,6 +564,8 @@ function rename(files: Files, body: { from: string; to: string }): Response {
     (name) => name === body.from || name.startsWith(`${body.from}/`),
   );
   if (moved.length === 0) return missing();
+  if ([...files.keys()].some((name) => name.startsWith(`${body.to}/`)))
+    return refuse(409, "destination directory is not empty");
   for (const name of moved) {
     files.set(`${body.to}${name.slice(body.from.length)}`, files.get(name)!);
     files.delete(name);

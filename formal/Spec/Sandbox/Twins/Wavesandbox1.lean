@@ -1365,15 +1365,16 @@ private def executorMethods (className : String) : Option (List String) :=
   match className with
   | "E2BSandboxExecutor" | "DaytonaSandboxExecutor" => some ["runBackground"]
   | "VercelSandboxExecutor" => some ["runBackground"]
-  | "MicrovmSandboxExecutor" => some ["runBackground", "resume", "postReserved",
+  | "MicrovmSandboxExecutor" => some ["runBackground", "readJob", "resume", "postReserved",
       "acquireHarnessReservation", "resumeHarnessReservation", "runHarnessCommand"]
   | "CloudflareSandboxExecutor" => some []
-  | "WorkdirSandboxExecutor" => some ["runBackground", "resume",
+  | "WorkdirSandboxExecutor" => some ["runBackground", "readJob", "resume",
       "acquireHarnessReservation", "resumeHarnessReservation"]
   | "HttpSandboxExecutor" | "MachineSandboxExecutor" | "WorkerSandboxExecutor" => some []
   | _ => none
 
-/-- `createSandboxExecutor`: on platform credentials every compute method goes through `budgeted`. -/
+/-- `createSandboxExecutor`: on platform credentials every compute method goes through `budgeted`,
+but `readJob`, which starts no machine and checks the budget itself. -/
 private def createSandboxExecutor (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   let executor ← Prog.effect "providerExecutor" [config]
@@ -1385,7 +1386,8 @@ private def createSandboxExecutor (call : Json) : Prog Json := do
   | some methods =>
     for method in "run" :: methods do
       let bound ← Prog.effect s!"executor.{method}.bind" [executor]
-      let _ ← Prog.effect "budgeted" [accountId, config, bound]
+      if method != "readJob" then
+        let _ ← Prog.effect "budgeted" [accountId, config, bound]
     return executor
 
 /-- `budgeted`: hands back the wrapper; what it does is `budgeted/return`. -/

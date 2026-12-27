@@ -1,35 +1,11 @@
 import Spec.Twin
 import Spec.Sandbox.Model
+import Spec.Sandbox.Twins.Prelude
 
 namespace Spec.Sandbox.Wavesandbox5b
 
 open Lean Spec
-
-private def undef : Json := Twin.undefinedJson
-
-private def isUndef (value : Json) : Bool :=
-  value.compress == undef.compress
-
-private def nullish (value : Json) : Bool :=
-  isUndef value || value.compress == Json.null.compress
-
-private def field (value : Json) (name : String) : Json :=
-  (value.getObjVal? name).toOption.getD undef
-
-private def str (value : Json) : String :=
-  (value.getStr?).toOption.getD ""
-
-private def jsTrue (value : Json) : Bool :=
-  value.compress == (toJson true).compress
-
-/-- JavaScript truthiness for the values these functions branch on. -/
-private def truthy (value : Json) : Bool :=
-  match value with
-  | .null => false
-  | .bool b => b
-  | .str s => !s.isEmpty
-  | .num n => n.mantissa != 0
-  | _ => !isUndef value
+open Spec.Sandbox.Prelude (field isNullish isTrue isUndef str truthy undef)
 
 private def elems (value : Json) : List Json :=
   match value with
@@ -91,7 +67,7 @@ private def httpRun (call : Json) : Prog Json := do
   let seams := Twin.field self "#seams"
   let startedAt ← Prog.effect "Date.now"
   let suppliedOptions := field config "options"
-  let options := if nullish suppliedOptions then Json.mkObj [] else suppliedOptions
+  let options := if isNullish suppliedOptions then Json.mkObj [] else suppliedOptions
   let endpointValue ← Prog.effect "configString" [field options "endpoint"]
   if !truthy endpointValue then
     Prog.fail (← Prog.effect "new ClientError" [toJson "custom sandbox needs options.endpoint"])
@@ -177,12 +153,12 @@ private def upgradeMachineSocket (call : Json) : Prog Json := do
         (if truthy projectId && truthy stageId then
           [("stage", Json.mkObj [("projectId", projectId), ("stageId", stageId)])]
         else [])
-    else if kind == "deployment" && jsTrue (field ticket "sandboxWrite") then
+    else if kind == "deployment" && isTrue (field ticket "sandboxWrite") then
       [("accountId", accountId), ("authorization", authorization),
        ("expiresAt", field ticket "expiresAt"),
        ("stage", Json.mkObj
          [("projectId", field ticket "projectId"), ("stageId", field ticket "stageId")])] ++
-      (if jsTrue (field ticket "admin") then [] else [("stageOnly", toJson true)])
+      (if isTrue (field ticket "admin") then [] else [("stageOnly", toJson true)])
     else []
   let upgraded ← Prog.effect "server.upgrade"
     [request, Json.mkObj [("data", Json.mkObj data)]]
@@ -267,7 +243,7 @@ private def providerEntry (call : Json) (state : ProviderState)
     pure (harnessName, enabled)
   if !truthy enabled then
     return state
-  let context := if jsTrue (field toolConfig "needsApproval") then
+  let context := if isTrue (field toolConfig "needsApproval") then
     requireApproval state.context toolName else state.context
   let approved : ProviderState := { state with context := context }
   let (args, built, standIn, replaces, bound) ← stating call approved do
@@ -278,7 +254,7 @@ private def providerEntry (call : Json) (state : ProviderState)
     let built ← Prog.effect "factory" [args]
     let id := field built "id"
     let candidate := str (field built "type") == "provider" &&
-      !jsTrue (field built "isProviderExecuted")
+      !isTrue (field built "isProviderExecuted")
     let onProvider ←
       if candidate then Prog.effect "runsOnProvider" [id, args] else pure (toJson false)
     let standIn ←
@@ -317,7 +293,7 @@ private def registerProviderTools (call : Json) : Prog Json := do
       context := Twin.callArg call 2
       standIns := mapPairs (field (Twin.callArg call 3) "standIns") }
   let mut state := initial
-  for (toolName, toolConfig) in entriesOf (if nullish configured then Json.mkObj [] else configured) do
+  for (toolName, toolConfig) in entriesOf (if isNullish configured then Json.mkObj [] else configured) do
     state ← providerEntry call state toolName toolConfig
   stateProviderWrites call state
   pure undef
@@ -407,7 +383,7 @@ private def registerMcpTools (call : Json) : Prog Json := do
   let context := Twin.callArg call 2
   let configured := field (Twin.callArg call 1) "mcp"
   let mut entries : List (String × Json) := []
-  for entry in entriesOf (if nullish configured then Json.mkObj [] else configured) do
+  for entry in entriesOf (if isNullish configured then Json.mkObj [] else configured) do
     let enabled ← Prog.effect "isToolEnabled" [entry.2]
     if truthy enabled then
       entries := entries ++ [entry]
@@ -435,7 +411,7 @@ private def registerMcpTools (call : Json) : Prog Json := do
       let conflict := names.find? existing.contains
       let registered := names.takeWhile (!existing.contains ·)
       let approvals := field context "approvalRequirements"
-      if !isUndef approvals && jsTrue (field server.serverConfig "needsApproval") then
+      if !isUndef approvals && isTrue (field server.serverConfig "needsApproval") then
         let updated := registered.foldl (fun pairs name => mapSet pairs name (toJson true))
           (mapPairs approvals)
         Prog.setChanged "args.2.approvalRequirements.$map" (field approvals "$map") (.arr updated)
@@ -474,7 +450,7 @@ private def sensitiveMcpToolNames (call : Json) : Prog Json := do
   let sensitive := field record "sensitive"
   let listed := elems sensitive
   let offered (name : Json) : Bool := remoteTools.any fun remote => field remote "name" == name
-  let hidesAll := jsTrue sensitive || sensitive == toJson "hash-only" || listed.any (!offered ·)
+  let hidesAll := isTrue sensitive || sensitive == toJson "hash-only" || listed.any (!offered ·)
   let mut names : List Json := []
   for remote in remoteTools do
     if hidesAll || listed.contains (field remote "name") then
@@ -483,7 +459,7 @@ private def sensitiveMcpToolNames (call : Json) : Prog Json := do
 
 /-- `availableToolNames`. -/
 private def availableToolNames (call : Json) : Prog Json := do
-  let byId := jsTrue (Twin.callArg call 1)
+  let byId := isTrue (Twin.callArg call 1)
   let mut names : List String := []
   for (name, factory) in entriesOf (Twin.callArg call 0) do
     if byId then
@@ -538,7 +514,7 @@ private def withPositionals (call : Json) : Prog Json := do
 private def execResult (call : Json) : Prog Json := do
   let finished := Twin.callArg call 0
   let limit := field (Twin.callArg call 1) "outputLimitBytes"
-  let timedOut := jsTrue (Twin.callArg call 2)
+  let timedOut := isTrue (Twin.callArg call 2)
   let stdout ← Prog.effect "capped" [field finished "stdout", limit]
   let stderr ← Prog.effect "capped" [field finished "stderr", limit]
   let exitCode := field finished "exitCode"
@@ -548,7 +524,7 @@ private def execResult (call : Json) : Prog Json := do
      ("timed_out", toJson timedOut),
      ("stdout", field stdout "text"),
      ("stderr", field stderr "text"),
-     ("truncated", toJson (jsTrue (field stdout "truncated") || jsTrue (field stderr "truncated")))]
+     ("truncated", toJson (isTrue (field stdout "truncated") || isTrue (field stderr "truncated")))]
 
 /-- `INTERNET` in `runtime.ts`, read from the recorded module binding. -/
 private def internetNetwork (call : Json) : Json :=

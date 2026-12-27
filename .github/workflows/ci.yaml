@@ -9,6 +9,8 @@ on:
   # `dev`, and a workflow a path filter skips never reports them. The `changes`
   # job skips single jobs instead, which GitHub reports as passed.
   pull_request:
+  # The merge queue tests a pull request on top of the dev it will land on.
+  merge_group:
   # dev only: a branch push is already tested by its pull request. No path
   # filter either: promote.yaml waits on these checks on dev's head, so a
   # docs-only head that skipped them would stall the promote.
@@ -46,6 +48,7 @@ jobs:
       docs: ${{ steps.docs.outputs.changed }}
       performance: ${{ steps.performance.outputs.changed }}
       stack: ${{ steps.stack.outputs.changed }}
+      verify: ${{ steps.verify.outputs.changed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -82,6 +85,15 @@ jobs:
         with:
           paths: >-
             .github/workflows/ci.yaml apps/cloudflare-sandbox apps/cloudflare-worker apps/core apps/dashboard
+            apps/edge apps/gateway bench/fixtures packages/ai-sdk-sandbox packages/broods packages/convex scripts
+
+      # `stack` without the dashboard, which local:verify never starts.
+      - id: verify
+        if: github.base_ref == 'dev'
+        uses: ./.github/actions/changed
+        with:
+          paths: >-
+            .github/workflows/ci.yaml apps/cloudflare-sandbox apps/cloudflare-worker apps/core
             apps/edge apps/gateway bench/fixtures packages/ai-sdk-sandbox packages/broods packages/convex scripts
 
   checks:
@@ -239,7 +251,7 @@ jobs:
     # Traefik edge by scripts/local-verify. Pull requests only, so one push
     # runs it once. Traefik's access log lands in the uploaded logs.
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.stack != 'false' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.verify != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

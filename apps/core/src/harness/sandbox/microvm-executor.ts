@@ -52,7 +52,9 @@ import {
   launchScript,
   lifecycleScript,
   logsScript,
+  parseJobRead,
   parseJobStatus,
+  readScript,
   statusScript,
   stopScript,
 } from "./jobs.ts";
@@ -83,6 +85,8 @@ import type {
   SandboxInstanceInfo,
   SandboxJobHandle,
   SandboxJobLogs,
+  SandboxJobRead,
+  SandboxJobReadRequest,
   SandboxJobRequest,
   SandboxJobStatus,
   SandboxGuestPost,
@@ -167,6 +171,13 @@ const BURST_REPORT_TTL_MS = 24 * 60 * 60 * 1000;
 const reservedEndpoints = new Map<
   string,
   MicrovmTarget & { image: string; expiresAt: number }
+>();
+// Endpoints a job read may use without asking AWS. A suspend drops the entry, because any
+// request to a suspended VM resumes it; the short life covers a suspend from another pod.
+const JOB_READ_ENDPOINT_TTL_MS = 30_000;
+const jobReadEndpoints = new Map<
+  string,
+  { endpoint: string; expiresAt: number }
 >();
 
 // The VM reaches only the filesystem bucket, so zips stage there; the build role may read
@@ -566,6 +577,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       return {
         jobId: jobId,
         externalId: microvmId,
+        ...(acquired.mountRoot ? { mountRoot: acquired.mountRoot } : {}),
         ...(result.notice ? { notice: result.notice } : {}),
       };
     });
@@ -599,6 +611,34 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     };
   }
 
+  async readJob(request: SandboxJobReadRequest): Promise<SandboxJobRead> {
+    const { externalId, reservationKey } = request;
+    const endpoint = await this.#jobReadEndpoint(externalId);
+    if (!endpoint) return { state: "suspended", chunk: Buffer.alloc(0) };
+    if (request.machineOnly) {
+      return { state: "running", chunk: Buffer.alloc(0) };
+    }
+    try {
+      const result = await this.#shell(
+        externalId,
+        endpoint,
+        readScript(this.#jobsDir(reservationKey, request.mountRoot), request),
+        { timeoutSeconds: 30, budgetMs: CACHED_WARMUP_BUDGET_MS },
+      );
+      void queueMirrorUpsert({
+        controlPlane: this.#config.controlPlane,
+        provider: PROVIDER,
+        reservationKey: reservationKey,
+        externalId: externalId,
+      });
+
+      return parseJobRead(request.jobId, result.stdout);
+    } catch (error) {
+      jobReadEndpoints.delete(externalId);
+      throw error;
+    }
+  }
+
   async stopJob(request: SandboxJobRequest): Promise<SandboxJobStatus> {
     const { microvmId, endpoint, jobsDir } = await this.#jobContext(request);
     await this.#shell(microvmId, endpoint, stopScript(jobsDir, request.jobId));
@@ -613,12 +653,15 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
 
   async suspend(request: SandboxReservationRef): Promise<void> {
     const microvmId = await this.#reservedId(request);
-    if (microvmId)
-      await closeSandbox(microvmId, () =>
-        this.#client.send(
-          new SuspendMicrovmCommand({ microvmIdentifier: microvmId }),
-        ),
+    if (!microvmId) return;
+    await closeSandbox(microvmId, async (): Promise<void> => {
+      jobReadEndpoints.delete(microvmId);
+      await this.#client.send(
+        new SuspendMicrovmCommand({ microvmIdentifier: microvmId }),
       );
+      // Again: a read between the two may have cached the endpoint of a VM still running.
+      jobReadEndpoints.delete(microvmId);
+    });
   }
 
   async resume(request: SandboxReservationRef): Promise<void> {
@@ -906,6 +949,31 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
 
   #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
     return `${mountRoot}/.fp-jobs/${keyNamespace(key)}`;
+  }
+
+  // Undefined while the VM is suspended. Only a running VM's endpoint is cached.
+  async #jobReadEndpoint(microvmId: string): Promise<string | undefined> {
+    const now = Date.now();
+    const cached = jobReadEndpoints.get(microvmId);
+    if (cached && cached.expiresAt > now) return cached.endpoint;
+    const info = await this.#client
+      .send(new GetMicrovmCommand({ microvmIdentifier: microvmId }))
+      .catch((error: unknown): never => {
+        throw isSandboxGoneError(error)
+          ? new MicrovmGoneError(toErrorMessage(error))
+          : error;
+      });
+    if (isTerminalMicrovmState(info.state)) {
+      throw new MicrovmGoneError(`MicroVM ${microvmId} is ${info.state}`);
+    }
+    if (info.state !== "RUNNING" || !info.endpoint) return undefined;
+    evictToCap(jobReadEndpoints, now);
+    jobReadEndpoints.set(microvmId, {
+      endpoint: info.endpoint,
+      expiresAt: now + JOB_READ_ENDPOINT_TTL_MS,
+    });
+
+    return info.endpoint;
   }
 
   #cachedTarget(request: SandboxReservationRef): MicrovmTarget | null {
@@ -1826,6 +1894,13 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       reserved,
       key,
     );
+    void saveSandboxInstance(
+      PROVIDER,
+      key,
+      microvmId,
+      this.#config.controlPlane?.accountId,
+      this.#config.controlPlane?.releaseAfterIdleSeconds,
+    ).catch(() => {});
 
     return {
       microvmId: microvmId,

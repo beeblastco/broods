@@ -389,7 +389,8 @@ export class Session {
   // The reads a session that saves no history handed over: the write of its answer stores them.
   readonly unsavedToolResults = new Set<string>();
   private hasLoggedMissingMemoryFile = false;
-  private loadedSkillPrompts: SystemModelMessage[] = [];
+  // A later pass reloads pruned history, which drops the load_skill results.
+  private readonly loadedSkillPrompts: SystemModelMessage[] = [];
   private subagentMetadataPromise: Promise<SubagentMetadata[]> | undefined;
   // Read once per run, so a memory_save mid-run never changes the cached prompt.
   private memoryFilesPromise: Promise<MemoryFile[]> | undefined;
@@ -946,7 +947,13 @@ export class Session {
   ): Promise<TurnContextSnapshot> {
     const prepareStartedMs = Date.now();
     const input = splitIngressEvents(ingress);
-    const ephemeralSystem = [...input.ephemeralSystem, ...extraEphemeralSystem];
+    const ephemeralSystem = [
+      ...new Set([
+        ...input.ephemeralSystem,
+        ...extraEphemeralSystem,
+        ...this.loadedSkillPrompts,
+      ]),
+    ];
     const appended: AppendedConversationEvent[] = [];
     const turnContent = new Map<string, UserContent>();
     for (const message of input.persisted) {
@@ -1056,13 +1063,7 @@ export class Session {
     allowedSkillPaths: string[],
     skillPath: string,
     resourcePaths?: string[],
-  ): Promise<{
-    path: string;
-    loadedPaths: string[];
-    stagedPath?: string;
-    stagedFiles: string[];
-    bytes: number;
-  }> {
+  ): ReturnType<typeof loadConfiguredSkillPrompt> {
     const loaded = await loadConfiguredSkillPrompt(
       this.accountId,
       allowedSkillPaths,
@@ -1072,7 +1073,7 @@ export class Session {
         ? this.resolvedWorkspaces()[0]
         : undefined,
     );
-    this.loadedSkillPrompts.push(loaded.prompt);
+    this.loadedSkillPrompts.push({ role: "system", content: loaded.prompt });
 
     return loaded;
   }
@@ -1317,7 +1318,6 @@ export class Session {
       ...schedulerSystem,
       ...skillsSystem,
       ...subagentSystem,
-      ...this.loadedSkillPrompts,
       ...promptMessages,
     ];
 

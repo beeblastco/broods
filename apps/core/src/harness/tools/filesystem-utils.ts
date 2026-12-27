@@ -82,6 +82,10 @@ export interface SandboxToolContext {
     delivery?: AsyncToolDelivery;
     // Read at launch: a steer since the turn began may have ended the run's trust.
     startedBy: () => PrincipalLink[] | undefined;
+    // Read as long as the job is followed: a sensitive tool may run after the launch.
+    isSensitive: () => boolean;
+    // Stays false for a run that owns no conversation, such as a subagent's.
+    isRunOver: () => boolean;
     onDetachedResult?: (resultId: string) => void;
   };
   onSandboxCpu?: (sample: SandboxCpuSample) => void;

@@ -32,7 +32,9 @@ import {
   launchScript,
   lifecycleScript,
   logsScript,
+  parseJobRead,
   parseJobStatus,
+  readScript,
   statusScript,
   stopScript,
 } from "./jobs.ts";
@@ -60,6 +62,8 @@ import type {
   SandboxInstanceInfo,
   SandboxJobHandle,
   SandboxJobLogs,
+  SandboxJobRead,
+  SandboxJobReadRequest,
   SandboxJobRequest,
   SandboxJobStatus,
   SandboxNetworkConfig,
@@ -347,6 +351,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       return {
         jobId: jobId,
         externalId: sandbox.id,
+        ...(mountRoot ? { mountRoot: mountRoot } : {}),
         ...(mount?.notice ? { notice: mount.notice } : {}),
       };
     });
@@ -374,6 +379,46 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       logs: logs.value,
       truncated: logs.truncated,
     };
+  }
+
+  async readJob(request: SandboxJobReadRequest): Promise<SandboxJobRead> {
+    const sandbox = await this.#client.sandboxes
+      .get(request.externalId)
+      .catch((error: unknown): never => {
+        throw error instanceof SandboxError && error.status === 404
+          ? new SandboxGoneError(toErrorMessage(error))
+          : error;
+      });
+    const state = mapWorkdirState(sandbox.state);
+    if (state === "error" || state === "terminating") {
+      throw new SandboxGoneError(
+        `workdir sandbox ${request.externalId} is ${sandbox.state}`,
+      );
+    }
+    if (state !== "running") {
+      return { state: "suspended", chunk: Buffer.alloc(0) };
+    }
+    if (request.machineOnly) {
+      return { state: "running", chunk: Buffer.alloc(0) };
+    }
+    const read = parseJobRead(
+      request.jobId,
+      await this.#shell(
+        sandbox,
+        readScript(
+          this.#jobsDir(request.reservationKey, request.mountRoot),
+          request,
+        ),
+      ),
+    );
+    void queueMirrorUpsert({
+      controlPlane: this.#config.controlPlane,
+      provider: "sandbox",
+      reservationKey: request.reservationKey,
+      externalId: request.externalId,
+    });
+
+    return read;
   }
 
   async stopJob(request: SandboxJobRequest): Promise<SandboxJobStatus> {
@@ -783,9 +828,17 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const reserved = await this.#reservedRecord(request);
     if (!reserved)
       throw new Error("no reserved workdir sandbox for this workspace");
+    const sandbox = await this.#reconnect(reserved.externalId);
+    void saveSandboxInstance(
+      "sandbox",
+      key,
+      reserved.externalId,
+      this.#config.controlPlane?.accountId,
+      this.#config.controlPlane?.releaseAfterIdleSeconds,
+    ).catch(() => {});
 
     return {
-      sandbox: await this.#reconnect(reserved.externalId),
+      sandbox: sandbox,
       jobsDir: this.#jobsDir(key, reserved.mountRoot),
     };
   }

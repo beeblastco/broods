@@ -1,29 +1,13 @@
 import Spec.Twin
+import Spec.Sandbox.Twins.Prelude
 import Spec.Sandbox.Twins.Tools.Js
 
 namespace Spec.Sandbox.Wavesandbox6b
 
 open Lean Spec
+open Spec.Sandbox.Prelude (field isTrue isUndef same truthy undef)
 
 private def machine : String := "apps/core/src/harness/sandbox/machine-executor.ts#"
-private def undef : Json := Twin.undefinedJson
-
-private def field (value : Json) (name : String) : Json :=
-  (value.getObjVal? name).toOption.getD undef
-
-private def same (a b : Json) : Bool := a.compress == b.compress
-
-private def isUndef (value : Json) : Bool := same value undef
-
-private def truthy (value : Json) : Bool :=
-  match value with
-  | .null | .bool false => false
-  | .str "" => false
-  | .num n => n.mantissa != 0
-  | other => !isUndef other
-
-private def isTrue (value : Json) : Bool := same value (toJson true)
-
 private def fnRef (name : String := "") : Json := Json.mkObj [("$fn", toJson name)]
 
 private def asInt (value : Json) : Option Int := value.getInt?.toOption
