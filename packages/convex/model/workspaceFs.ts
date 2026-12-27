@@ -16,6 +16,7 @@ import {
   findS3Object,
   forEachS3,
   getS3ObjectUrl,
+  headS3Object,
   listS3Prefix,
   readS3Bytes,
   s3ObjectExists,
@@ -226,7 +227,8 @@ export async function renameWorkspacePath(
       `${tooLong.from.key.slice(target.prefix.length)} would get a path over ${MAX_KEY_BYTES} bytes, too long to store, so this move changed nothing`,
     );
   const blocker =
-    filesAbove[0] ?? (await findBlocker(target, moves, taken, destinationKey));
+    filesAbove[0] ??
+    (await findBlocker(target, moves, taken, destinationKey, sourceAbove));
   if (blocker !== undefined)
     throw new ClientError(
       `${blocker.slice(target.prefix.length)} already exists, so this move changed nothing`,
@@ -385,6 +387,7 @@ async function findBlocker(
   moves: Move[],
   taken: Map<string, S3ObjectInfo>,
   root: string,
+  sourceAbove: Set<string>,
 ): Promise<string | undefined> {
   const leaving = new Set(moves.map(({ from }) => from.key));
   const takenFolders = new Set(
@@ -393,13 +396,15 @@ async function findBlocker(
       .flatMap((key) => foldersOf(key, root)),
   );
   for (const { from, to } of moves) {
-    const file = foldersOf(to, root).find((folder) => taken.has(folder));
+    const file = foldersOf(to, root).find(
+      (folder) => taken.has(folder) && !sourceAbove.has(folder),
+    );
     if (file !== undefined) return file;
     if (isFolderMarker(from)) continue;
     if (takenFolders.has(to)) return to;
-    // Equal content is what a cut off try of this move left behind.
+    // An equal file is what a cut off try of this move left behind.
     const there = taken.get(to);
-    if (there && !(await isSameContent(target, from, there))) return to;
+    if (there && !(await isSameFile(target, from, there))) return to;
   }
 
   return undefined;
@@ -423,20 +428,30 @@ function isFolderMarker({ key, size }: S3ObjectInfo): boolean {
   return key.endsWith("/") && size === 0;
 }
 
-async function isSameContent(
+/** Equal bytes, content type and mode: all that a copy keeps, so either file can go. */
+async function isSameFile(
   target: WorkspaceFsTarget,
   a: S3ObjectInfo,
   b: S3ObjectInfo,
 ): Promise<boolean> {
   if (a.size === undefined || a.size !== b.size) return false;
-  if (a.etag && a.etag === b.etag) return true;
-  // The ETag alone cannot tell: a file uploaded in parts gets another one when copied.
-  if (a.size > MAX_COMPARED_BYTES) return false;
+  if (!a.etag || a.etag !== b.etag) {
+    // The ETag alone cannot tell: a file uploaded in parts gets another one when copied.
+    if (a.size > MAX_COMPARED_BYTES) return false;
+    const [left, right] = await Promise.all(
+      [a, b].map(({ key }) => readS3Bytes(target.bucket, key, target.access)),
+    );
+    if (Buffer.compare(left!, right!) !== 0) return false;
+  }
   const [left, right] = await Promise.all(
-    [a, b].map(({ key }) => readS3Bytes(target.bucket, key, target.access)),
+    [a, b].map(({ key }) => headS3Object(target.bucket, key, target.access)),
   );
 
-  return Buffer.compare(left!, right!) === 0;
+  return (
+    left?.ContentType === right?.ContentType &&
+    left?.Metadata?.["file-permissions"] ===
+      right?.Metadata?.["file-permissions"]
+  );
 }
 
 /** The file at `key` and everything in the folder of that name. */
