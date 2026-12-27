@@ -579,14 +579,14 @@ private def exec (cfg id endpoint payload : Json) (budgetMs : Int := warmupBudge
 
 /-- `#shell`: a bash script on the VM, as stdout, stderr and the exit code. -/
 private def shell (cfg id endpoint : Json) (script : String) (timeoutSeconds : Int := 60)
-    (budgetMs : Int := warmupBudgetMs) (extraEnv : Json := undef) (home : Json := undef) :
-    M (Json × Json × Json) := do
+    (budgetMs : Int := warmupBudgetMs) (extraEnv : Json := undef) (home : Json := undef)
+    (sendSignal : Json := undef) : M (Json × Json × Json) := do
   let merged ← sandboxEnv cfg undef
   let homeVars ← effect "homeEnv" [home]
   let payload := ordered
     [("runtime", toJson "bash"), ("code", toJson script), ("timeout_ms", toJson (timeoutSeconds * 1000)),
      ("env", ordered (spreadAll [merged, extraEnv, homeVars]))]
-  let response ← exec cfg id endpoint payload budgetMs
+  let response ← exec cfg id endpoint payload budgetMs sendSignal
   let code := field response "exit_code"
   return (field response "stdout", field response "stderr", if isUndef code then Json.null else code)
 
@@ -654,13 +654,14 @@ private def refreshMountCredentials (cfg request id endpoint : Json) : M Unit :=
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg id endpoint : Json) (workDir : String)
-    (budgetMs : Int := warmupBudgetMs) : M Unit := do
+    (budgetMs : Int := warmupBudgetMs) (sendSignal : Json := undef) : M Unit := do
   let script ← effect "lifecycleScript" [toJson workDir, field cfg "onCreate", field cfg "onResume"]
   if isUndef script then return
   let seconds := match field cfg "timeout" with
     | .num _ => intOf (field cfg "timeout")
     | _ => 120
-  let (stdout, stderr, code) ← shell cfg id endpoint (str script) seconds budgetMs undef (toJson workDir)
+  let (stdout, stderr, code) ← shell cfg id endpoint (str script) seconds budgetMs undef
+    (toJson workDir) sendSignal
   if code != Json.null && code != toJson (0 : Nat) then
     let message := if truthy stderr then stderr else if truthy stdout then stdout
       else toJson "MicroVM lifecycle hook failed"
@@ -958,7 +959,8 @@ def acquireHarnessReservation (call : Json) : Prog Json :=
     let reservation ← acquire call cfg (harnessRequest cfg key (field request "metadata"))
     let outcome ← attemptM (do
       let workDir ← workDirOf cfg (str key)
-      runLifecycle cfg reservation.id reservation.endpoint workDir
+      runLifecycle cfg reservation.id reservation.endpoint workDir warmupBudgetMs
+        (field request "abortSignal")
       abortCheck request
       return reservationJson reservation.id reservation.endpoint (some reservation.first))
     match outcome with
@@ -981,7 +983,8 @@ def resumeHarnessReservation (call : Json) : Prog Json :=
       let gone ← effect "new SandboxGoneError" [toJson "no reserved MicroVM for this Harness session"]
       return ← raise gone
     let (_, endpoint) ← reconnect cfg id
-    runLifecycle cfg id endpoint (← workDirOf cfg (str key))
+    runLifecycle cfg id endpoint (← workDirOf cfg (str key)) warmupBudgetMs
+      (field request "abortSignal")
     let _ ← outcomeOf "saveSandboxInstance"
       [provider, key, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds"]
     queueUpsert cfg key id (field request "metadata") []

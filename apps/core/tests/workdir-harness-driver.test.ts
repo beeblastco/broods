@@ -301,6 +301,35 @@ describe("WorkdirHarnessDriver", () => {
     expect(fake.killCalls).toBe(1);
   });
 
+  test("sends no later piece of a large stdin write once the run is stopped", async () => {
+    const run = new AbortController();
+    let pieces = 0;
+    const { sandbox } = fakeWorkdir({
+      processRunsUntilKilled: true,
+      onStdin: (): void => {
+        pieces += 1;
+        run.abort(new Error("run stopped"));
+      },
+    });
+    const driver = new WorkdirHarnessDriver(
+      driverOptions(),
+      fakeExecutor(sandbox, true).value as never,
+    );
+    const { session } = await driver.createSession({
+      identity: "bootstrap-v1",
+    });
+    const spawned = await session.spawnCommand({
+      command: "cat",
+      stdin: true,
+      abortSignal: run.signal,
+    });
+
+    await expect(
+      spawned.stdin!.getWriter().write(new Uint8Array(96 * 1024)),
+    ).rejects.toThrow("run stopped");
+    expect(pieces).toBe(1);
+  });
+
   test("merges configured environment variables into each Harness command", async () => {
     const fake = fakeWorkdir();
     const executor = fakeExecutor(fake.sandbox, true);
@@ -462,6 +491,7 @@ function fakeWorkdir(
     processRunsUntilKilled?: boolean;
     processStdout?: Uint8Array;
     onLaunch?: () => void;
+    onStdin?: () => void;
     realBashUnder?: string;
   } = {},
 ): {
@@ -513,6 +543,7 @@ function fakeWorkdir(
         return result();
       }
 
+      if (command.includes("base64 -d >&6")) options.onStdin?.();
       if (command.includes("kill -TERM") && processRoot) {
         killCalls += 1;
         const process = processes.get(processRoot);

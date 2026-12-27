@@ -2175,6 +2175,42 @@ describe("createSandboxExecutor", () => {
     },
   );
 
+  it.each(["acquireHarnessReservation", "resumeHarnessReservation"])(
+    "never sends a refused setup command again once the run is stopped (%s)",
+    async (reserve) => {
+      storedSandboxExternalId = "microvm-1";
+      const run = new AbortController();
+      let calls = 0;
+      globalThis.fetch = guestFetch(async (_url, init) => {
+        if (!requestBodyText(init?.body).includes("uv sync")) {
+          return Response.json(microvmExecPayload);
+        }
+        calls += 1;
+        run.abort(new Error("run stopped"));
+
+        return calls === 1
+          ? new Response("Rate limit exceeded", { status: 429 })
+          : Response.json(microvmExecPayload);
+      });
+      const {
+        MicrovmSandboxExecutor,
+      } = require("../src/harness/sandbox/microvm-executor.ts");
+      const executor = new MicrovmSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+        onResume: ["uv sync"],
+      });
+
+      await expect(
+        executor[reserve]({
+          reservationKey: microvmNamespace(),
+          abortSignal: run.signal,
+        }),
+      ).rejects.toThrow("run stopped");
+      expect(calls).toBe(1);
+    },
+  );
+
   it("never sends a harness command whose run stopped while its token was fetched", async () => {
     const run = new AbortController();
     const send = microvmSendMock.getMockImplementation()!;

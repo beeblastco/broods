@@ -253,6 +253,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         reservation.microvmId,
         reservation.endpoint,
         this.#workDir(request.reservationKey),
+        WARMUP_BUDGET_MS,
+        request.abortSignal,
       );
       request.abortSignal?.throwIfAborted();
 
@@ -290,6 +292,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       reservation.microvmId,
       reservation.endpoint,
       this.#workDir(request.reservationKey),
+      WARMUP_BUDGET_MS,
+      request.abortSignal,
     );
     await saveSandboxInstance(
       PROVIDER,
@@ -1535,6 +1539,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       budgetMs?: number;
       env?: Record<string, string>;
       home?: string;
+      sendSignal?: AbortSignal;
     } = {},
   ): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
     const response = await this.#exec(
@@ -1551,6 +1556,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         },
       },
       options.budgetMs ?? WARMUP_BUDGET_MS,
+      options.sendSignal,
     );
 
     return {
@@ -1672,6 +1678,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     endpoint: string,
     workDir: string,
     budgetMs = WARMUP_BUDGET_MS,
+    sendSignal?: AbortSignal,
   ): Promise<void> {
     const script = lifecycleScript(
       workDir,
@@ -1683,6 +1690,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       timeoutSeconds: this.#config.timeout ?? 120,
       budgetMs: budgetMs,
       home: workDir,
+      sendSignal: sendSignal,
     });
     if (result.exitCode !== null && result.exitCode !== 0) {
       throw new Error(
