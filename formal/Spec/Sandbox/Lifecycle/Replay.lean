@@ -254,7 +254,9 @@ def directed : List (String × World × List Input) :=
     ("a run holds a setting its workspace no longer has", {},
       [.choose true, .choose false, .upload 0 1, .deliver 0, .deliver 1, .apply 0, .deliver 2]),
     ("a workspace asks for fast saves and then for safe ones", {},
-      Controls.used ++ [.choose true, .apply 0, .deliver 2, .upload 0 2, .deliver 3, .choose false, .apply 0, .deliver 5])]
+      Controls.used ++ [.choose true, .apply 0, .deliver 2, .upload 0 2, .deliver 3, .choose false, .apply 0, .deliver 5]),
+    ("a mount before a change to safe saves reached the disk", {},
+      Controls.used ++ [.choose true, .apply 0, .deliver 2, .mint t, .choose false, .apply 0, .mint ⟨0, 9, 6⟩, .deliver 3])]
 
 /-- `spec-replay sandbox lifecycle <count> <length> <seed>`. -/
 def run (count length seed : Nat) : IO Unit := do

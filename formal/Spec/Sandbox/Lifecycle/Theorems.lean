@@ -83,6 +83,12 @@ theorem only_config_makes_fast (w : World) (s : State) (i : Input) (d : DiskId) 
     (∃ old, s.slots d = some old ∧ old.early = true) ∨ ∃ n, i = .deliver n ∧ s.net[n]? = some (.saves d true) :=
   Proofs.made_fast w s i d slot now fast
 
+/-- Where the workspace asks for safe saves, a mount token comes only with a disk that answers none early. -/
+theorem token_of_safe_workspace_is_safe (w : World) (s : State) (t : Token) (safe : s.fast = false)
+    (new : t ∉ s.tokens) (made : t ∈ (step {} w s (.mint t)).1.tokens) :
+    ∃ slot, (step {} w s (.mint t)).1.slots t.disk = some slot ∧ slot.early = false :=
+  Proofs.minted_safe w s t safe new made
+
 /-- What the config plane tells a disk is what the workspace asks for as it is sent. -/
 theorem config_tells_what_is_asked (w : World) (s : State) (i : Input) (d : DiskId) (fast : Bool)
     (sent : .saves d fast ∈ (step {} w s i).1.net) :

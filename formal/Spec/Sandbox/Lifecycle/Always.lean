@@ -150,9 +150,15 @@ theorem step_inv (inv : Inv w s) (i : Input) : Inv w (step {} w s i).1 := by
               all_goals exact inv
   | mint t =>
     simp only [step]; split
-    · rename_i x h e
+    · rename_i slot h e
       split
-      · exact same_row inv rfl rfl (fun r hr g => mint_good g (by simpa [State.phase, hr] using h) (by simp [e]))
+      · rename_i ok
+        refine same_row inv rfl rfl (fun r hr g => ?_)
+        have made := saves_good g t.disk (slot.early && (s.fast || !true))
+        have put : (arrive {} w s (.saves t.disk (slot.early && (s.fast || !true)))).1 =
+            s.set t.disk (some { slot with early := slot.early && (s.fast || !true) }) := by simp [arrive, e, ok.2]
+        rw [put] at made
+        exact mint_good made (by simpa [State.phase, hr] using h) (by rw [set_same]; simp)
       · exact inv
     · exact inv
   | revoke t =>

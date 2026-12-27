@@ -158,6 +158,16 @@ theorem run_behind_makes_a_safe_disk : behind {} = some false := by decide
 
 theorem run_behind_makes_a_fast_disk : behind { makesSafe := false } = some true := by decide
 
+/-- How disk 0 saves for a mount made after the workspace asked for safe saves again, with that change still on
+its way to the disk. -/
+def mounted (R : Rules) : Option Bool :=
+  (((system R {}).final (used ++ [.choose true, .apply 0, .deliver 2, .choose false, .apply 0, .mint ⟨0, 8, 5⟩])).slots
+    0).map (·.early)
+
+theorem mount_waits_for_a_safe_disk : mounted {} = some false := by decide
+
+theorem hasty_mount_saves_early : mounted { waitsForSafe := false } = some true := by decide
+
 /-- The setting of the workspace reaches its disks, both ways. -/
 theorem saves_reach_the_disk :
     ((((system {} {}).final (used ++ [.choose true, .apply 0, .deliver 2])).slots 0).map (·.early) = some true) ∧

@@ -89,6 +89,18 @@ theorem made_fast (w : World) (s : State) (i : Input) (d : DiskId) (slot : Slot)
       | exact Or.inl ⟨slot, now, fast⟩
       | (simp only [State.set] at now; grind)
 
+theorem minted_safe (w : World) (s : State) (t : Token) (safe : s.fast = false) (new : t ∉ s.tokens)
+    (made : t ∈ (step {} w s (.mint t)).1.tokens) :
+    ∃ slot, (step {} w s (.mint t)).1.slots t.disk = some slot ∧ slot.early = false := by
+  simp only [step] at made ⊢
+  split at made
+  · split at made
+    · rename_i slot h e ok
+      simp only [h, e, ok, and_self, ite_true]
+      exact ⟨_, set_same, by simp [safe]⟩
+    · exact absurd made new
+  · exact absurd made new
+
 theorem told_as_asked (w : World) (s : State) (i : Input) (d : DiskId) (fast : Bool)
     (sent : .saves d fast ∈ (step {} w s i).1.net) :
     .saves d fast ∈ s.net ∨ (i = .apply d ∧ fast = s.fast ∧ s.phase = some .live) := by

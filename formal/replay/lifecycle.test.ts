@@ -137,6 +137,19 @@ const spies = [
     ref: FunctionReference<"mutation">,
     args: Record<string, unknown>,
   ) => inConvex(() => current.t.mutation(ref, args))) as never),
+  // Only `applySaves`. Core waits for it where the workspace asks for safe saves; else it is one of
+  // the model's own `apply`s, which come at any time.
+  spyOn(ConvexHttpClient.prototype, "action").mockImplementation((async (
+    ref: FunctionReference<"action">,
+    args: Record<string, unknown>,
+  ) => {
+    const row = await current.t.run((ctx) => ctx.db.get(current.workspaceId));
+    const storage = row?.config?.storage as { saves?: string } | undefined;
+
+    return storage?.saves === "fast"
+      ? null
+      : await inConvex(() => current.t.action(ref, args));
+  }) as never),
 ];
 
 beforeAll(async (): Promise<void> => {

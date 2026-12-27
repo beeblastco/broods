@@ -101,6 +101,8 @@ structure Rules where
   namesMachine : Bool := true
   /-- A run makes a disk that is safe, whatever setting it still holds. -/
   makesSafe : Bool := true
+  /-- Core hands out a mount of a safe workspace only once its disk is safe. -/
+  waitsForSafe : Bool := true
 
 structure World where
   /-- Objects from before the file server, which a new disk takes in. -/
@@ -356,7 +358,10 @@ def step (R : Rules) (w : World) (s : State) : Input → State × List Effect
   | .mint t =>
     match s.phase, s.slots t.disk with
     | some .live, some slot =>
-      if slot.from_ ≤ t.stamp ∧ slot.trashed = false then ({ s with tokens := t :: s.tokens }, []) else (s, [])
+      if slot.from_ ≤ t.stamp ∧ slot.trashed = false then
+        let early := slot.early && (s.fast || !R.waitsForSafe)
+        ({ s.set t.disk (some { slot with early := early }) with tokens := t :: s.tokens }, [])
+      else (s, [])
     | _, _ => (s, [])
   | .revoke t => if s.tokens.contains t then ({ s with net := s.net ++ [.endSession t] }, []) else (s, [])
   | .mark t =>

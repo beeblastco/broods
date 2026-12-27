@@ -127,6 +127,12 @@ export const suite: Suite = {
       replace: "ack: ackOf(saves?.asked),",
     },
     {
+      name: "a mount takes a disk that still saves early as it is",
+      file: FILE_SYSTEM,
+      find: "if (saves && ack && ack !== ackOf(saves.asked))",
+      replace: "if (saves && !ack)",
+    },
+    {
       name: "a pass ends the sandboxes though a later call has the workspace",
       file: ROUTES,
       find: "  if (onlyIf && !(await onlyIf())) return;\n",
