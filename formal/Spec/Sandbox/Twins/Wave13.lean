@@ -990,7 +990,8 @@ def runHarnessCommand (call : Json) : Prog Json :=
     let cfg := cfgOf call
     let request := Twin.callArg call 0
     abortCheck request
-    let merged ← sandboxEnv cfg (envLayer "requestEnv" (field request "env"))
+    let merged ← if truthy (field request "stopsCommand") then pure (Json.mkObj [])
+      else sandboxEnv cfg (envLayer "requestEnv" (field request "env"))
     let homeVars ← effect "homeEnv" [toJson (← workDirOf cfg (str (field request "reservationKey")))]
     let seconds := intOf (orElse (field request "timeoutSeconds")
       (orElse (field cfg "timeout") (toJson (120 : Nat))))

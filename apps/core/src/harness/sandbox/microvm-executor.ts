@@ -329,7 +329,10 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       timeout_ms:
         (request.timeoutSeconds ?? this.#config.timeout ?? 120) * 1000,
       env: {
-        ...this.#sandboxEnvVars({ requestEnv: request.env }),
+        // Bash runs a file that the account's `BASH_ENV` names before the stop itself.
+        ...(request.stopsCommand
+          ? {}
+          : this.#sandboxEnvVars({ requestEnv: request.env })),
         ...homeEnv(this.#workDir(request.reservationKey)),
       },
     });

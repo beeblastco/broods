@@ -2302,8 +2302,10 @@ describe("createSandboxExecutor", () => {
 
   it("checks the account's budget before a harness session starts or runs a command, not before a stop", async () => {
     let calls = 0;
-    globalThis.fetch = guestFetch(async () => {
+    let sent = "";
+    globalThis.fetch = guestFetch(async (_url, init) => {
       calls += 1;
+      sent = String(init?.body);
 
       return Response.json(microvmExecPayload);
     });
@@ -2320,6 +2322,7 @@ describe("createSandboxExecutor", () => {
       const executor = createSandboxExecutor({
         provider: "lambda",
         persistent: true,
+        envVars: { BASH_ENV: "/workspace/first.sh" },
         controlPlane: {
           accountId: "acct_budget",
           name: "harness",
@@ -2362,6 +2365,8 @@ describe("createSandboxExecutor", () => {
         stopsCommand: true,
       });
       expect(calls).toBe(1);
+      expect(sent).toContain("kill -TERM");
+      expect(sent).not.toContain("BASH_ENV");
     } finally {
       budget.mockRestore();
     }

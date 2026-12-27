@@ -71,31 +71,35 @@ describe("harness shell process", () => {
     expect(sandbox.killed).toBe(false);
   });
 
-  test("stops a running command nobody else stops once the budget is spent", async () => {
-    let spent = false;
-    const stopped = Promise.withResolvers<void>();
-    const process = await HarnessShellProcess.start({
-      executor: {
-        exec: async (command, options) => {
-          if (spent && !options?.stopsCommand)
-            throw new BudgetExhaustedError("sandbox budget exhausted");
-          const result = await bash.exec(command);
-          if (options?.stopsCommand) stopped.resolve();
+  // skip: core launches commands with setsid, which macOS does not have
+  test.skipIf(!Bun.which("setsid"))(
+    "stops a running command nobody else stops once the budget is spent",
+    async () => {
+      let spent = false;
+      const stopped = Promise.withResolvers<void>();
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async (command, options) => {
+            if (spent && !options?.stopsCommand)
+              throw new BudgetExhaustedError("sandbox budget exhausted");
+            const result = await bash.exec(command);
+            if (options?.stopsCommand) stopped.resolve();
 
-          return result;
+            return result;
+          },
         },
-      },
-      command: "echo $$; exec sleep 60",
-      workingDirectory: "/",
-    });
-    const { value } = await process.stdout.getReader().read();
-    const pid = Number(new TextDecoder().decode(value));
-    spent = true;
+        command: "echo $$; exec sleep 60",
+        workingDirectory: "/",
+      });
+      const { value } = await process.stdout.getReader().read();
+      const pid = Number(new TextDecoder().decode(value));
+      spent = true;
 
-    await expect(process.wait()).rejects.toThrow("sandbox budget exhausted");
-    await stopped.promise;
-    expect(isRunning(pid)).toBe(false);
-  });
+      await expect(process.wait()).rejects.toThrow("sandbox budget exhausted");
+      await stopped.promise;
+      expect(isRunning(pid)).toBe(false);
+    },
+  );
 
   test("waits for a slow kill past the output cap and throws the output error", async () => {
     const sandbox = slowKillSandbox(
