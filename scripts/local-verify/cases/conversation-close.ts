@@ -58,7 +58,7 @@ async function purgeTakesWhatWasSeen(context: VerifyContext): Promise<void> {
   const kept = (await disk.entries()).map((entry) => entry.path).sort();
   assertStep(
     "a purge of a disk that changed since it was seen deletes nothing",
-    !changed && kept.join() === "new.md,old.md",
+    changed === "overtaken" && kept.join() === "new.md,old.md",
     `${changed} ${kept.join()}`,
   );
   const halves = [
@@ -79,7 +79,7 @@ async function purgeTakesWhatWasSeen(context: VerifyContext): Promise<void> {
   const after = await disk.mark();
   assertStep(
     "a purge of the disk as it was seen deletes it",
-    gone && after === null,
+    gone === "deleted" && after === null,
     `${gone} ${JSON.stringify(after)}`,
   );
   // The same changes again, so only its identity tells the second disk from the first.
