@@ -292,8 +292,8 @@ export async function prepareHarnessTurn(
             controlPlane: {
               ...compute.controlPlane,
               releaseAfterIdleSeconds: ISOLATED_SANDBOX_RELEASE_SECONDS,
-              // A detached bridge has the conversation only in its memory.
-              ...(harnessSessionParking(harnessType) === "detach"
+              // Without a checkpoint, only the bridge can hand over what resumes the conversation.
+              ...(harnessSessionParking(harnessType) !== "checkpoint"
                 ? { keepsCommandsPastBudget: true as const }
                 : {}),
             },

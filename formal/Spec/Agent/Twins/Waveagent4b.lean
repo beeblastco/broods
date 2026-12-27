@@ -775,7 +775,7 @@ private def turnCompute (compute type : Json) (shared : Bool) : Prog Json := do
   let released := plane.setObjVal! "releaseAfterIdleSeconds" (toJson isolatedSandboxReleaseSeconds)
   let parking ← Prog.effect "harnessSessionParking" [type]
   return compute.setObjVal! "controlPlane"
-    (if parking == toJson "detach" then released.setObjVal! "keepsCommandsPastBudget" (toJson true)
+    (if parking != toJson "checkpoint" then released.setObjVal! "keepsCommandsPastBudget" (toJson true)
      else released)
 
 private def toolApproval (approvals : Json) : Json :=

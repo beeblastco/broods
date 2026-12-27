@@ -406,9 +406,15 @@ describe("prepareHarnessTurn", () => {
     expect(turn.machine).toBe("lambda:machine-key");
   });
 
-  it("keeps commands past the budget only where the conversation is in their memory", async () => {
+  it("keeps commands past the budget only where no checkpoint resumes the conversation", async () => {
     const kept: Record<string, boolean | undefined> = {};
-    for (const type of ["claude-code", "codex", "deepagents", "opencode"]) {
+    for (const type of [
+      "claude-code",
+      "codex",
+      "deepagents",
+      "opencode",
+      "pi",
+    ]) {
       const turn = await prepareHarnessTurn(
         turnOptions({
           agentConfig: { harness: { type: type } } as never,
@@ -430,7 +436,8 @@ describe("prepareHarnessTurn", () => {
       "claude-code": undefined,
       codex: undefined,
       deepagents: true,
-      opencode: undefined,
+      opencode: true,
+      pi: undefined,
     });
   });
 

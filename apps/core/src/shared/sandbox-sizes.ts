@@ -37,7 +37,7 @@ export interface SandboxControlPlane {
   ownCredentials?: true;
   releaseAfterIdleSeconds?: number;
   idleTimeoutSeconds?: number;
-  /** Set where a command holds what no disk has yet, so core must not kill it to save money. */
+  /** Set where a command must hand over its session before it ends, so core must not kill it. */
   keepsCommandsPastBudget?: true;
 }
 

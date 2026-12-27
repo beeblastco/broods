@@ -107,9 +107,11 @@ describe("harness shell process", () => {
     async () => {
       const root = await mkdtemp(join(tmpdir(), "broods-save-"));
       let spent = false;
+      const stopRefused = Promise.withResolvers<void>();
       const process = await HarnessShellProcess.start({
         executor: {
-          exec: async (command) => {
+          exec: async (command, options) => {
+            if (spent && options?.stopsCommand) stopRefused.resolve();
             if (spent)
               throw new BudgetExhaustedError("sandbox budget exhausted");
 
@@ -121,12 +123,14 @@ describe("harness shell process", () => {
       });
       spent = true;
       await expect(process.wait()).rejects.toThrow("sandbox budget exhausted");
+      await stopRefused.promise;
 
       await Bun.write(join(root, "stop"), "");
       await expect(process.kill()).rejects.toThrow("sandbox budget exhausted");
-      while (!(await Bun.file(join(root, "saved")).exists())) {
+      const saved = Bun.file(join(root, "saved"));
+      for (let look = 0; look < 250 && !(await saved.exists()); look += 1)
         await Bun.sleep(20);
-      }
+      expect(await saved.exists()).toBe(true);
       await rm(root, { recursive: true });
     },
   );
