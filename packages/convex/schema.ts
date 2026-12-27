@@ -764,7 +764,8 @@ export const workspaceConfigsFields = {
   deletedAt: v.optional(v.number()),
   // How many disks went to the file server's trash with it, so a restore knows when some are gone.
   trashedDisks: v.optional(v.number()),
-  // Raised by each delete, purge and restore: the file server refuses a disk call with a lower one.
+  // Raised by each delete, purge and restore, to the time or by one: the file server refuses a disk
+  // call with a lower one.
   fence: v.optional(v.number()),
   // Set only with `deletedAt`, so everyone but its own calls reads such a row as gone: a fork whose
   // disk is not there yet, or a purge, which nothing takes back.
@@ -1503,6 +1504,8 @@ export const dreamFilesFields = {
   before: v.optional(v.string()),
   after: v.optional(v.string()),
   beforeLine: v.optional(v.string()),
+  // The disk the folder had: a closed conversation's folder may be made again.
+  diskIdentity: v.optional(v.string()),
 };
 
 export const cronRunWaitsFields = {

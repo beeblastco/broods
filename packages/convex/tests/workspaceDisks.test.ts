@@ -27,6 +27,7 @@ import schema from "../schema";
 import {
   bytes,
   call,
+  everyPass,
   fork,
   seedWorkspace,
   stubFileSystem,
@@ -245,9 +246,7 @@ test("a delete hides the workspace before its disks go, and later passes take a 
     expect((await call(t, "DELETE", path)).status).toBe(200);
     // An operation admitted before the delete makes its isolated disk only now.
     fileSystem.disks.set(late, new Map());
-    await t.finishAllScheduledFunctions(() =>
-      vi.advanceTimersByTime(2 * 60 * 60 * 1000),
-    );
+    await everyPass(t);
 
     expect(seenDuring).toEqual([404, null]);
     expect(fileSystem.disks.size).toBe(0);
@@ -270,13 +269,92 @@ test("a restored workspace is left alone by the passes of the deletes before it"
       expect(fileSystem.trash.has(seeded.disk)).toBe(true);
       expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
     }
-    await t.finishAllScheduledFunctions(() =>
-      vi.advanceTimersByTime(2 * 60 * 60 * 1000),
-    );
+    await everyPass(t);
     expect(fileSystem.disks.has(seeded.disk)).toBe(true);
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a pass that dies has another one scheduled, which one that ends calls off", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const own = {
+    accountId: seeded.accountId,
+    workspaceId: seeded.workspaceId,
+  };
+  const next = async (attempt: number): Promise<string[]> =>
+    (
+      await t.run((ctx) =>
+        ctx.db.system.query("_scheduled_functions").collect(),
+      )
+    )
+      .filter(
+        (job) =>
+          job.name.includes("purgeDeleted") && job.args[0].attempt === attempt,
+      )
+      .map((job) => job.state.kind);
+  const fence = await t.mutation(internal.workspace.configs.trash, own);
+  let during: string[] = [];
+  fileSystem.before = async (method): Promise<undefined> => {
+    if (method === "DELETE") during = await next(2);
+  };
+  const pass = (attempt: number): Promise<null> =>
+    t.action(internal.aws.workspaceFiles.purgeDeleted, {
+      ...own,
+      fence: fence,
+      attempt: attempt,
+    });
+
+  await pass(1);
+  // One that died here would leave the workspace to that.
+  expect(during).toEqual(["pending"]);
+  expect(await next(2)).toEqual(["canceled", "pending"]);
+
+  await t.action(internal.aws.workspaceFiles.restore, own);
+  await pass(2);
+  expect(await next(3)).toEqual(["canceled"]);
+});
+
+test("a workspace that lost its number is still deleted, restored and purged", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const path = `/v1/workspaces/${seeded.workspaceId}`;
+  for (const _round of ["first", "second"]) {
+    await call(t, "DELETE", path);
+    await call(t, "POST", `${path}/undelete`);
+  }
+  // As going back does, or a database put back from a backup.
+  await t.run((ctx) => ctx.db.patch(seeded.workspaceId, { fence: undefined }));
+  vi.setSystemTime(Date.now() + 60_000);
+
+  await call(t, "DELETE", path);
+  expect.soft([...fileSystem.trash.keys()]).toEqual([seeded.disk]);
+  expect.soft((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+  await call(t, "DELETE", `${path}?purge=1`);
+  expect.soft([...fileSystem.disks.keys()]).toEqual([]);
+  expect(await t.run((ctx) => ctx.db.get(seeded.workspaceId))).toBeNull();
+});
+
+test("a purge that a disk refuses keeps the workspace's row and goes on", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const path = `/v1/workspaces/${seeded.workspaceId}`;
+  const settings = fileSystem.settings.get(seeded.disk)!;
+  settings.fence = Number.MAX_SAFE_INTEGER;
+
+  const refused = await call(t, "DELETE", `${path}?purge=1`);
+
+  expect.soft(refused.body).toMatchObject({ filesPending: true });
+  expect(await t.run((ctx) => ctx.db.get(seeded.workspaceId))).toMatchObject({
+    pending: "purging",
+  });
+  expect(fileSystem.disks.has(seeded.disk)).toBe(true);
+
+  settings.fence = 0;
+  await call(t, "DELETE", `${path}?purge=1`);
+  expect(fileSystem.disks.size).toBe(0);
+  expect(await t.run((ctx) => ctx.db.get(seeded.workspaceId))).toBeNull();
 });
 
 test("a purge that fails half way is done for the user, and a repeat finishes it", async () => {
@@ -330,7 +408,7 @@ test("a restore brings back nothing and says how many disks are missing, also af
   await t.action(internal.aws.workspaceFiles.deleteDisks, {
     accountId: seeded.accountId,
     workspaceId: seeded.workspaceId,
-    fence: 1,
+    fence: (await t.run((ctx) => ctx.db.get(seeded.workspaceId)))?.fence,
   });
   expect(fileSystem.trash.delete(isolated)).toBe(true);
 
@@ -414,6 +492,30 @@ test("a disabled account's download links stop answering", async () => {
   );
 
   expect((await t.fetch(downloadPath, { method: "HEAD" })).status).toBe(404);
+});
+
+test("a link made before a delete stays dead after the restore, a new one works", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const path = `/v1/workspaces/${seeded.workspaceId}`;
+  const link = async (): Promise<string> => {
+    const { body } = await call(t, "POST", `${path}/download-links`, {
+      path: "kept.txt",
+    });
+
+    return (body as { downloadPath: string }).downloadPath;
+  };
+  const open = async (at: string): Promise<number> =>
+    (await t.fetch(at, { method: "HEAD" })).status;
+  const old = await link();
+  expect(await open(old)).toBe(200);
+
+  await call(t, "DELETE", path);
+  expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+  vi.setSystemTime(Date.now() + 1_000);
+
+  expect(await open(old)).toBe(404);
+  expect(await open(await link())).toBe(200);
 });
 
 test("a workspace reads without its status while the file server does not answer", async () => {

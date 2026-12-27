@@ -236,6 +236,8 @@ export interface FileSystemDestroyOptions {
   fence?: number;
   /** Ends the disk's tokens issued before this (Unix ms) first, so a mount frees it. */
   before?: number;
+  /** Only a disk made before this (Unix ms), not one that took its id since. */
+  madeBefore?: number;
   /** With `purge`: only while the disk is as it was at this `mark`, so nothing newer is lost. */
   since?: FileSystemDiskMark;
   /** With `since`, for an own bucket: the files the disk shows go from the bucket too. */
@@ -455,7 +457,8 @@ export class FileSystemDisk {
   /**
    * Moves the disk to the file server's trash, undoable for 7 days; `purge` deletes it now. No
    * other disk shows an isolated own-bucket folder after either: what is left of it stays in the
-   * bucket. `overtaken` once a restore came after it, or, with `since`, a write or the trash did.
+   * bucket. `overtaken` once a restore came after it; with `madeBefore` also a new disk, and with
+   * `since` a write or the trash.
    */
   async destroy(
     options: FileSystemDestroyOptions = {},
@@ -464,6 +467,9 @@ export class FileSystemDisk {
     const query = [
       ...(options.purge ? ["purge=1"] : []),
       ...(options.fence === undefined ? [] : [`fence=${options.fence}`]),
+      ...(options.madeBefore === undefined
+        ? []
+        : [`made_before=${options.madeBefore}`]),
       ...(options.since
         ? [
             `if_seq=${options.since.seq}`,
@@ -1444,7 +1450,8 @@ export function fileSystemServer(): FileSystemServer {
 
 /**
  * Deletes a workspace's disk and the disk of each of its isolated namespaces, to the trash.
- * `purge` deletes them now, those already in the trash too. `onlyIf` is asked once they are listed.
+ * `purge` deletes them now, those already in the trash too, and throws when one refuses, as nothing
+ * comes after a purge. `onlyIf` is asked once they are listed.
  * Answers how many are deleted now: without `purge`, those that a restore can bring back.
  */
 export async function destroyFileSystemWorkspace(
@@ -1454,7 +1461,8 @@ export async function destroyFileSystemWorkspace(
   } = {},
 ): Promise<number> {
   const server = fileSystemServer();
-  // Of before `onlyIf`, so it ends no token of a workspace that is restored after that.
+  // Of before `onlyIf`, so it ends no token of a workspace that is restored after that, and of
+  // before the list, so a folder that is purged and made again since stays.
   const before = Date.now() + 1;
   const { disks, trash } = await listFileSystemDisks(server, baseNamespace);
   const live = workspaceDiskIds(baseNamespace, disks);
@@ -1468,7 +1476,10 @@ export async function destroyFileSystemWorkspace(
       purge: options.purge,
       fence: options.fence,
       before: before,
+      madeBefore: before,
     });
+    if (options.purge && destroyed === "overtaken")
+      throw new Error(`disk ${id} is newer than this purge`);
     if (destroyed === "deleted") deleted++;
   }
 

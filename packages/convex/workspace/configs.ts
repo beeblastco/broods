@@ -445,7 +445,7 @@ export const beginRestore = internalMutation({
     if (!doc?.deletedAt || doc.pending)
       throw new ClientError("Workspace is not in the trash", "not_found");
     await assertNameFree(ctx, doc);
-    const fence = fenceOf(doc) + 1;
+    const fence = raisedFence(doc);
     await ctx.db.patch(doc._id, { fence: fence });
     await ctx.scheduler.runAfter(
       ATTEMPT_MS,
@@ -683,7 +683,7 @@ async function schedulePasses(
   >,
   firstPassMs: number,
 ): Promise<number> {
-  const fence = fenceOf(doc) + 1;
+  const fence = raisedFence(doc);
   await ctx.db.patch(doc._id, { ...change, fence: fence });
   await ctx.scheduler.runAfter(
     firstPassMs,
@@ -758,6 +758,14 @@ async function ownRow(
   const doc = await ctx.db.get(key.workspaceId);
 
   return doc?.accountId === key.accountId ? doc : null;
+}
+
+/**
+ * The fence of the next delete, purge or restore. The time, so a row that lost its own (going back
+ * takes it off, a database backup holds an older one) still gets one no disk has seen.
+ */
+function raisedFence(doc: Doc<"workspaceConfigs">): number {
+  return Math.max(fenceOf(doc) + 1, Date.now());
 }
 
 // Live workspaces, or with `deleted` the ones a user can restore.

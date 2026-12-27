@@ -1,5 +1,6 @@
 import Spec.Sandbox.Lifecycle.Closing
 import Spec.Sandbox.Lifecycle.Machines
+import Spec.Sandbox.Lifecycle.Numbers
 
 /-! What a user may count on when a workspace is deleted, purged, restored or forked. No leakage theorem:
 who may ask for a workspace is the Access model's. -/
@@ -105,5 +106,11 @@ theorem restore_finds_what_was_counted (n : Nat) (trace : List Closing.Input) :
   refine Nat.le_trans g.count (List.countP_mono_left fun d _ h => ?_)
   obtain ⟨disk, e, p, _⟩ := g.safe d h
   simp [Closing.Disk.comesBack, e, p]
+
+/-- No delete, purge or restore of a workspace is ever refused for its number, not even after the row lost it:
+each is higher than any its disks saw. Assumes that a loss takes longer than the clock's step (A6). -/
+theorem raised_fence_is_new (raises : List Numbers.Raise) (inOrder : Numbers.InOrder {} raises) :
+    Numbers.refusals Numbers.raised {} raises = 0 :=
+  Numbers.none_refused raises {} (Nat.le_refl _) inOrder
 
 end Spec.Sandbox.Lifecycle

@@ -17,6 +17,7 @@ import {
   type FileSystemDiskSummary,
 } from "../model/fileSystem";
 import {
+  ATTEMPT_MS,
   normalizeWorkspaceConfig,
   PURGE_FIRST_RETRY_MS,
   workspaceNamespace,
@@ -295,6 +296,14 @@ export const purgeDeleted = internalAction({
     const { attempt = 1, ...of } = args;
     const { purge: _purge, ...claim } = of;
     const isLast = attempt >= PURGE_PASSES;
+    const goOn = (afterMs: number): Promise<Id<"_scheduled_functions">> =>
+      ctx.scheduler.runAfter(
+        afterMs,
+        internal.aws.workspaceFiles.purgeDeleted,
+        { ...of, attempt: attempt + 1 },
+      );
+    // For an action that dies on the way, and only once it must be dead.
+    const fallback = await goOn(ATTEMPT_MS);
     let goesOn = true;
     try {
       const namespace = await workspaceNamespace(of.accountId, of.workspaceId);
@@ -313,15 +322,17 @@ export const purgeDeleted = internalAction({
       });
       goesOn = (await deleteAll(ctx, of)) && !isLast;
     } catch (error) {
-      if (isLast && !of.purge) throw error;
+      if (isLast && !of.purge) {
+        await ctx.scheduler.cancel(fallback);
+        throw error;
+      }
       console.warn(`disks of workspace ${args.workspaceId} remain`, error);
     }
     if (goesOn)
-      await ctx.scheduler.runAfter(
+      await goOn(
         PURGE_FIRST_RETRY_MS * 2 ** (Math.min(attempt, PURGE_PASSES) - 1),
-        internal.aws.workspaceFiles.purgeDeleted,
-        { ...of, attempt: attempt + 1 },
       );
+    await ctx.scheduler.cancel(fallback);
 
     return null;
   },

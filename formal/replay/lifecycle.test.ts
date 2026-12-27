@@ -545,7 +545,7 @@ async function reserve(run: Replay, machine: number): Promise<void> {
   });
 }
 
-/** The arguments of the newest job of that name. */
+/** The arguments of the job of that name for the newest state: an older pass schedules its own. */
 async function scheduled(
   { t }: Replay,
   name: string,
@@ -553,22 +553,27 @@ async function scheduled(
   const jobs = await t.run((ctx) =>
     ctx.db.system.query("_scheduled_functions").collect(),
   );
-  const job = jobs.findLast((it) => it.name.endsWith(`:${name}`));
 
-  return { ...(job?.args[0] as Record<string, unknown> | undefined) };
+  return jobs
+    .filter((job) => job.name.endsWith(`:${name}`))
+    .map((job) => job.args[0] as { fence: number })
+    .reduce((newest, args) => (args.fence < newest.fence ? newest : args), {
+      fence: 0,
+    });
 }
 
 async function snapshot(run: Replay): Promise<Snapshot> {
   const { t, world, workspaceId, calls } = run;
   const row = await t.run((ctx) => ctx.db.get(workspaceId));
   const machine = await machineRow(run);
+  if (row?.fence !== undefined) world.fences.add(row.fence);
   const { storage } = (row?.config ?? {}) as { storage?: { saves?: string } };
 
   return {
     phase: !row
       ? "none"
       : (row.pending ?? (row.deletedAt === undefined ? "live" : "trash")),
-    fence: row ? (row.fence ?? 0) : null,
+    fence: row ? world.count(row.fence ?? 0) : null,
     // A purge pass that waits for its last answer is over for the model.
     calls: [...calls]
       .filter(
@@ -586,7 +591,11 @@ async function snapshot(run: Replay): Promise<Snapshot> {
         revoked: token.revokedAt !== undefined,
       }))
       .reverse(),
-    net: world.net.map(({ message }) => message),
+    net: world.net.map(({ message }) =>
+      message.fence === undefined
+        ? message
+        : { ...message, fence: world.count(message.fence) },
+    ),
   };
 }
 

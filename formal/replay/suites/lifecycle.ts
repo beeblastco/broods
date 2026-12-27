@@ -24,14 +24,14 @@ export const suite: Suite = {
     {
       name: "a delete keeps the fence of the row",
       file: CONFIGS,
-      find: "const fence = fenceOf(doc) + 1;\n  await ctx.db.patch(doc._id, { ...change",
+      find: "const fence = raisedFence(doc);\n  await ctx.db.patch(doc._id, { ...change",
       replace:
         "const fence = fenceOf(doc);\n  await ctx.db.patch(doc._id, { ...change",
     },
     {
       name: "a restore keeps the fence of the delete",
       file: CONFIGS,
-      find: "const fence = fenceOf(doc) + 1;\n    await ctx.db.patch(doc._id, { fence: fence });",
+      find: "const fence = raisedFence(doc);\n    await ctx.db.patch(doc._id, { fence: fence });",
       replace: "const fence = fenceOf(doc);",
     },
     {

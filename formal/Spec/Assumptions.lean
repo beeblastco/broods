@@ -27,7 +27,8 @@ A11. The file server keeps its word. A create with an import is answered only af
     each copy is as its object; `delete-source` verifies again and takes only what was copied; and
     `file-system session down` answers 0 only when every write is in the file system. It runs the deletes
     and undeletes of one disk one at a time, remembers the highest fence of either for as long as the disk
-    is there, in its trash too, and does nothing for a lower one. An undelete ends every token stamped up
+    is there, in its trash too, and does nothing for a lower one, nor a delete for a disk made at or after
+    its `made_before`. An undelete ends every token stamped up
     to its `before` for good, a purged disk never comes back, and a branch onto a disk that is there fails.
     Every change of a disk raises its `head_seq`, no two disks ever have the same `identity`, and a purge that
     names both does nothing to a disk at any other. A create gives `ack` only to the disk it makes.

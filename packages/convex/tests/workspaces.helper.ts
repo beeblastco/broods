@@ -46,6 +46,14 @@ export async function call(
   return { status: response.status, body: await response.json() };
 }
 
+/** Runs every pass of the deletes so far, the clock still while one is under way. */
+export async function everyPass(t: T): Promise<void> {
+  for (let pass = 0; pass < 8; pass++) {
+    vi.advanceTimersByTime(2 * 60 * 60 * 1000);
+    await t.finishInProgressScheduledFunctions();
+  }
+}
+
 export function fork(seeded: Seeded): string {
   return `/v1/workspaces/${seeded.workspaceId}/checkpoints/v1/fork`;
 }

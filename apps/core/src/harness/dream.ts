@@ -170,6 +170,7 @@ const undoFileSchema = z.object({
   before: z.string().optional(),
   after: z.string().optional(),
   beforeLine: z.string().optional(),
+  diskIdentity: z.string().optional(),
 });
 
 const dreamRequestSchema = z.union([
@@ -459,7 +460,7 @@ export async function runDream(
 
 /**
  * Puts each file back unless something changed it since, so a newer memory is never lost. False
- * when every folder the dream changed is gone.
+ * when every folder the dream changed is gone, also where a new one took its place.
  */
 export async function undoDream(
   accountId: string,
@@ -470,7 +471,7 @@ export async function undoDream(
     files,
     (file) => file.namespace,
   )) {
-    const { workspaceId } = group[0]!;
+    const { workspaceId, diskIdentity } = group[0]!;
     const record = await getStorage().workspaceConfigs.getById(
       accountId,
       workspaceId,
@@ -478,7 +479,11 @@ export async function undoDream(
     const owned = workspaceNamespace(accountId, workspaceId);
     if (!record || !(namespace === owned || namespace.startsWith(`${owned}/`)))
       continue;
-    if (await isGone(namespace)) continue;
+    const identity = await identityOf(namespace);
+    if (!identity || (diskIdentity && diskIdentity !== identity)) {
+      logSkipped(namespace);
+      continue;
+    }
     isDone = true;
     const disk = await workspaceDisk(record.config.storage, namespace);
     const lines = new Map<string, IndexEdit>();
@@ -650,9 +655,12 @@ async function dreamFolder(
   // Any other folder is made by its first memory; a conversation's is deleted when that closes.
   const isConversation =
     config.isolation === "conversation" && namespace.includes("/");
-  const isClosed = async (): Promise<boolean> =>
-    isConversation && (await isGone(namespace));
-  if (await isClosed()) return "";
+  const begunOn = await identityOf(namespace);
+  if (isConversation && !begunOn) {
+    logSkipped(namespace);
+
+    return "";
+  }
   const disk = await workspaceDisk(config.storage, namespace);
   // A file one of these chats may not read could reach the others through a merged memory.
   const memory = await loadMemory(disk, async (file): Promise<boolean> => {
@@ -679,10 +687,17 @@ async function dreamFolder(
     `Today is ${today}.\n\n${memoryText}\n\n<recent>\n${evidence}\n</recent>`,
   );
 
-  // Again, as the model may have taken minutes.
-  if (await isClosed()) return "";
-  if (!isConversation && edits.save.length > 0 && !(await disk.mark()))
+  // Again, as the model may have taken minutes: the conversation may have opened a new folder.
+  let identity = await identityOf(namespace);
+  if (begunOn && identity !== begunOn) {
+    logSkipped(namespace);
+
+    return "";
+  }
+  if (!identity && edits.save.length > 0) {
     await disk.make();
+    identity = await identityOf(namespace);
+  }
   await applyEdits(
     disk,
     workspace,
@@ -695,7 +710,11 @@ async function dreamFolder(
 
       return true;
     },
-    (files) => getStorage().dreams.saveFiles(dreamId, files),
+    (files) =>
+      getStorage().dreams.saveFiles(
+        dreamId,
+        files.map((file) => ({ ...file, diskIdentity: identity })),
+      ),
     changes,
     redact,
   );
@@ -764,15 +783,16 @@ function indexedTitle(
   return /\[([^\]]+)\]/.exec(indexLineOf(index, file) ?? "")?.[1];
 }
 
-// Asked before the folder is opened, which makes the disk of one in an own bucket.
-async function isGone(namespace: string): Promise<boolean> {
-  const mark = await (await fileSystemDisk(namespace)).mark();
-  if (!mark)
-    logWarn("Dream skipped a folder that no longer exists", {
-      namespace: namespace,
-    });
+// Which disk the folder has now; none when it is gone. A folder that is purged and made again has
+// another. Asked before the folder is opened, which makes the disk of one in an own bucket.
+async function identityOf(namespace: string): Promise<string | undefined> {
+  return (await (await fileSystemDisk(namespace)).mark())?.identity;
+}
 
-  return !mark;
+function logSkipped(namespace: string): void {
+  logWarn("Dream skipped a folder that no longer exists", {
+    namespace: namespace,
+  });
 }
 
 // Each chat resolves its own folder the way its run does, so one person's private folder is

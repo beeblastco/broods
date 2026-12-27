@@ -774,6 +774,64 @@ describe("a closed conversation's folder", () => {
     expect(fake.disks.size).toBe(0);
   });
 
+  describe("made anew by a conversation that opened again", () => {
+    // Its disk is purged, and the new one has the same id.
+    const reopen = async (files: Map<string, Uint8Array>): Promise<void> => {
+      const id = await fileSystemDiskId(folder);
+      fake.settings.delete(id);
+      fake.disks.set(id, files);
+    };
+    const oldFiles = (): Map<string, Uint8Array> =>
+      new Map([
+        ["memory/old.md", new TextEncoder().encode("The old customer's.")],
+        [
+          "memory/MEMORY.md",
+          new TextEncoder().encode("- [Old](old.md) — the old customer's\n"),
+        ],
+      ]);
+    const removes = JSON.stringify({
+      remove: [{ file: "old.md", note: "Outdated." }],
+    });
+    const night = async (): Promise<DreamOutcome> =>
+      await dream([chat("issue", [["user", "That is outdated."]])]);
+
+    it("gets no memory back by the undo of a dream before that", async () => {
+      isolation = "conversation";
+      await reopen(oldFiles());
+      answer = (): string => removes;
+      expect((await night()).changes).toHaveLength(1);
+      const files = new Map<string, Uint8Array>();
+      await reopen(files);
+
+      expect(await undoDream(ACCOUNT, saved)).toBe(false);
+      expect([...files.keys()]).toEqual([]);
+    });
+
+    it("is left alone by a dream that began before that", async () => {
+      isolation = "conversation";
+      await reopen(oldFiles());
+      const files = oldFiles();
+      answer = async (): Promise<string> => {
+        await reopen(files);
+
+        return removes;
+      };
+
+      expect((await night()).changes).toEqual([]);
+      expect([...files.keys()]).toEqual([...oldFiles().keys()]);
+    });
+
+    it("gets a dream's undo without an identity, as those before had none", async () => {
+      await reopen(new Map());
+
+      expect(
+        await undoDream(ACCOUNT, [
+          { ...WS, namespace: folder, file: "a.md", before: "before" },
+        ]),
+      ).toBe(true);
+    });
+  });
+
   it("is not made again by undo, which says that nothing was put back", async () => {
     const undone = await undoDream(ACCOUNT, [
       { ...WS, namespace: folder, file: "a.md", before: "before" },

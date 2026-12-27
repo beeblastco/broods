@@ -318,8 +318,8 @@ def isOvertaken (call : Json) : Prog Json := do
   return .bool (["changed", "fenced", "trashed"].any fun name => same code (.str name))
 
 /-- `FileSystemDisk.destroy`: its tokens are revoked first, best effort. `missing` when there was no
-disk; `overtaken`, with nothing done, when a restore gave it a higher fence, or it is in the trash or no longer
-at the mark `since`. -/
+disk; `overtaken`, with nothing done, when a restore gave it a higher fence, it was not made before `madeBefore`,
+or it is in the trash or no longer at the mark `since`. -/
 def destroy (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let clock : Prog Int := do
@@ -333,6 +333,7 @@ def destroy (call : Json) : Prog Json := do
   let _ ← Prog.attempt "this.revoke" [before]
   let query := "&".intercalate ((if truthy (field options "purge") then ["purge=1"] else []) ++
     (if isUndef (field options "fence") then [] else [s!"fence={(field options "fence").compress}"]) ++
+    (if isUndef (field options "madeBefore") then [] else [s!"made_before={(field options "madeBefore").compress}"]) ++
     (if truthy since then [s!"if_seq={(field since "seq").compress}", s!"if_identity={str (field since "identity")}"]
       else []) ++
     (if truthy (field options "files") then ["files=1"] else []))
@@ -814,9 +815,10 @@ def isolatedFolders (call : Json) : Prog Json := do
 private def comesBack (trash id : Json) : Bool := !truthy (field (field trash (str id)) "purging")
 
 /-- `destroyFileSystemWorkspace`: deletes the workspace's disk and each of its isolated disks, and with
-`purge` those already in the trash too, unless `onlyIf` says no. The time up to which tokens end is of
-before that question. Answers how many are deleted now: without `purge` those in the trash before count, but
-not one whose purge began, nor one that was gone or overtaken when its delete came. -/
+`purge` those already in the trash too, unless `onlyIf` says no. The time up to which tokens end, and before
+which a disk must have been made, is of before the list. Answers how many are deleted now: without `purge` those in the trash before count, but
+not one whose purge began, nor one that was gone or overtaken when its delete came. A purge that a disk
+refuses as overtaken fails. -/
 def destroyFileSystemWorkspace (call : Json) : Prog Json := do
   let server ← Prog.effect "fileSystemServer"
   let some now := (← Prog.effect "Date.now").getInt?.toOption
@@ -834,7 +836,9 @@ def destroyFileSystemWorkspace (call : Json) : Prog Json := do
     let _ ← Prog.effect "new FileSystemDisk" [server, id]
     let destroyed ← Prog.effect "new FileSystemDisk(server, id).destroy"
       [Json.mkObj (((["purge", "fence"].map fun name => (name, field options name)).filter
-        fun (_, value) => !isUndef value) ++ [("before", toJson (now + 1))])]
+        fun (_, value) => !isUndef value) ++ [("before", toJson (now + 1)), ("madeBefore", toJson (now + 1))])]
+    if isPurge && destroyed == .str "overtaken" then
+      return ← Prog.throwError "Error" s!"disk {str id} is newer than this purge"
     if destroyed == .str "deleted" then deleted := deleted + 1
   return toJson deleted
 
