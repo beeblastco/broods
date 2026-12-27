@@ -168,46 +168,30 @@ export function nodeStatus({
   return live ?? null;
 }
 
-/** A cloud sandbox's live state, from its machines on this stage: the running ones speak first. */
+/** A cloud sandbox's live state, from its machines on this stage; null when none runs or failed. */
 export function sandboxLiveStatus(
   instances: readonly SandboxMachine[],
   now: number,
-): MemberStatus {
+): MemberStatus | null {
+  if (instances.length === 0) {
+    return { color: IDLE_COLOR, label: "Not started", level: "idle" };
+  }
   // The provider suspends a machine past its idle timeout; its row says running until refreshed.
-  const statuses = instances.map((instance) =>
-    LIVE_SANDBOX_STATUSES.has(instance.status) &&
-    now > instance.lastUsedAt + sandboxIdleMs(instance)
-      ? "suspended"
-      : instance.status,
-  );
-  const running = statuses.filter((status) =>
-    LIVE_SANDBOX_STATUSES.has(status),
+  const running = instances.filter(
+    (instance) =>
+      LIVE_SANDBOX_STATUSES.has(instance.status) &&
+      now <= instance.lastUsedAt + sandboxIdleMs(instance),
   ).length;
   if (running > 0) {
     return { color: "bg-success", label: `${running} running`, level: "ok" };
   }
-  const failed = statuses.filter((status) => status === "error").length;
-  if (failed > 0) {
-    return {
-      color: "bg-destructive",
-      label: `${failed} failed`,
-      level: "error",
-    };
-  }
-  const suspended = statuses.filter((status) => status === "suspended").length;
-  if (suspended > 0) {
-    return {
-      color: IDLE_COLOR,
-      label: `${suspended} suspended`,
-      level: "idle",
-    };
-  }
+  const failed = instances.filter(
+    (instance) => instance.status === "error",
+  ).length;
 
-  return {
-    color: IDLE_COLOR,
-    label: statuses.length > 0 ? "Stopping" : "Not started",
-    level: "idle",
-  };
+  return failed > 0
+    ? { color: "bg-destructive", label: `${failed} failed`, level: "error" }
+    : null;
 }
 
 /** A computer's live state; a cloud sandbox reads `sandboxLiveStatus`. */

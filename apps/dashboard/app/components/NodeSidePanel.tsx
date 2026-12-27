@@ -1010,14 +1010,15 @@ function SandboxStatus({
   );
   const status = nodeStatus({
     connectedToAgent: connectedToAgent,
-    live: instances
-      ? sandboxLiveStatus(
+    live:
+      (instances &&
+        sandboxLiveStatus(
           instances.filter(
             (instance) => instance.sandboxConfigId === data.resourceId,
           ),
           now,
-        )
-      : undefined,
+        )) ??
+      undefined,
     nodeType: "sandbox",
   });
 

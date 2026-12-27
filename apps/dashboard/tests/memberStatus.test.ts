@@ -120,7 +120,7 @@ describe("sandboxLiveStatus", () => {
   ): SandboxMachine[] =>
     statuses.map((status) => ({ lastUsedAt: now - 60_000, status: status }));
 
-  test("running machines speak first, then failed, then suspended ones", () => {
+  test("running machines speak first, then failed ones", () => {
     expect(
       sandboxLiveStatus(
         machines("suspended", "running", "error", "running"),
@@ -133,21 +133,22 @@ describe("sandboxLiveStatus", () => {
       level: "error",
     });
     expect(
-      sandboxLiveStatus(machines("suspended", "suspended"), now),
-    ).toMatchObject({ label: "2 suspended", level: "idle" });
-    expect(
       sandboxLiveStatus(machines("suspending", "suspended"), now),
     ).toMatchObject({ label: "1 running" });
   });
 
-  test("a machine past its idle timeout counts as suspended, whatever its row says", () => {
+  test("suspended machines and ones being removed say nothing", () => {
+    expect(sandboxLiveStatus(machines("suspended", "suspended"), now)).toBe(
+      null,
+    );
+    expect(sandboxLiveStatus(machines("terminating"), now)).toBe(null);
+  });
+
+  test("a machine past its idle timeout no longer counts as running, whatever its row says", () => {
     const minute = 60_000;
     const idle = { lastUsedAt: now - 16 * minute, status: "running" as const };
 
-    expect(sandboxLiveStatus([idle], now)).toMatchObject({
-      label: "1 suspended",
-      level: "idle",
-    });
+    expect(sandboxLiveStatus([idle], now)).toBe(null);
     expect(
       sandboxLiveStatus([{ ...idle, idleTimeoutSeconds: 3600 }], now),
     ).toMatchObject({ label: "1 running" });
@@ -156,16 +157,13 @@ describe("sandboxLiveStatus", () => {
         [{ ...idle, idleTimeoutSeconds: 300, lastUsedAt: now - 6 * minute }],
         now,
       ),
-    ).toMatchObject({ label: "1 suspended" });
+    ).toBe(null);
   });
 
-  test("a sandbox with no machine has not started, and a last one going says so", () => {
+  test("a sandbox with no machine has not started", () => {
     expect(sandboxLiveStatus([], now)).toMatchObject({
       label: "Not started",
       level: "idle",
-    });
-    expect(sandboxLiveStatus(machines("terminating"), now)).toMatchObject({
-      label: "Stopping",
     });
   });
 

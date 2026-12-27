@@ -70,7 +70,7 @@ export function SandboxNode({
         data={nodeData}
         icon={<Box className="size-3.5" />}
         // A chip has no empty line to fill: it speaks only once a machine exists.
-        status={instances.length > 0 ? liveStatus : undefined}
+        status={(instances.length > 0 && liveStatus) || undefined}
       />
     );
   }
@@ -87,7 +87,7 @@ export function SandboxNode({
       icon={<Box className="size-3.5" />}
       subtitle={providerLabel(nodeData)}
       featureRows={featureRows}
-      liveStatus={liveStatus}
+      liveStatus={liveStatus ?? undefined}
       statusEnd={lastUsedAt > 0 ? <LastUsed at={lastUsedAt} /> : undefined}
       note={orderSubtitle(
         null,
