@@ -142,8 +142,8 @@ const OBS_REVOKED_CLOSE = {
   code: 4401,
   reason: "Unauthorized; the stage session was revoked",
 };
-// The client redials and loads the list again; a closer would call it complete with rows missing.
-const OBS_INCOMPLETE_CLOSE = { code: 1011, reason: "Trace list incomplete" };
+// Rows are missing or the live feed ended: the client redials and loads the list again.
+const OBS_INCOMPLETE_CLOSE = { code: 1011, reason: "Traces incomplete" };
 const OBS_REVALIDATE_MS = 60_000;
 const obsState = new WeakMap<
   Bun.ServerWebSocket<ObservabilityGatewayData>,
@@ -310,7 +310,7 @@ export async function relayNatsMessages(
         );
         if (isReplaced()) return;
         whole &&= sent;
-        if (!sent && turns?.listing) return closeIncompleteList(socket);
+        if (!sent && turns?.listing) return closeIncompleteTraces(socket);
       } catch {
         continue;
       }
@@ -811,12 +811,12 @@ async function sendBackfill(
               entries: rows,
               more: true,
             },
-            (): number => turns?.historyRoom() ?? OBS_HISTORY_BUFFERED_BYTES,
+            (): number => turns?.historyRoom() ?? OBS_SHED_BUFFERED_BYTES,
             isReplaced,
             OBS_LIST_MAX_WAIT_MS,
           );
           if (isReplaced()) return;
-          if (!sent) return closeIncompleteList(socket);
+          if (!sent) return closeIncompleteTraces(socket);
           turns?.historySent(Buffer.byteLength(JSON.stringify(rows)));
         }
       }
@@ -853,7 +853,7 @@ async function sendBackfill(
     OBS_LIST_MAX_WAIT_MS,
   );
   if (isReplaced()) return;
-  if (!sent && stream === "traces") closeIncompleteList(socket);
+  if (!sent && stream === "traces") closeIncompleteTraces(socket);
   if (turns) turns.listing = false;
 }
 
@@ -1209,7 +1209,6 @@ async function startLiveSubscription(
 class TraceTurns {
   /** Until the closer went: a row lost before it closes the socket. */
   listing = true;
-  replaying = true;
   private historyPending = true;
   private bytesOwed = 0;
   private readonly replayEnd = Promise.withResolvers<void>();
@@ -1221,7 +1220,7 @@ class TraceTurns {
   ): Promise<void> {
     this.historyPending = false;
     this.stall = setTimeout(
-      (): void => closeIncompleteList(socket),
+      (): void => closeIncompleteTraces(socket),
       OBS_LIST_MAX_WAIT_MS,
     );
     await this.replayEnd.promise;
@@ -1250,7 +1249,6 @@ class TraceTurns {
   }
 
   replayed(): void {
-    this.replaying = false;
     this.replayEnd.resolve();
   }
 }
@@ -1266,16 +1264,9 @@ async function* inTurn(
   if (pending > 0) {
     const [ahead, held] = ReadableStream.from<JsMsg>(messages).tee();
     replay = held;
-    void relayNatsMessages(
-      socket,
-      runningTasks(
-        ahead,
-        pending,
-        (): boolean => turns.replaying && isCurrent(),
-      ),
-      "traces",
-      { logsMinLevel: "INFO" },
-    );
+    void relayNatsMessages(socket, runningTasks(ahead, pending), "traces", {
+      logsMinLevel: "INFO",
+    });
   }
   // Counted, because on a busy stage new rows keep the stream's own `pending` above zero.
   let left = pending;
@@ -1289,32 +1280,38 @@ async function* inTurn(
       turns.replayed();
     }
   } finally {
-    if (turns.listing && isCurrent()) closeIncompleteList(socket);
+    if (isCurrent()) closeIncompleteTraces(socket);
   }
 }
 
-function closeIncompleteList(
+function closeIncompleteTraces(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
 ): void {
   socket.close(OBS_INCOMPLETE_CLOSE.code, OBS_INCOMPLETE_CLOSE.reason);
 }
 
-// The rows that show a task in progress, without their cursor: the replay sends them again.
+// The tasks still in progress at the end of the replay, without their cursor: it sends them again.
 async function* runningTasks(
   messages: AsyncIterable<JsMsg>,
   pending: number,
-  isReplaying: () => boolean,
 ): AsyncGenerator<{ data: Uint8Array }> {
+  const running = new Map<string, { data: Uint8Array }>();
   let left = pending;
   for await (const message of messages) {
-    if (!isReplaying()) return;
     const row = parseJson(
       decoder.decode(message.data),
     ) as ObservabilitySpanRow | null;
-    if (row && isRootSpanKind(row.kind) && row.status === "running")
-      yield { data: message.data };
+    if (row && isRootSpanKind(row.kind)) {
+      const key = `${row.traceId}:${row.spanId}`;
+      if (row.status === "running") running.set(key, { data: message.data });
+      else running.delete(key);
+    }
     left -= 1;
-    if (left === 0 || message.info.pending === 0) return;
+    if (left > 0 && message.info.pending > 0) continue;
+    // Before the loop ends: leaving it waits until the replay's own reader is done too.
+    yield* running.values();
+
+    return;
   }
 }
 

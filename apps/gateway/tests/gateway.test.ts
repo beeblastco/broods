@@ -3591,6 +3591,78 @@ test("a consumer that ends after an empty replay closes the socket while Tempo i
   }
 });
 
+test("a live feed that ends with a row still waiting closes the socket, also after the list", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const search = Promise.withResolvers<Response>();
+  globalThis.fetch = (() => search.promise) as unknown as typeof fetch;
+  const live = liveTraceStream(["r1"], 1);
+  const { socket, sent } = observabilitySocket();
+  let buffered = 0;
+  socket.getBufferedAmount = (): number => buffered;
+  const closed: Array<number | undefined> = [];
+  socket.close = (code?: number): void => void closed.push(code);
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      live.nats,
+    );
+    await waitForCondition(() => sent.some(({ type }) => type === "span"));
+    buffered = 300 * 1024;
+    live.publish("waiting");
+    await Bun.sleep(20);
+    live.end();
+    search.resolve(json({ traces: [] }));
+
+    await waitForCondition(() => closed.length > 0);
+    expect(closed).toEqual([1011]);
+    expect(sent.at(-1)).toMatchObject({ entry: { traceId: "waiting" } });
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
+test("a page of older traces gets through while live rows keep the buffer half full", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = tempoFetch(tempoSearchHits(3));
+  const { socket, sent } = observabilitySocket();
+  socket.getBufferedAmount = (): number => 400 * 1024;
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "traces",
+        backfill: 10,
+        historyOnly: true,
+      }),
+      idleNats,
+    );
+    await waitForCondition(() => sent.length === 5);
+    expect(sent.map((message) => message.more ?? false)).toEqual([
+      false,
+      true,
+      true,
+      true,
+      false,
+    ]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
 test("a list whose replay is empty closes once the client has read its history", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
@@ -3705,11 +3777,17 @@ test("a running task passes the history traces a slow client has not read yet", 
     await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
-      liveTraceStream([{ traceId: "open", kind: "task", status: "running" }])
-        .nats,
+      liveTraceStream([
+        { traceId: "done", spanId: "root", kind: "task", status: "running" },
+        { traceId: "open", spanId: "root", kind: "task", status: "running" },
+        { traceId: "done", spanId: "root", kind: "task", status: "ok" },
+      ]).nats,
     );
     await waitForCondition(() => sent.length === 2);
-    expect(sent.map((message) => message.type)).toEqual(["ready", "span"]);
+    await settleMicrotasks();
+    expect(sent.slice(1).map((message) => message.entry)).toEqual([
+      expect.objectContaining({ traceId: "open", status: "running" }),
+    ]);
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;
@@ -5465,9 +5543,11 @@ function liveTraceStream(
 ): {
   nats: () => Promise<NatsConnection>;
   publish: (row: string | Partial<ObservabilitySpanRow>) => void;
+  end: () => void;
 } {
   const encoder = new TextEncoder();
   const rows = [...published];
+  let ended = false;
   let pulls = 0;
   const nats = async (): Promise<NatsConnection> => {
     let start = 1;
@@ -5487,6 +5567,7 @@ function liveTraceStream(
                 return;
               }
               if (seq > rows.length) {
+                if (ended) return;
                 await Promise.resolve();
                 await new Promise((resolve) => setTimeout(resolve, 5));
                 continue;
@@ -5524,6 +5605,9 @@ function liveTraceStream(
   return {
     nats: nats,
     publish: (traceId): void => void rows.push(traceId),
+    end: (): void => {
+      ended = true;
+    },
   };
 }
 
