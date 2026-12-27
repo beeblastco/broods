@@ -2636,6 +2636,52 @@ describe("createSandboxExecutor", () => {
     expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: "ResourceNotFoundException", message: "MicroVM does not exist" },
+    { name: "AccessDeniedException", message: "Role not found" },
+  ])(
+    "starts a new conversation only when AWS says the machine is gone: $name",
+    async ({ name, message }): Promise<void> => {
+      const { openAiSdkHarnessSession } =
+        await import("../src/harness/ai-sdk-harness/session.ts");
+      const { createSandboxExecutor } =
+        await import("../src/harness/sandbox/index.ts");
+      storedSandboxExternalId = "microvm-gone";
+      microvmGetResponses = [Object.assign(new Error(message), { name: name })];
+      const executor = createSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+      }) as import("../src/harness/sandbox/microvm-executor.ts").MicrovmSandboxExecutor;
+      const fresh = mock(async (): Promise<unknown> => ({}));
+
+      const opened = openAiSdkHarnessSession({
+        abortSignal: new AbortController().signal,
+        machine: "lambda:machine",
+        agent: { createSession: async (): Promise<unknown> => ({}) } as never,
+        sandbox: {
+          createSession: fresh,
+          resumeSession: (): Promise<unknown> =>
+            executor.resumeHarnessReservation({
+              reservationKey: "acct:agent:harness",
+            }),
+        } as never,
+        stored: {
+          harnessType: "opencode",
+          sessionId: "native-session",
+          resumeState: { type: "resume-session" } as never,
+          machine: "lambda:machine",
+        },
+        type: "opencode",
+      });
+
+      if (name === "ResourceNotFoundException") await opened;
+      else await expect(opened).rejects.toThrow(message);
+      expect(fresh).toHaveBeenCalledTimes(
+        name === "ResourceNotFoundException" ? 1 : 0,
+      );
+    },
+  );
+
   it("reports a missing reserved MicroVM as absent during status refresh", async () => {
     storedSandboxExternalId = "microvm-missing";
     microvmGetResponses = [

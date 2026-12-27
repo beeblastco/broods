@@ -285,7 +285,15 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         "no reserved MicroVM for this Harness session",
       );
     }
-    const reservation = await this.#reconnect(microvmId);
+    const reservation = await this.#reconnect(microvmId).catch(
+      (error: unknown): never => {
+        // The caller starts a new conversation on this class, so only AWS's own answer counts.
+        throw error instanceof Error &&
+          error.name === "ResourceNotFoundException"
+          ? new MicrovmGoneError(error.message, { cause: error })
+          : error;
+      },
+    );
     await this.#runLifecycle(
       reservation.microvmId,
       reservation.endpoint,

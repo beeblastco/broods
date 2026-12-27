@@ -1755,6 +1755,46 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(storedSandboxExternalId).toBe("sbx_stored");
   });
 
+  it("gives up on a status the host does not answer in time", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const asked = Promise.withResolvers<void>();
+    globalThis.fetch = ((): Promise<Response> => {
+      asked.resolve();
+
+      return new Promise((): void => {});
+    }) as unknown as typeof fetch;
+    jest.useFakeTimers();
+    const info = executor
+      .getInstanceInfo({ namespace: NS })
+      .catch((error: unknown): unknown => error);
+    await asked.promise;
+    jest.advanceTimersByTime(60_000);
+    jest.useRealTimers();
+
+    expect(String(await info)).toContain("did not answer for sandbox");
+  });
+
+  it("keeps a sandbox when a proxy answers 404 with a page instead of the host", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    globalThis.fetch = (async (): Promise<Response> =>
+      new Response("<h1>Tunnel not found</h1>", {
+        status: 404,
+      })) as unknown as typeof fetch;
+
+    await expect(executor.release({ namespace: NS })).rejects.toThrow("JSON");
+    expect(storedSandboxExternalId).toBe("sbx_stored");
+  });
+
   it.each([
     { status: 500, state: null },
     { status: 404, state: "terminating" },

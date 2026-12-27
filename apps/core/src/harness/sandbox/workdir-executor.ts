@@ -436,7 +436,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const externalId = await this.#reservedId(request);
     if (!externalId) return null;
     try {
-      const sandbox = await this.#client.sandboxes.get(externalId);
+      const sandbox = await this.#lookUp(externalId);
       const state = mapWorkdirState(sandbox.state);
 
       return {
