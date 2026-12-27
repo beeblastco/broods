@@ -1,4 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace-base";
 import * as actualAi from "ai";
 import type { StoredConversationEntry } from "../src/harness/session.ts";
 import * as actualS3 from "../src/shared/s3.ts";
@@ -19,6 +25,7 @@ const SHARED = workspaceNamespace(ACCOUNT, WORKSPACE);
 const TARGET = { bucket: "bucket", prefix: `${SHARED}/` };
 const WS = { namespace: SHARED, workspaceId: WORKSPACE };
 
+const exporter = new InMemorySpanExporter();
 const objects = new Map<string, string>();
 const rows = new Map<string, { cursor: string; event: unknown }[]>();
 const prompts: string[] = [];
@@ -137,6 +144,13 @@ async function dream(conversationKeys: string[]): Promise<DreamOutcome> {
 }
 
 beforeEach((): void => {
+  trace.disable();
+  trace.setGlobalTracerProvider(
+    new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    }),
+  );
+  exporter.reset();
   objects.clear();
   rows.clear();
   prompts.length = 0;
@@ -175,6 +189,7 @@ beforeEach((): void => {
 });
 
 afterAll((): void => {
+  trace.disable();
   process.env = { ...ORIGINAL_ENV };
   resetStorageForTests();
 });
@@ -210,6 +225,28 @@ describe("a dream", () => {
       inputTokens: 10,
       changes: [{ kind: "fixed", note: "Returns are 30 days, not 14." }],
     });
+    const spans = exporter.getFinishedSpans();
+    expect(spans.map(({ name }) => name)).toEqual([
+      "model.step",
+      "phase.dream.fixed",
+      "agent.dream",
+    ]);
+    expect(new Set(spans.map((span) => span.spanContext().traceId)).size).toBe(
+      1,
+    );
+    expect(spans[0]?.attributes).toMatchObject({ "model.input_tokens": 10 });
+    expect(spans[1]?.attributes["dream.change"]).toBe(
+      "Returns are 30 days, not 14.",
+    );
+    expect(spans[2]?.attributes).toMatchObject({
+      agent_id: AGENT,
+      conversation_key: `acct:${ACCOUNT}:agent:${AGENT}:dream:dream-1`,
+      "task.input": "Dream: 1 chat read, 1 fixed",
+      "model.id": "gpt-test",
+    });
+    expect(
+      JSON.stringify(spans.map(({ attributes }) => attributes)),
+    ).not.toContain("since December");
     expect(objects.get(key("returns.md"))).toContain("Returns take 30 days.");
     expect(objects.get(key("MEMORY.md"))).toBe(
       "# Memory Index\n- [Returns](returns.md) — 30 days\n",
@@ -261,6 +298,10 @@ describe("a dream", () => {
     const outcome = await dream([chat("a", [["user", "hi"]])]);
 
     expect(prompts).toHaveLength(2);
+    const root = exporter
+      .getFinishedSpans()
+      .find(({ name }) => name === "agent.dream");
+    expect(root?.status.code).toBe(SpanStatusCode.ERROR);
     expect(outcome.status).toBe("failed");
     expect(outcome.inputTokens).toBe(20);
     expect(objects.size).toBe(0);

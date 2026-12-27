@@ -277,6 +277,7 @@ describe("task list line", () => {
     expect(channelOf("acct:a:agent:b:tg:7495331456")).toBe("Telegram");
     expect(channelOf("gh:owner/repo:pr:1")).toBe("GitHub");
     expect(channelOf("slack:T1:C1")).toBe("Slack");
+    expect(channelOf("acct:a:agent:b:dream:d1")).toBe("Dream");
     expect(channelOf("my-session")).toBe("API");
     expect(channelOf(undefined)).toBe("API");
     expect(taskChannel({ ...task, kind: "cron" })).toBe("Cron");

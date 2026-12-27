@@ -387,6 +387,7 @@ const CHANNEL_PREFIXES: ReadonlyArray<{ label: string; prefix: string }> = [
   { prefix: "messenger:", label: "Messenger" },
   { prefix: "whatsapp:", label: "WhatsApp" },
   { prefix: "cron:", label: "Cron" },
+  { prefix: "dream:", label: "Dream" },
 ];
 
 const STATUS_ALIASES: Readonly<Record<string, SpanStatus>> = {
@@ -1644,7 +1645,9 @@ function axisLabel(ms: number): string {
 function canContinue(group: SpanGroup): boolean {
   return (
     (group.root.kind === "task" || group.root.kind === "cron") &&
-    group.status === "error"
+    group.status === "error" &&
+    // A dream has no chat to continue: the next night reads what this one did not.
+    taskChannel(group.root) !== "Dream"
   );
 }
 

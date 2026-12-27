@@ -43,7 +43,7 @@ export const support = defineAgent({
 });
 ```
 
-The same switch is on the agent's Details tab in the dashboard. Nobody has to approve anything. Under the switch you see what the last dream changed and what it cost, and **Undo last dream** puts the memory back. From a terminal:
+The same switch is on the agent's Details tab in the dashboard. Nobody has to approve anything. Every dream is a trace like any other run: **See more** under the switch opens Tracing with this agent's dreams, and each one shows what it changed and what it cost. **Undo last dream** puts the memory back. From a terminal:
 
 ```bash
 broods dreams start support   # dream now, also with the switch off

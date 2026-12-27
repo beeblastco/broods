@@ -1,46 +1,44 @@
 "use client";
 
-import {
-  ExpandBlock,
-  ToggleRow,
-} from "@/app/components/side-panel/ConfigControls";
+import { PageLink } from "@/app/components/EmptyState";
+import { ToggleRow } from "@/app/components/side-panel/ConfigControls";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { toErrorMessage } from "@/app/lib/errors";
 import { formatDateTime } from "@/app/lib/formatTime";
-import { formatUsd } from "@/app/lib/modelCost";
+import {
+  agentTokenValue,
+  withField,
+  type AgentName,
+} from "@/app/lib/queryTokens";
 import { api } from "@broods/convex/_generated/api";
-import type { Id } from "@broods/convex/_generated/dataModel";
+import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useAction, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { useId, useState } from "react";
+import { useState } from "react";
 
 type Dream = NonNullable<FunctionReturnType<typeof api.agent.dreams.latest>>;
-type ChangeKind = Dream["changes"][number]["kind"];
 
-const CHANGE_LABELS: Record<ChangeKind, string> = {
-  learned: "Learned",
-  fixed: "Fixed",
-  merged: "Merged",
-  removed: "Removed",
-};
-
-/** The dreaming switch and, once a night has run, what it changed and the way back. */
+/** The dreaming switch and, once a night has run, the way to its traces and the way back. */
 export function DreamingSection({
-  configId,
+  agentConfig,
   enabled,
   hasWorkspace,
   locked,
   onToggle,
+  projectId,
 }: {
-  configId: Id<"agentConfigs">;
+  agentConfig: Pick<Doc<"agentConfigs">, "_id" | "name">;
   enabled: boolean;
   hasWorkspace: boolean;
   locked: boolean;
   onToggle: (enabled: boolean) => void;
+  projectId: Id<"projects">;
 }): React.JSX.Element {
   const { canWrite } = useOrgRole();
-  const dream = useQuery(api.agent.dreams.latest, { configId: configId });
+  const dream = useQuery(api.agent.dreams.latest, {
+    configId: agentConfig._id,
+  });
 
   return (
     <div className="flex flex-col gap-2">
@@ -60,8 +58,12 @@ export function DreamingSection({
         <LastDream
           key={dream.dreamId}
           canWrite={canWrite}
-          configId={configId}
+          configId={agentConfig._id}
           dream={dream}
+          tracesHref={dreamTracesHref(projectId, {
+            id: dream.agentId,
+            name: agentConfig.name,
+          })}
         />
       )}
     </div>
@@ -72,16 +74,16 @@ function LastDream({
   canWrite,
   configId,
   dream,
+  tracesHref,
 }: {
   canWrite: boolean;
   configId: Id<"agentConfigs">;
   dream: Dream;
+  tracesHref: string;
 }): React.JSX.Element {
   const undo = useAction(api.agent.dreams.undo);
-  const [open, setOpen] = useState(false);
   const [undoing, setUndoing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const listId = useId();
 
   function handleUndo(): void {
     setError(null);
@@ -93,60 +95,30 @@ function LastDream({
 
   return (
     <>
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-sm text-muted-foreground">{dreamSummary(dream)}</p>
-        {(dream.changes.length > 0 || dream.canUndo) && (
-          <Button
-            variant="link"
-            size="xs"
-            className="shrink-0 cursor-pointer"
-            aria-expanded={open}
-            aria-controls={listId}
-            onClick={() => setOpen(!open)}
-          >
-            {open ? "Hide" : "See what changed"}
-          </Button>
-        )}
+      <div className="flex items-start justify-between gap-3 text-sm">
+        <p className="text-muted-foreground">{dreamSummary(dream)}</p>
+        <span className="shrink-0">
+          <PageLink href={tracesHref}>See more</PageLink>
+        </span>
       </div>
       {dream.error && (
         <p className="text-sm break-words text-destructive">{dream.error}</p>
       )}
-      {open && (
-        <ExpandBlock>
-          <ul id={listId} className="flex flex-col gap-1.5 text-sm">
-            {dream.changes.map(({ kind, note }) => (
-              <li key={`${kind}:${note}`} className="flex gap-2">
-                <span className="w-16 shrink-0 font-medium">
-                  {CHANGE_LABELS[kind]}
-                </span>
-                <span className="min-w-0 break-words">{note}</span>
-              </li>
-            ))}
-          </ul>
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-sm text-muted-foreground">
-              {dream.costUsd === undefined
-                ? "On your model key"
-                : `Cost ${formatUsd(dream.costUsd)}, on your model key`}
-            </span>
-            {dream.canUndo && canWrite && (
-              <Button
-                size="sm"
-                variant="outline"
-                className={undoing ? "cursor-not-allowed" : "cursor-pointer"}
-                disabled={undoing}
-                onClick={handleUndo}
-              >
-                {undoing ? "Undoing…" : "Undo last dream"}
-              </Button>
-            )}
-          </div>
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
-        </ExpandBlock>
+      {dream.canUndo && canWrite && (
+        <Button
+          size="sm"
+          variant="outline"
+          className={undoing ? "cursor-not-allowed" : "cursor-pointer"}
+          disabled={undoing}
+          onClick={handleUndo}
+        >
+          {undoing ? "Undoing…" : "Undo last dream"}
+        </Button>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
       )}
     </>
   );
@@ -157,17 +129,24 @@ function dreamSummary(dream: Dream): string {
   if (dream.status === "running") return `${when}: dreaming now`;
   if (dream.status === "failed") return `${when}: did not finish`;
   const chats = `${dream.chatsRead} ${dream.chatsRead === 1 ? "chat" : "chats"} read`;
-  const counts = (Object.keys(CHANGE_LABELS) as ChangeKind[]).flatMap(
-    (kind): string[] => {
-      const count = dream.changes.filter((change) => change.kind === kind);
-
-      return count.length > 0 ? [`${count.length} ${kind}`] : [];
-    },
-  );
+  const { length } = dream.changes;
 
   return [
     `${when}: ${chats}`,
-    ...(counts.length > 0 ? counts : ["nothing to change"]),
+    length === 0
+      ? "nothing to change"
+      : `${length} ${length === 1 ? "change" : "changes"}`,
     ...(dream.undoneAt ? ["undone"] : []),
   ].join(", ");
+}
+
+// Tracing opens on the last hour; dreams run once a night and are kept for 30 days.
+function dreamTracesHref(projectId: Id<"projects">, agent: AgentName): string {
+  const search = new URLSearchParams({
+    tab: "tracing",
+    range: "30d",
+    q: withField("channel:dream", "agent", agentTokenValue(agent, [agent])),
+  });
+
+  return `/${projectId}/dashboard?${search.toString()}`;
 }

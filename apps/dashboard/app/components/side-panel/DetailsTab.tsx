@@ -720,11 +720,12 @@ export function DetailsTab({
         )}
       </div>
 
-      {agentConfig && onUpdateDreaming && (
+      {agentConfig && projectId && onUpdateDreaming && (
         <>
           <Separator />
           <DreamingSection
-            configId={agentConfig._id}
+            agentConfig={agentConfig}
+            projectId={projectId}
             enabled={agentConfig.extraConfig?.dreaming === true}
             hasWorkspace={
               (agentConfig.extraConfig?.workspaces?.length ?? 0) > 0

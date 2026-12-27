@@ -20,7 +20,9 @@ import {
   logInfo,
   logWarn,
   redactSensitiveText,
+  redactSerialized,
 } from "../shared/log.ts";
+import { runWithObservabilityScope } from "../shared/otel.ts";
 import { parseAccountAgentScopedKey } from "../shared/runtime-keys.ts";
 import {
   deleteS3Object,
@@ -38,6 +40,12 @@ import {
   workspaceNamespace,
   type ResolvedWorkspace,
 } from "../shared/workspaces.ts";
+import {
+  publishSpan,
+  recordTaskUsage,
+  sessionObservabilityScope,
+  startRunRoot,
+} from "./harness.ts";
 import type { ReentryTarget } from "./integrations.ts";
 import { admitRun, planRefusalResponse } from "./plan-limits.ts";
 import {
@@ -49,6 +57,8 @@ import {
   providerOptionsFromModelConfig,
   resolveConfiguredModel,
 } from "./provider.ts";
+import { createRunFinalizer } from "./run-finalizer.ts";
+import type { RunSpanTracker } from "./run-spans.ts";
 import {
   resolveS3ReadTarget,
   workspaceReadContext,
@@ -67,14 +77,19 @@ import {
   memorySlug,
 } from "./tools/memory.tool.ts";
 import {
-  addUsageTokenTotals,
+  createSandboxCpuLedger,
+  createStepTimingTracker,
+  createTaskTotals,
   extractCacheWriteTokens,
+  modelTokenAttributes,
   usageTokenTotals,
-  type UsageTokenTotals,
+  type TaskTotals,
 } from "./usage-metering.ts";
 
 export const DREAMS_PATH = "/v1/dreams";
 
+// The dashboard finds dreams by their conversation key; this only names the root span.
+const DREAM_SPAN = "agent.dream";
 const DREAM_TIMEOUT_MS = 30 * 60 * 1000;
 // Dreams run outside the worker queue, so their own small cap keeps them from filling the pod.
 const MAX_DREAMS = 2;
@@ -231,6 +246,11 @@ interface MemoryEdit {
   line: string | undefined;
 }
 
+interface DreamModel {
+  provider: string;
+  id: string;
+}
+
 type Ask = (instructions: string, prompt: string) => Promise<string>;
 
 let running = 0;
@@ -289,93 +309,112 @@ export async function runDream(
   loadTarget: LoadTarget,
 ): Promise<void> {
   const startedAt = Date.now();
-  const abortSignal = AbortSignal.timeout(DREAM_TIMEOUT_MS);
-  const changes: DreamChanges = [];
-  let promptChars = 0;
-  let usage = usageTokenTotals(undefined);
-  let model: { provider: string; id: string } | undefined;
-  let modelCalls = 0;
-  let chatsRead = 0;
-  let error: string | undefined;
-  let endpointId: string | undefined;
-
-  try {
-    const { folders, reason } = await loadFolders(dream, loadTarget);
-    if (reason) throw new Error(reason);
-    for (const folder of folders) {
-      const [{ session }] = folder.chats as [DreamChat];
-      endpointId ??= session.endpointId;
-      const call = modelCall(
-        session.agentConfig,
-        dream.accountId,
-        abortSignal,
-        (spent, provider, id): void => {
-          usage = addUsageTokenTotals(usage, spent);
-          model = { provider: provider, id: id };
-          modelCalls += 1;
-        },
-      );
-      const ask: Ask = async (instructions, prompt): Promise<string> => {
-        promptChars += prompt.length;
-        if (promptChars > PROMPT_CHARS) throw new Error(PROMPT_LIMIT_ERROR);
-
-        return await call(instructions, prompt);
-      };
-      try {
-        await dreamFolder(folder, ask, dream.dreamId, changes);
-        chatsRead += folder.chats.length;
-      } catch (cause) {
-        error = toErrorMessage(cause);
-        logError("Dream failed for one memory folder", {
-          accountId: dream.accountId,
-          agentId: dream.agentId,
-          dreamId: dream.dreamId,
-          error: error,
-        });
-      }
-    }
-  } catch (cause) {
-    error = toErrorMessage(cause);
-    logWarn("Dream read nothing", {
-      accountId: dream.accountId,
-      agentId: dream.agentId,
+  const { folders, reason, source } = await loadFolders(dream, loadTarget);
+  if (!source) {
+    await getStorage().dreams.finish({
+      ...EMPTY_OUTCOME,
       dreamId: dream.dreamId,
-      error: error,
+      error: reason ?? NOT_LOADED_ERROR,
     });
-  }
 
-  // One failing folder must not make the others pay again; out of time, the rest goes unread.
-  const status =
-    (chatsRead > 0 || !error) && !abortSignal.aborted ? "completed" : "failed";
-  await getStorage().dreams.finish({
-    dreamId: dream.dreamId,
-    status: status,
-    chatsRead: chatsRead,
-    changes: changes,
-    ...(model ? { modelProvider: model.provider, modelId: model.id } : {}),
-    inputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
-    cachedInputTokens: usage.cachedInputTokens,
-    cacheWriteTokens: usage.cacheWriteTokens,
-    ...(error ? { error: error } : {}),
-  });
-  if (!model) return;
-  await recordDreamUsage(dream, {
-    endpointId: endpointId,
-    model: model,
-    modelCalls: modelCalls,
-    startedAt: startedAt,
-    status: status,
-    usage: usage,
-  });
-  logInfo("Dream finished", {
+    return;
+  }
+  // A dream is a run of its own: its trace and usage never join the chats it read.
+  const session = new Session({
+    eventId: `dream:${dream.dreamId}`,
+    conversationKey: `acct:${dream.accountId}:agent:${dream.agentId}:dream:${dream.dreamId}`,
     accountId: dream.accountId,
     agentId: dream.agentId,
-    dreamId: dream.dreamId,
-    chatsRead: chatsRead,
-    changes: changes.length,
-    durationMs: Date.now() - startedAt,
+    agentConfig: source.agentConfig,
+    endpointId: source.endpointId,
+    projectSlug: source.projectSlug,
+    stageSlug: source.stageSlug,
   });
+  const root = startRunRoot(session, DREAM_SPAN, startedAt);
+  const secretValues = session.secretValues();
+  await runWithObservabilityScope(
+    async (): Promise<void> => {
+      const outcome = await rewriteFolders(dream, folders, root.spans);
+      const error = reason ?? outcome.error;
+      const status = reason ? "failed" : outcome.status;
+      const tokens = usageTokenTotals(outcome.totals.usage());
+      await getStorage().dreams.finish({
+        dreamId: dream.dreamId,
+        status: status,
+        chatsRead: outcome.chatsRead,
+        changes: outcome.changes,
+        ...(outcome.model
+          ? {
+              modelProvider: outcome.model.provider,
+              modelId: outcome.model.id,
+            }
+          : {}),
+        inputTokens: tokens.inputTokens,
+        outputTokens: tokens.outputTokens,
+        cachedInputTokens: tokens.cachedInputTokens,
+        cacheWriteTokens: outcome.totals.cacheWriteTokens(),
+        ...(error ? { error: error } : {}),
+      });
+      logInfo("Dream finished", {
+        dreamId: dream.dreamId,
+        status: status,
+        chatsRead: outcome.chatsRead,
+        changes: outcome.changes.length,
+        durationMs: Date.now() - startedAt,
+        ...(error ? { error: error } : {}),
+      });
+      const serialize = (value: unknown): string =>
+        redactSerialized(value, secretValues, TOOL_OUTPUT_CHARS);
+      const summary = dreamSummary(outcome.chatsRead, outcome.changes);
+      const { provider, id } = outcome.model ?? {
+        provider: "unknown",
+        id: "unknown",
+      };
+      await createRunFinalizer({
+        session: session,
+        root: {
+          span: root.span,
+          traceId: root.traceId,
+          spanId: root.spanId,
+          name: DREAM_SPAN,
+          kind: "task",
+          startTimeMs: startedAt,
+        },
+        rootAttributes: (): Record<string, string> => ({
+          "task.id": session.eventId,
+          "task.input": summary,
+          "model.provider": provider,
+          "model.id": id,
+        }),
+        modelProvider: provider,
+        modelId: id,
+        taskInput: summary,
+        serialize: serialize,
+        spans: root.spans,
+        stepTiming: createStepTimingTracker(serialize),
+        taskTotals: outcome.totals,
+        sandboxCpu: createSandboxCpuLedger(),
+        openWork: async () => ({ questions: [] }),
+        publish: publishSpan,
+        recordUsage: async (usage): Promise<void> => {
+          if (outcome.model) await recordTaskUsage(usage);
+        },
+        release: (): void => {},
+        restoreObservabilityContext: (): void => {},
+      }).finalize(
+        status,
+        0,
+        Date.now() - startedAt,
+        error ? new Error(error) : undefined,
+      );
+    },
+    {
+      ...sessionObservabilityScope(session),
+      traceId: root.traceId,
+      otelContext: root.otelContext,
+      secretValues: secretValues,
+    },
+  );
 }
 
 /** Puts each file back unless something changed it since, so a newer memory is never lost. */
@@ -577,6 +616,17 @@ async function dreamFolder(
   );
 }
 
+function dreamSummary(chatsRead: number, changes: DreamChanges): string {
+  const counts = Map.groupBy(changes, ({ kind }) => kind);
+
+  return [
+    `Dream: ${chatsRead} ${chatsRead === 1 ? "chat" : "chats"} read`,
+    ...(changes.length > 0
+      ? [...counts].map(([kind, { length }]) => `${length} ${kind}`)
+      : ["nothing to change"]),
+  ].join(", ");
+}
+
 // A model that wraps its JSON in prose still parses; one that breaks it gets a second try.
 async function askForEdits(ask: Ask, prompt: string): Promise<DreamEdits> {
   let problem = "";
@@ -643,10 +693,11 @@ function indexedFile(line: string): string | undefined {
 async function loadFolders(
   dream: Dream,
   loadTarget: LoadTarget,
-): Promise<{ folders: MemoryFolder[]; reason?: string }> {
+): Promise<{ folders: MemoryFolder[]; reason?: string; source?: Session }> {
   const since = new Date(dream.since - WINDOW_OVERLAP_MS).toISOString();
   const folders = new Map<string, MemoryFolder>();
   let sawFolder = false;
+  let source: Session | undefined;
   let failedLoads = 0;
   let chars = 0;
   const chats = await mapLimited(
@@ -656,6 +707,7 @@ async function loadFolders(
       try {
         const session = await chatSession(dream, key, loadTarget);
         if (!session) return null;
+        source ??= session;
         const { entries, workspace } = await session.dreamSource(since);
         if (!workspace) return null;
         sawFolder = true;
@@ -698,10 +750,11 @@ async function loadFolders(
 
   // Chats that hold nothing a dream may read are done with, not read again every night.
   if (folders.size > 0 || (sawFolder && failedLoads === 0))
-    return { folders: [...folders.values()] };
+    return { folders: [...folders.values()], source: source };
 
   return {
     folders: [],
+    source: source,
     reason: failedLoads > 0 ? NOT_LOADED_ERROR : NO_MEMORY_ERROR,
   };
 }
@@ -849,12 +902,18 @@ function modelCall(
   agentConfig: AgentConfig,
   accountId: string,
   abortSignal: AbortSignal,
-  onUsage: (usage: UsageTokenTotals, provider: string, id: string) => void,
+  spans: RunSpanTracker,
+  totals: TaskTotals,
+  nextStep: () => number,
+  onModel: (model: DreamModel) => void,
 ): Ask {
   const configured = resolveConfiguredModel(agentConfig, accountId);
   const providerOptions = providerOptionsFromModelConfig(agentConfig);
 
   return async (instructions, prompt): Promise<string> => {
+    const step = spans.late("model.step", Date.now(), {
+      "agent.step_number": nextStep(),
+    });
     const answer = await generateText({
       ...modelSettingsFromModelConfig(agentConfig),
       // The agent's cap is for chat answers; a cut JSON reply is a lost night.
@@ -869,20 +928,31 @@ function modelCall(
         recordOutputs: false,
       },
       ...(providerOptions ? { providerOptions: providerOptions as never } : {}),
+    }).catch((cause: unknown): never => {
+      spans.close(
+        step,
+        Date.now(),
+        "error",
+        {},
+        redactSensitiveText(toErrorMessage(cause)),
+      );
+      throw cause;
     });
     const spent = usageTokenTotals(answer.usage);
-    onUsage(
-      {
-        ...spent,
-        cacheWriteTokens:
-          spent.cacheWriteTokens ||
-          extractCacheWriteTokens(
-            configured.providerName,
-            answer.providerMetadata,
-          ),
-      },
-      configured.providerName,
-      configured.model.modelId,
+    const cacheWriteTokens = totals.addStep(
+      totals.steps(),
+      spent,
+      extractCacheWriteTokens(configured.providerName, answer.providerMetadata),
+    );
+    onModel({
+      provider: configured.providerName,
+      id: configured.model.modelId,
+    });
+    spans.close(
+      step,
+      Date.now(),
+      "ok",
+      modelTokenAttributes({ ...spent, cacheWriteTokens: cacheWriteTokens }),
     );
 
     return answer.text;
@@ -905,41 +975,91 @@ async function readMemoryText(
   }
 }
 
-async function recordDreamUsage(
+// Read again right before the write, so a line an agent added meanwhile is kept.
+async function rewriteFolders(
   dream: Dream,
-  run: {
-    endpointId: string | undefined;
-    model: { provider: string; id: string };
-    modelCalls: number;
-    startedAt: number;
-    status: DreamOutcome["status"];
-    usage: UsageTokenTotals;
-  },
-): Promise<void> {
-  const finishedAt = Date.now();
-  await getStorage().taskUsage.record({
-    accountId: dream.accountId,
-    ...(run.endpointId ? { endpointId: run.endpointId } : {}),
-    agentId: dream.agentId,
-    conversationKey: `acct:${dream.accountId}:agent:${dream.agentId}:dream:${dream.dreamId}`,
-    taskId: `dream:${dream.dreamId}#dream`,
-    modelProvider: run.model.provider,
-    modelId: run.model.id,
-    finishedAt: finishedAt,
-    durationMs: finishedAt - run.startedAt,
-    status: run.status,
-    ...run.usage,
-    runtimeKind: "container",
-    runtimeWallMs: finishedAt - run.startedAt,
-    runtimeMemoryMb: 0,
-    sandboxUsage: [],
-    stepCount: run.modelCalls,
-    toolCallCount: 0,
-    inputPreview: "Dreaming",
-  });
+  folders: MemoryFolder[],
+  spans: RunSpanTracker,
+): Promise<{
+  changes: DreamChanges;
+  chatsRead: number;
+  error?: string;
+  model?: DreamModel;
+  status: DreamOutcome["status"];
+  totals: TaskTotals;
+}> {
+  const abortSignal = AbortSignal.timeout(DREAM_TIMEOUT_MS);
+  const changes: DreamChanges = [];
+  const totals = createTaskTotals();
+  let promptChars = 0;
+  let steps = 0;
+  let model: DreamModel | undefined;
+  let chatsRead = 0;
+  let error: string | undefined;
+
+  for (const folder of folders) {
+    const startedAt = Date.now();
+    const changesBefore = changes.length;
+    try {
+      const [{ session }] = folder.chats as [DreamChat];
+      const call = modelCall(
+        session.agentConfig,
+        dream.accountId,
+        abortSignal,
+        spans,
+        totals,
+        (): number => steps++,
+        (used): void => {
+          model = used;
+        },
+      );
+      const ask: Ask = async (instructions, prompt): Promise<string> => {
+        promptChars += prompt.length;
+        if (promptChars > PROMPT_CHARS) throw new Error(PROMPT_LIMIT_ERROR);
+
+        return await call(instructions, prompt);
+      };
+      await dreamFolder(folder, ask, dream.dreamId, changes);
+      chatsRead += folder.chats.length;
+    } catch (cause) {
+      error = toErrorMessage(cause);
+      logError("Dream failed for one memory folder", {
+        dreamId: dream.dreamId,
+        error: error,
+      });
+    }
+    // A folder that failed halfway still shows what it wrote.
+    for (const { kind, note } of changes.slice(changesBefore)) {
+      const text = redactSensitiveText(
+        note,
+        folder.chats[0]?.session.secretValues(),
+      );
+      spans.phase(
+        `phase.dream.${kind}`,
+        `${kind}: ${text}`,
+        startedAt,
+        Date.now(),
+        {
+          "dream.change": text,
+        },
+      );
+    }
+  }
+
+  // One failing folder must not make the others pay again; out of time, the rest goes unread.
+  return {
+    changes: changes,
+    chatsRead: chatsRead,
+    ...(error ? { error: error } : {}),
+    ...(model ? { model: model } : {}),
+    status:
+      (chatsRead > 0 || !error) && !abortSignal.aborted
+        ? "completed"
+        : "failed",
+    totals: totals,
+  };
 }
 
-// Read again right before the write, so a line an agent added meanwhile is kept.
 async function rewriteIndex(
   target: S3ReadTarget,
   lines: ReadonlyMap<string, string | undefined>,
