@@ -88,7 +88,7 @@ import {
 
 export const DREAMS_PATH = "/v1/dreams";
 
-// The dashboard finds dreams by their conversation key; this only names the root span.
+// The gateway finds stored dreams by the root's `task.kind`; this only names the span.
 const DREAM_SPAN = "agent.dream";
 const DREAM_TIMEOUT_MS = 30 * 60 * 1000;
 // Dreams run outside the worker queue, so their own small cap keeps them from filling the pod.
@@ -334,6 +334,26 @@ export async function runDream(
   const secretValues = session.secretValues();
   await runWithObservabilityScope(
     async (): Promise<void> => {
+      const runningAttributes = {
+        "task.id": session.eventId,
+        "task.input": "Dream: reading chats",
+        "task.kind": "dream",
+      };
+      root.span.setAttributes(runningAttributes);
+      void publishSpan({
+        traceId: root.traceId,
+        spanId: root.spanId,
+        name: DREAM_SPAN,
+        kind: "task",
+        startTimeMs: startedAt,
+        endTimeMs: startedAt,
+        durationMs: 0,
+        status: "running",
+        endpointId: session.endpointId,
+        agentId: session.agentId,
+        conversationKey: session.conversationKey,
+        attributes: runningAttributes,
+      });
       const outcome = await rewriteFolders(dream, folders, root.spans);
       const error = reason ?? outcome.error;
       const status = reason ? "failed" : outcome.status;
@@ -381,7 +401,7 @@ export async function runDream(
           startTimeMs: startedAt,
         },
         rootAttributes: (): Record<string, string> => ({
-          "task.id": session.eventId,
+          ...runningAttributes,
           "task.input": summary,
           "model.provider": provider,
           "model.id": id,

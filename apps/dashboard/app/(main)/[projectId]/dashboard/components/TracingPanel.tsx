@@ -719,6 +719,9 @@ export function TracingPanel({
     rangeMs: rangeMs(range),
     window: timeWindow,
     agentId: namedAgent(filter, agents)?.id,
+    dreams: parseQuery(filter, ["channel"]).fields.some(
+      ({ value }) => value === "dream",
+    ),
   });
 
   const bounds = useMemo(

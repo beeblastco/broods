@@ -82,6 +82,8 @@ export type ObservabilitySubscribeMessage = {
   sandboxId?: string;
   // "traces" only: the backfill searches Tempo for this agent's traces alone.
   agentId?: string;
+  // "traces" only: the backfill searches for dreams alone, which a busy agent's runs would bury.
+  dreams?: true;
   // A reconnect's cursor, the last `seq` it saw: the live stream starts after it, not at the
   // replay window. Sent without `backfill` by a client that kept its entries.
   afterSeq?: string;
@@ -236,6 +238,11 @@ function isSubscribeMessage(msg: Record<string, unknown>): boolean {
     (typeof afterSeq !== "string" ||
       !CURSOR_PATTERN.test(afterSeq) ||
       sandboxId !== undefined)
+  )
+    return false;
+  if (
+    msg["dreams"] !== undefined &&
+    (stream !== "traces" || msg["dreams"] !== true)
   )
     return false;
   const agentId = msg["agentId"];

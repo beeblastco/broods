@@ -242,6 +242,7 @@ describe("a dream", () => {
       agent_id: AGENT,
       conversation_key: `acct:${ACCOUNT}:agent:${AGENT}:dream:dream-1`,
       "task.input": "Dream: 1 chat read, 1 fixed",
+      "task.kind": "dream",
       "model.id": "gpt-test",
     });
     expect(

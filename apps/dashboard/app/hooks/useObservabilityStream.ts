@@ -56,6 +56,8 @@ interface UseObservabilityStreamOptions {
   sandboxId?: string;
   /** Trace history comes from this agent alone; live rows are still every agent's. */
   agentId?: string;
+  /** Trace history comes from dreams alone; live rows are still every run's. */
+  dreams?: boolean;
 }
 
 interface UseObservabilityStreamResult<T> {
@@ -152,6 +154,7 @@ export function useObservabilityStream(
     minLevel,
     sandboxId,
     agentId,
+    dreams = false,
     rangeMs,
     window: timeWindow,
   } = options;
@@ -159,7 +162,7 @@ export function useObservabilityStream(
   // The project id, not its slug (unique per org), and no credential: a renewed ticket
   // reconnects the same stream and keeps its entries.
   const { projectId } = useParams<{ projectId: string }>();
-  const streamScopeKey = `${stream}|${projectId}|${stageSlug ?? ""}|${sandboxId ?? ""}|${minLevel ?? ""}|${agentId ?? ""}`;
+  const streamScopeKey = `${stream}|${projectId}|${stageSlug ?? ""}|${sandboxId ?? ""}|${minLevel ?? ""}|${agentId ?? ""}|${dreams}`;
   const connKey = `${streamScopeKey}|${rangeMs ?? ""}|${timeWindow?.from ?? ""}|${timeWindow?.to ?? ""}`;
 
   const [entries, setEntries] = useState<
@@ -369,6 +372,7 @@ export function useObservabilityStream(
         ...(minLevel ? { minLevel: minLevel } : {}),
         ...(sandboxId ? { sandboxId: sandboxId } : {}),
         ...(agentId ? { agentId: agentId } : {}),
+        ...(dreams ? { dreams: true } : {}),
       };
       socket.send(JSON.stringify(subscribeMsg));
     };
@@ -523,6 +527,7 @@ export function useObservabilityStream(
     minLevel,
     sandboxId,
     agentId,
+    dreams,
     rangeMs,
     timeWindow,
     connKey,
@@ -593,11 +598,12 @@ export function useObservabilityStream(
       range: { from: range.from, to: nextTo },
       ...(minLevel ? { minLevel: minLevel } : {}),
       ...(agentId ? { agentId: agentId } : {}),
+      ...(dreams ? { dreams: true } : {}),
     };
     pendingRangeRef.current = message.range;
     historyErrorRef.current = undefined;
     socket.send(JSON.stringify(message));
-  }, [nextTo, stream, backfill, minLevel, agentId]);
+  }, [nextTo, stream, backfill, minLevel, agentId, dreams]);
 
   const showNew = useCallback((): void => {
     const revealed = pendingRef.current;
