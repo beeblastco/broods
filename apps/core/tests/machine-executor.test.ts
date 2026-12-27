@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+} from "bun:test";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { sealStageSessionTicket } from "@broods/convex/model/stageSessionTicket";
 import {
@@ -116,10 +124,12 @@ beforeEach(() => {
   setStorageForTests(machineStorage());
 });
 
+// A connected socket still looks up its login while it closes, so the storage stays until the end.
+afterAll((): void => resetStorageForTests());
+
 afterEach(async (): Promise<void> => {
   for (const socket of sockets.splice(0)) socket.close();
   for (const server of servers.splice(0)) await server.stop(true);
-  resetStorageForTests();
 });
 
 test("a run round-trips through the daemon socket that claimed the record", async () => {

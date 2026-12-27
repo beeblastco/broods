@@ -104,6 +104,14 @@ private def lookUp (data authorization : Json) : Prog Lookup := do
   let record ← Prog.effect "getStorage().sandboxConfigs.getById" [account, held]
   return { auth := auth, registered := truthy registered, deleted := !truthy record }
 
+/-- Whether the socket closed during the lookup. Its close handler ran then, so the call ends with
+the socket closed without having closed it. -/
+private def closedMeanwhile (call socket : Json) : Prog Bool := do
+  if !Twin.abortedRead call 0 then return false
+  Prog.setChanged "args.0.data.closed" (field (socketData socket) "closed") (toJson true)
+  Prog.setChanged "args.0.readyState" (field (field socket "$fields") "readyState") (toJson (3 : Nat))
+  return true
+
 /-- `revalidate`. `closed` is read as the code read it, after the lookup. The other `socket.data`
 fields are as they stood at entry, so a credential refreshed during the lookup is not modelled. -/
 def revalidate (call : Json) : Prog Json := do
@@ -122,7 +130,7 @@ def revalidate (call : Json) : Prog Json := do
   match looked with
   | none => return undef
   | some found =>
-    if Twin.abortedRead call 0 then return undef
+    if ← closedMeanwhile call socket then return undef
     if !isUndef pinned &&
         same (field found.machine "sandboxConfigId") (field pinned "sandboxConfigId") then
       Prog.setChanged "args.0.data.machine" pinned found.machine
@@ -181,7 +189,7 @@ def refreshCredential (call : Json) : Prog Json := do
     let _ ← Prog.effect "toErrorMessage" [error]
     return undef
   | .ok auth =>
-    if Twin.abortedRead call 0 then return undef
+    if ← closedMeanwhile call socket then return undef
     let ticket :=
       if same (field auth "kind") (toJson "deployment") &&
           same (field (field auth "account") "accountId") (field data "accountId")
