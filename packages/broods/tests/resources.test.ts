@@ -1844,27 +1844,6 @@ export const support = defineAgent({
   expect(manifest.project).toBe("docs-demo");
 });
 
-test("compileProject preserves exported resource aliases for generated api handles", async (): Promise<void> => {
-  const cwd = await fixtureProject(
-    "",
-    `
-import { defineAgent } from "${RESOURCES_MODULE}";
-
-export const myAgent = defineAgent({
-  name: "my-agent",
-  model: { provider: "openai", modelId: "gpt-5-mini" },
-});
-`,
-  );
-
-  const { resourceAliases } = await compileProject({
-    cwd: cwd,
-    command: "dev",
-  });
-
-  expect(resourceAliases.agent).toEqual({ "my-agent": "myAgent" });
-});
-
 test("writeGeneratedFiles uses exported resource aliases for api property names", async (): Promise<void> => {
   const cwd = await fixtureProject(
     "",

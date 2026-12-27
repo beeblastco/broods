@@ -1,6 +1,7 @@
 // Raw counts only: the dashboard prices them at render from `modelPrices/crawl.ts` rates.
 
 import { v, type Infer } from "convex/values";
+import type { FunctionReference } from "convex/server";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { internalMutation, type MutationCtx } from "./_generated/server";
@@ -50,44 +51,51 @@ type RollupCounters = {
 export const pruneExpiredTaskUsage = internalMutation({
   args: {},
   returns: v.number(),
-  handler: async (ctx): Promise<number> => {
-    const cutoff = Date.now() - TASK_USAGE_RETENTION_MS;
-    const rows = await ctx.db
-      .query("taskUsage")
-      .withIndex("by_creation_time", (q) => q.lt("_creationTime", cutoff))
-      .take(TASK_USAGE_PRUNE_BATCH_SIZE);
-    for (const row of rows) await ctx.db.delete(row._id);
-    if (rows.length === TASK_USAGE_PRUNE_BATCH_SIZE) {
-      await ctx.scheduler.runAfter(0, internal.usage.pruneExpiredTaskUsage, {});
-    }
-
-    return rows.length;
-  },
+  handler: async (ctx): Promise<number> =>
+    await pruneBefore(
+      ctx,
+      "taskUsage",
+      Date.now() - TASK_USAGE_RETENTION_MS,
+      internal.usage.pruneExpiredTaskUsage,
+    ),
 });
 
 export const pruneExpiredAgentRunHours = internalMutation({
   args: {},
   returns: v.number(),
-  handler: async (ctx): Promise<number> => {
-    const cutoff = Date.now() - AGENT_RUN_HOURS_RETENTION_MS;
-    const rows = await ctx.db
-      .query("agentRunHours")
-      .withIndex("by_creation_time", (q) => q.lt("_creationTime", cutoff))
-      .take(TASK_USAGE_PRUNE_BATCH_SIZE);
-    for (const row of rows) await ctx.db.delete(row._id);
-    if (rows.length === TASK_USAGE_PRUNE_BATCH_SIZE) {
-      await ctx.scheduler.runAfter(
-        0,
-        internal.usage.pruneExpiredAgentRunHours,
-        {},
-      );
-    }
-
-    return rows.length;
-  },
+  handler: async (ctx): Promise<number> =>
+    await pruneBefore(
+      ctx,
+      "agentRunHours",
+      Date.now() - AGENT_RUN_HOURS_RETENTION_MS,
+      internal.usage.pruneExpiredAgentRunHours,
+    ),
 });
 
-const taskUsageItemFields = {
+async function pruneBefore(
+  ctx: MutationCtx,
+  table: "taskUsage" | "agentRunHours",
+  cutoff: number,
+  self: FunctionReference<
+    "mutation",
+    "internal",
+    Record<string, never>,
+    number
+  >,
+): Promise<number> {
+  const rows = await ctx.db
+    .query(table)
+    .withIndex("by_creation_time", (q) => q.lt("_creationTime", cutoff))
+    .take(TASK_USAGE_PRUNE_BATCH_SIZE);
+  for (const row of rows) await ctx.db.delete(row._id);
+  if (rows.length === TASK_USAGE_PRUNE_BATCH_SIZE) {
+    await ctx.scheduler.runAfter(0, self, {});
+  }
+
+  return rows.length;
+}
+
+const taskUsageItem = v.object({
   endpointId: v.string(),
   agentId: v.string(),
   principalChain: v.optional(v.array(principalLinkValidator)),
@@ -119,12 +127,13 @@ const taskUsageItemFields = {
   stepCount: v.number(),
   toolCallCount: v.number(),
   inputPreview: v.optional(v.string()),
-};
+});
+type TaskUsageItem = Infer<typeof taskUsageItem>;
 
 export const recordTaskUsageBatch = internalMutation({
   args: {
     accountId: v.id("accounts"),
-    items: v.array(v.object(taskUsageItemFields)),
+    items: v.array(taskUsageItem),
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
@@ -174,38 +183,6 @@ async function foldAgentRunHour(
       lastFinishedAt: run.lastFinishedAt,
     });
   }
-}
-
-interface TaskUsageItem {
-  endpointId: string;
-  agentId: string;
-  principalChain?: Infer<typeof principalLinkValidator>[];
-  conversationKey: string;
-  taskId: string;
-  waiting?: boolean;
-  modelProvider: string;
-  modelId: string;
-  finishedAt: number;
-  durationMs: number;
-  status: "completed" | "failed";
-  inputTokens: number;
-  outputTokens: number;
-  reasoningTokens: number;
-  cachedInputTokens: number;
-  cacheWriteTokens: number;
-  totalTokens: number;
-  runtimeKind: string;
-  runtimeWallMs: number;
-  runtimeMemoryMb: number;
-  sandboxUsage: {
-    type: string;
-    role: "agent" | "tool";
-    toolName?: string;
-    cpuUsec: number;
-  }[];
-  stepCount: number;
-  toolCallCount: number;
-  inputPreview?: string;
 }
 
 const USAGE_GRAINS: readonly UsageGrain[] = ["5m", "hour", "day"];
@@ -275,19 +252,22 @@ async function recordAccountTaskUsageItems(
         const grainMs = USAGE_GRAIN_MS[grain];
         const bucketStart = Math.floor(item.finishedAt / grainMs) * grainMs;
         const key = `${item.endpointId}\0${grain}\0${bucketStart}\0${item.modelProvider}\0${item.modelId}`;
+        const counters = {
+          inputTokens: item.inputTokens,
+          outputTokens: item.outputTokens,
+          reasoningTokens: item.reasoningTokens,
+          cachedInputTokens: item.cachedInputTokens,
+          cacheWriteTokens: item.cacheWriteTokens,
+          totalTokens: item.totalTokens,
+          runtimeWallMs: item.runtimeWallMs,
+          agentSandboxCpuUsec: agentSandboxCpuUsec,
+          toolSandboxCpuUsec: toolSandboxCpuUsec,
+          invocations: 1,
+          modelCalls: item.stepCount,
+        };
         const existing = rollupTargets.get(key);
         if (existing) {
-          existing.counters.inputTokens += item.inputTokens;
-          existing.counters.outputTokens += item.outputTokens;
-          existing.counters.reasoningTokens += item.reasoningTokens;
-          existing.counters.cachedInputTokens += item.cachedInputTokens;
-          existing.counters.cacheWriteTokens += item.cacheWriteTokens;
-          existing.counters.totalTokens += item.totalTokens;
-          existing.counters.runtimeWallMs += item.runtimeWallMs;
-          existing.counters.agentSandboxCpuUsec += agentSandboxCpuUsec;
-          existing.counters.toolSandboxCpuUsec += toolSandboxCpuUsec;
-          existing.counters.invocations += 1;
-          existing.counters.modelCalls += item.stepCount;
+          existing.counters = addCounters(existing.counters, counters);
         } else {
           rollupTargets.set(key, {
             endpointId: item.endpointId,
@@ -295,19 +275,7 @@ async function recordAccountTaskUsageItems(
             bucketStart: bucketStart,
             modelProvider: item.modelProvider,
             modelId: item.modelId,
-            counters: {
-              inputTokens: item.inputTokens,
-              outputTokens: item.outputTokens,
-              reasoningTokens: item.reasoningTokens,
-              cachedInputTokens: item.cachedInputTokens,
-              cacheWriteTokens: item.cacheWriteTokens,
-              totalTokens: item.totalTokens,
-              runtimeWallMs: item.runtimeWallMs,
-              agentSandboxCpuUsec: agentSandboxCpuUsec,
-              toolSandboxCpuUsec: toolSandboxCpuUsec,
-              invocations: 1,
-              modelCalls: item.stepCount,
-            },
+            counters: counters,
           });
         }
       }
@@ -436,22 +404,7 @@ async function foldRollupBucket(
 
   if (existing) {
     await ctx.db.patch(existing._id, {
-      inputTokens: existing.inputTokens + target.counters.inputTokens,
-      outputTokens: existing.outputTokens + target.counters.outputTokens,
-      reasoningTokens:
-        existing.reasoningTokens + target.counters.reasoningTokens,
-      cachedInputTokens:
-        existing.cachedInputTokens + target.counters.cachedInputTokens,
-      cacheWriteTokens:
-        existing.cacheWriteTokens + target.counters.cacheWriteTokens,
-      totalTokens: existing.totalTokens + target.counters.totalTokens,
-      runtimeWallMs: existing.runtimeWallMs + target.counters.runtimeWallMs,
-      agentSandboxCpuUsec:
-        existing.agentSandboxCpuUsec + target.counters.agentSandboxCpuUsec,
-      toolSandboxCpuUsec:
-        existing.toolSandboxCpuUsec + target.counters.toolSandboxCpuUsec,
-      invocations: existing.invocations + target.counters.invocations,
-      modelCalls: existing.modelCalls + target.counters.modelCalls,
+      ...addCounters(existing, target.counters),
       updatedAt: Date.now(),
     });
   } else {
@@ -462,18 +415,24 @@ async function foldRollupBucket(
       bucketStart: target.bucketStart,
       modelProvider: target.modelProvider,
       modelId: target.modelId,
-      inputTokens: target.counters.inputTokens,
-      outputTokens: target.counters.outputTokens,
-      reasoningTokens: target.counters.reasoningTokens,
-      cachedInputTokens: target.counters.cachedInputTokens,
-      cacheWriteTokens: target.counters.cacheWriteTokens,
-      totalTokens: target.counters.totalTokens,
-      runtimeWallMs: target.counters.runtimeWallMs,
-      agentSandboxCpuUsec: target.counters.agentSandboxCpuUsec,
-      toolSandboxCpuUsec: target.counters.toolSandboxCpuUsec,
-      invocations: target.counters.invocations,
-      modelCalls: target.counters.modelCalls,
+      ...target.counters,
       updatedAt: Date.now(),
     });
   }
+}
+
+function addCounters(a: RollupCounters, b: RollupCounters): RollupCounters {
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    reasoningTokens: a.reasoningTokens + b.reasoningTokens,
+    cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
+    cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+    runtimeWallMs: a.runtimeWallMs + b.runtimeWallMs,
+    agentSandboxCpuUsec: a.agentSandboxCpuUsec + b.agentSandboxCpuUsec,
+    toolSandboxCpuUsec: a.toolSandboxCpuUsec + b.toolSandboxCpuUsec,
+    invocations: a.invocations + b.invocations,
+    modelCalls: a.modelCalls + b.modelCalls,
+  };
 }

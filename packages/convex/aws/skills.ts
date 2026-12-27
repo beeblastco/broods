@@ -27,7 +27,8 @@ import {
   type StoredSkill,
 } from "../model/skills";
 import { ClientError } from "../model/clientError";
-import { listS3Prefix } from "../model/s3";
+import { listS3Prefix, s3ObjectExists } from "../model/s3";
+import { SKILL_FILE, validateSkillName } from "../model/skillRules";
 
 const SKILL_INPUT = z.looseObject(
   {
@@ -42,7 +43,7 @@ const JSON_SKILL = z.looseObject({
   description: z.string(),
   content: z.string(),
 });
-const SKILL_FILE = z.looseObject({
+const SKILL_FILE_INPUT = z.looseObject({
   path: z.string(),
   contentBase64: z.string(),
 });
@@ -218,6 +219,27 @@ export const list = internalAction({
   },
 });
 
+// Which of these names the account holds a skill under. SKILL.md is written last, so a write that
+// failed part way does not count.
+export const existing = internalAction({
+  args: { accountId: v.id("accounts"), names: v.array(v.string()) },
+  returns: v.array(v.string()),
+  handler: async (_ctx, args): Promise<string[]> => {
+    const held = await Promise.all(
+      args.names.map(async (name): Promise<boolean> => {
+        validateSkillName(name);
+
+        return await s3ObjectExists(
+          skillsBucketName(),
+          `${args.accountId}/${name}/${SKILL_FILE}`,
+        );
+      }),
+    );
+
+    return args.names.filter((_name, index) => held[index]);
+  },
+});
+
 export const get = internalAction({
   args: { accountId: v.id("accounts"), skillName: v.string() },
   returns: v.union(storedSkill, v.null()),
@@ -315,7 +337,7 @@ async function resolveSkillBundleFiles(
         if (!parseOr(configObject, item)) {
           throw new ClientError("Each file must be an object");
         }
-        const candidate = parseOr(SKILL_FILE, item);
+        const candidate = parseOr(SKILL_FILE_INPUT, item);
         if (!candidate) {
           throw new ClientError("Each file requires path and contentBase64");
         }

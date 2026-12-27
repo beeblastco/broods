@@ -72,6 +72,10 @@ export async function handleSkillRoute(
     return json(skill);
   }
   if (req.method === "DELETE") {
+    await ctx.runMutation(internal.cli.sync.forgetSkill, {
+      accountId: accountId,
+      name: name,
+    });
     const deleted = await ctx.runAction(internal.aws.skills.remove, {
       accountId: accountId,
       skillName: name,

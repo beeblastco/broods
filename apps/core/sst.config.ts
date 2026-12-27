@@ -347,6 +347,39 @@ export default $config({
         })
       : null;
 
+    // Deletes without a VersionId only add a delete marker, so old versions need an expiry.
+    const versionCleanupRule = {
+      id: "expire-noncurrent-versions",
+      status: "Enabled",
+      filter: {},
+      noncurrentVersionExpiration: { noncurrentDays: 30 },
+      expiration: { expiredObjectDeleteMarker: true },
+      abortIncompleteMultipartUpload: { daysAfterInitiation: 7 },
+    };
+    const snapshotStagingRule = {
+      id: "expire-snapshot-staging",
+      status: "Enabled",
+      filter: { prefix: "sandbox-snapshots/" },
+      expiration: { days: 1 },
+      noncurrentVersionExpiration: { noncurrentDays: 1 },
+    };
+    for (const [name, bucket, rules] of [
+      [
+        "Filesystem",
+        filesystemBucket,
+        [versionCleanupRule, snapshotStagingRule],
+      ],
+      ["Skills", skillsBucket, [versionCleanupRule]],
+      ["ToolBundles", toolBundlesBucket, [versionCleanupRule]],
+      ["MicrovmArtifacts", microvmArtifactsBucket, [versionCleanupRule]],
+    ] as const) {
+      if (!bucket) continue;
+      new aws.s3.BucketLifecycleConfiguration(`${name}Lifecycle`, {
+        bucket: bucket.name,
+        rules: [...rules],
+      });
+    }
+
     const microvmRoleTrustPolicy = JSON.stringify({
       Version: "2012-10-17",
       Statement: [
@@ -796,30 +829,6 @@ export default $config({
         ],
       }),
     });
-
-    // By last pull, not push: a pushed-long-ago digest a build still pulls survives its untagging.
-    new aws.ecr.LifecyclePolicy(
-      "SandboxImageLifecycle",
-      {
-        repository: sandboxEcr.name,
-        policy: JSON.stringify({
-          rules: [
-            {
-              rulePriority: 1,
-              description: "Expire untagged images not pulled in 30 days",
-              selection: {
-                tagStatus: "untagged",
-                countType: "sinceImagePulled",
-                countUnit: "days",
-                countNumber: 30,
-              },
-              action: { type: "expire" },
-            },
-          ],
-        }),
-      },
-      { retainOnDelete: isProduction },
-    );
 
     // Tenancy mode is immutable, so each mode owns its id and name. Off until AWS allows it (#654).
     const mcpTenantIsolation = parseBooleanEnv("MCP_TENANT_ISOLATION", false);

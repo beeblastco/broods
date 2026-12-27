@@ -21,7 +21,7 @@ export function channelRecordManifestConfig(
   },
 ): Record<string, unknown> {
   const config = parseOr(configObject, record.config, {});
-  const { agentBindings, policyIds, workspaces, ...rest } = config;
+  const { agentBindings, policies, workspaces, ...rest } = config;
 
   return {
     platform: record.platform,
@@ -35,9 +35,9 @@ export function channelRecordManifestConfig(
         : entry;
     }),
     ...rest,
-    ...(Array.isArray(policyIds)
+    ...(Array.isArray(policies)
       ? {
-          policies: policyIds.map((entry) =>
+          policies: policies.map((entry) =>
             typeof entry === "string"
               ? (names.policyNames[entry] ?? entry)
               : entry,
@@ -256,7 +256,7 @@ function resolveChannelRecordRefs(
       agentBindings: agentBindings,
       ...(Array.isArray(policies)
         ? {
-            policyIds: policies.map((entry) =>
+            policies: policies.map((entry) =>
               typeof entry === "string"
                 ? (ids.policyIds[entry] ?? entry)
                 : entry,
