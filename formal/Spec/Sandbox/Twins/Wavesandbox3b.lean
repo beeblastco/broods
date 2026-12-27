@@ -177,6 +177,16 @@ private def conflict (message : String) : Prog Json := do
   let error ← Prog.effect "new ClientError" [toJson message, toJson "conflict"]
   throw error
 
+/-- `connectionFor`: the registry entry of the config's sandbox record, if it has one. -/
+private def connectionFor (call : Json) : Prog Json := do
+  let plane := field (Twin.callArg call 0) "controlPlane"
+  let sandboxConfigId := field plane "sandboxConfigId"
+  if !nonEmpty sandboxConfigId then
+    pure Twin.undefinedJson
+  else
+    let key ← Prog.effect "registryKey" [field plane "accountId", sandboxConfigId]
+    pure ((mapGet (connections call) (str key)).getD Twin.undefinedJson)
+
 /-- `connectedMachine`. -/
 private def connectedMachine (call : Json) : Prog Json := do
   let plane := field (Twin.callArg call 0) "controlPlane"
@@ -184,25 +194,19 @@ private def connectedMachine (call : Json) : Prog Json := do
   if !nonEmpty sandboxConfigId then
     Prog.throwError "Error" "machine sandbox needs a sandbox config record"
   else
-    let key ← Prog.effect "registryKey" [field plane "accountId", sandboxConfigId]
-    match mapGet (connections call) (str key) with
-    | some connection =>
-      let _ ← Prog.effect "assertAgentAllowed" [connection, field plane "agentId"]
-      pure connection
-    | none =>
+    let connection ← Prog.effect "connectionFor" [Twin.callArg call 0]
+    if isUndef connection then
       let name := str (field plane "name")
       conflict
         s!"machine sandbox \"{name}\" is not connected. Run `broods machine {name}` on that computer."
+    else
+      let _ ← Prog.effect "assertAgentAllowed" [connection, field plane "agentId"]
+      pure connection
 
 /-- `isMachineConnected`. -/
 private def isMachineConnected (call : Json) : Prog Json := do
-  let plane := field (Twin.callArg call 0) "controlPlane"
-  let sandboxConfigId := field plane "sandboxConfigId"
-  if !nonEmpty sandboxConfigId then
-    pure (toJson false)
-  else
-    let key ← Prog.effect "registryKey" [field plane "accountId", sandboxConfigId]
-    pure (toJson (mapGet (connections call) (str key)).isSome)
+  let connection ← Prog.effect "connectionFor" [Twin.callArg call 0]
+  pure (toJson !isUndef connection)
 
 /-- `machineServingMcp`: the row's own stage first, then the account-level record. -/
 private def machineServingMcp (call : Json) : Prog Json := do
@@ -605,6 +609,7 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/sandbox/s3-mount.ts#assumeScopedMountCredentials"
      assumeScopedMountCredentials,
    Twin.traced "apps/core/src/harness/sandbox/live-status.ts#sandboxNeighbours" sandboxNeighbours,
+   Twin.traced "apps/core/src/harness/sandbox/machine-executor.ts#connectionFor" connectionFor,
    Twin.traced "apps/core/src/harness/sandbox/machine-executor.ts#connectedMachine" connectedMachine,
    Twin.traced "apps/core/src/harness/sandbox/machine-executor.ts#isMachineConnected"
      isMachineConnected,
