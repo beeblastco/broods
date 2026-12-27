@@ -126,11 +126,8 @@ def sanitizePolicyValue (fuel : Nat) (value : Json) (depth : Nat) : Json :=
   | _, other => other
 
 /-- `sanitizePolicyToolInput`: an object input sanitized, anything else absent. -/
-def sanitizePolicyToolInput (value : Json) (depth : Nat) : Option Json :=
-  if !isObj value then none
-  else
-    let result := sanitizePolicyValue 8 value depth
-    if isObj result then some result else none
+def sanitizePolicyToolInput (value : Json) : Option Json :=
+  if !isObj value then none else some (sanitizePolicyValue 8 value 0)
 
 /-- `formatPolicyPreviewValue`, with `absent` the text of a value the recorder shows as null. -/
 def policyPreviewValue (value : Json) (absent : String) : String :=
@@ -151,7 +148,7 @@ def policyInputPreview (input : Json) : Option String :=
 
 /-- `toolContextForPolicy`, or none when the preview's text depends on lost key order. -/
 def policyToolContext (input : Json) : Option Json :=
-  match sanitizePolicyToolInput input 0 with
+  match sanitizePolicyToolInput input with
   | none => some (Json.mkObj [])
   | some sanitized =>
     (policyInputPreview sanitized).map fun preview =>
@@ -310,11 +307,7 @@ def policyTwinList : List Spec.Twin := [
       | some result => result
       | none => Twin.unsupported "preview depends on lost key order" },
   { source := "apps/core/src/harness/policy.ts#sanitizePolicyToolInput"
-    run := fun args =>
-      match natOf? (Twin.arg args 1), Twin.arg args 1 with
-      | some depth, _ => (sanitizePolicyToolInput (Twin.arg args 0) depth).getD .null
-      | none, .null => (sanitizePolicyToolInput (Twin.arg args 0) 0).getD .null
-      | none, _ => Twin.unsupported "depth is not a whole number" },
+    run := fun args => (sanitizePolicyToolInput (Twin.arg args 0)).getD .null },
   { source := "apps/core/src/harness/policy.ts#sanitizePolicyValue"
     run := fun args =>
       match natOf? (Twin.arg args 1) with

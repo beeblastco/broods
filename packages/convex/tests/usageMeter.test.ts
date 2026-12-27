@@ -15,10 +15,10 @@ import {
   meterCostByCategoryEur,
   meterCostEur,
 } from "../model/pricing";
+import { DEFAULT_SANDBOX_IDLE_MS } from "../model/sandboxIdle";
 import {
   budgetUsage,
   burstUsage,
-  DEFAULT_SANDBOX_IDLE_MS,
   ephemeralSandboxMaxMs,
   sandboxAccrual,
 } from "../model/usageMeter";

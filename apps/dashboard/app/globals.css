@@ -350,11 +350,11 @@ body {
   --chart-6: #233088;
   --chart-7: #a044a8;
   --chart-8: #5b2a0c;
-  --sidebar: var(--background);
+  --sidebar: var(--muted);
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: #f4f4f4;
+  --sidebar-accent: var(--card);
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
@@ -522,6 +522,41 @@ body {
   img,
   svg {
     -webkit-user-drag: none;
+  }
+}
+
+/* The header and sidebar are the ground a page lies on, so fills there step up to white. */
+.page-ground,
+[data-slot="sidebar"][data-variant="inset"] {
+  --accent: var(--sidebar-accent);
+  --muted: var(--sidebar-accent);
+}
+
+/* A page is one sheet on that ground; in dark it is one step above black. */
+.dark .page-sheet,
+.dark
+  [data-slot="sidebar"][data-variant="inset"]
+  ~ [data-slot="sidebar-inset"] {
+  --background: var(--card);
+}
+
+/* A sheet runs off the bottom of the window, and its side lines fade out before that edge. */
+@media (width >= 48rem) {
+  .page-sheet,
+  [data-slot="sidebar"][data-variant="inset"] ~ [data-slot="sidebar-inset"] {
+    border-color: transparent;
+    border-bottom-width: 0;
+    /* The line keeps the sheet's fill under it, as a real border has, and both fade together. */
+    background:
+      linear-gradient(var(--background), var(--background)) padding-box,
+      linear-gradient(to bottom, var(--border) calc(100% - 2.5rem), transparent)
+        border-box,
+      linear-gradient(
+          to bottom,
+          var(--background) calc(100% - 2.5rem),
+          transparent
+        )
+        border-box;
   }
 }
 

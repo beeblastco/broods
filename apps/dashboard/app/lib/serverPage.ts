@@ -35,27 +35,6 @@ export function firstParam(
   return Array.isArray(value) ? value[0] : value;
 }
 
-/**
- * A Convex client for the caller whose user row and active org exist, with the org's API
- * account provisioned: what `broods login` needs before it hands out access.
- */
-export async function provisionedCaller(
-  accessToken: string,
-): Promise<ConvexHttpClient> {
-  const client = await syncedCaller(accessToken);
-  const org = await client.mutation(api.org.orgs.getOrCreate, {});
-  if (org.needsProvision) {
-    await provisionOrg(
-      client,
-      org.orgId,
-      async () =>
-        (await client.mutation(api.org.orgs.getOrCreate, {})).needsProvision,
-    );
-  }
-
-  return client;
-}
-
 /** Creates `orgId`'s API account; `stillMissing` tells a lost race from a real failure. */
 export async function provisionOrg(
   client: ConvexHttpClient,

@@ -15,6 +15,21 @@ export interface StoredMcpBundle {
   workersCompatible?: boolean;
 }
 
+/** The bundle a server row holds. One stored before placement existed has no flag: not held. */
+export function heldMcpBundle(
+  row: Pick<Doc<"mcp">, "sha256" | "bundleStorageKey" | "workersCompatible">,
+): StoredMcpBundle | null {
+  return row.sha256 &&
+    row.bundleStorageKey &&
+    row.workersCompatible !== undefined
+    ? {
+        bundleStorageKey: row.bundleStorageKey,
+        sha256: row.sha256,
+        workersCompatible: row.workersCompatible,
+      }
+    : null;
+}
+
 export async function putHookBundle(
   ctx: ActionCtx,
   options: { accountId: Id<"accounts">; sha256: string; bundle: string },
@@ -53,21 +68,13 @@ export async function storeMcpBundle(
       storageId: input.bundleStorageId as Id<"_storage">,
     });
   }
-  // A row stored before placement existed has no flag; storing its bundle again scans it.
-  if (
-    existing?.sha256 === input.sha256 &&
-    existing.bundleStorageKey &&
-    existing.workersCompatible !== undefined
-  ) {
+  const held = existing && heldMcpBundle(existing);
+  if (held?.sha256 === input.sha256) {
     if (input.bundleStorageId !== undefined) {
       await ctx.storage.delete(input.bundleStorageId as Id<"_storage">);
     }
 
-    return {
-      bundleStorageKey: existing.bundleStorageKey,
-      sha256: input.sha256,
-      workersCompatible: existing.workersCompatible,
-    };
+    return held;
   }
   const storageId =
     input.bundleStorageId !== undefined
