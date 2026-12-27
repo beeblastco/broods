@@ -200,6 +200,8 @@ const CHANNEL_AGENT_LIST_RELOAD_AFTER_MS = 1_000;
 const CHANNEL_AGENT_LIST_CACHE_LIMIT = 256;
 // How often a closed conversation's folder is tried while a run of before the close still writes.
 const CLOSE_PASSES = 3;
+// A day longer than GitHub lets a webhook be delivered again.
+const CLOSE_CLAIM_SECONDS = 4 * 24 * 60 * 60;
 export const READ_ONLY_SESSION_MESSAGE =
   "This stage session can only read: your role does not allow runs:write";
 const RUN_PATH = "/v1/runs";
@@ -1484,9 +1486,11 @@ async function receiveChannelWebhook(
         Promise.resolve().then(() =>
           cleanupChannelPartitions({
             accountId: account.accountId,
+            agentId: agent.agentId,
             agentConfig: agent.config,
             channelName: parsed.channelName,
             conversationKey: parsed.conversationKey,
+            eventId: parsed.eventId,
           }),
         ),
       );
@@ -1772,9 +1776,11 @@ async function acceptChannelTurn(
 
 async function cleanupChannelPartitions(options: {
   accountId: string;
+  agentId: string;
   agentConfig: AgentConfig;
   channelName: string;
   conversationKey: string;
+  eventId: string;
 }): Promise<void> {
   const partition = channelPartitionOf(
     options.agentConfig,
@@ -1784,6 +1790,13 @@ async function cleanupChannelPartitions(options: {
     return;
   }
 
+  // Delivered again, a close would take a message that reopened the conversation for an older one.
+  const isFirst = await runtime.mutate("claimEvent", {
+    accountId: options.accountId,
+    key: `close:${options.agentId}:${options.eventId}`,
+    ttlSeconds: CLOSE_CLAIM_SECONDS,
+  });
+  if (!isFirst) return;
   const conversationKey = channelScopeKeyFromConversation(
     options.conversationKey,
     "conversation",

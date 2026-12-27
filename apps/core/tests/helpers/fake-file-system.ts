@@ -508,7 +508,7 @@ function settingsOf(
   fake: FakeFileSystemServer,
   id: string,
 ): Omit<FakeDisk, "files"> {
-  const settings = fake.settings.get(id) ?? {
+  const settings: Omit<FakeDisk, "files"> = fake.settings.get(id) ?? {
     snapshots: new Map(),
     revokedSubs: [],
   };

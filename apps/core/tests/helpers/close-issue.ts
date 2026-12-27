@@ -13,13 +13,13 @@ import { coreRequest } from "./http.ts";
 const ISSUE = "gh:owner/repo:issue:7";
 
 /**
- * A GitHub issue with a folder of its own; `run` closes it and waits for the cleanup. `message()`
- * is the conversation's latest message.
+ * A GitHub issue with a folder of its own; `run` closes it, as the webhook `delivery`, and waits
+ * for the cleanup. `message()` is the conversation's latest message.
  */
 export function closeIssue(
   storage: WorkspaceStorageConfig = { provider: "s3" },
   message: () => number = (): number => 0,
-): { namespace: string; run: () => Promise<void> } {
+): { namespace: string; run: (delivery?: string) => Promise<void> } {
   const secret = "issue-secret";
   const config = {
     channels: {
@@ -49,6 +49,17 @@ export function closeIssue(
     name: string,
   ): Promise<unknown> =>
     name === "latestConversationMessage" ? message() : []) as never);
+  const claimed = new Set<string>();
+  spyOn(runtime, "mutate").mockImplementation((async (
+    name: string,
+    args: { key: string },
+  ): Promise<unknown> => {
+    if (name !== "claimEvent") return false;
+    const isNew = !claimed.has(args.key);
+    claimed.add(args.key);
+
+    return isNew;
+  }) as never);
   const body = JSON.stringify({
     action: "closed",
     repository: {
@@ -84,14 +95,14 @@ export function closeIssue(
         partition: { by: "conversation", alias: "issue" },
       },
     ),
-    run: async (): Promise<void> => {
+    run: async (delivery = crypto.randomUUID()): Promise<void> => {
       const response = await route(
         coreRequest(
           "POST",
           "/v1/webhooks/acct_1/github",
           {
             "x-github-event": "issues",
-            "x-github-delivery": "delivery-closed",
+            "x-github-delivery": delivery,
             "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`,
           },
           body,

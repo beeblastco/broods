@@ -168,7 +168,7 @@ export interface ParsedChannelCleanup {
   kind: "cleanup";
   channelName: string;
   conversationKey: string;
-  eventId?: string;
+  eventId: string;
   ack?: ChannelResponse;
 }
 

@@ -67,6 +67,21 @@ test("what a message saved that came after the close and was done before the fir
   expect([...fileSystem.disks.get(id)!.keys()]).toEqual(["old.md", "new.md"]);
 });
 
+test("a close that is delivered again after the conversation reopened deletes nothing", async () => {
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "old.md");
+  await closing.run("delivery-1");
+  expect(fileSystem.disks.has(id)).toBe(false);
+
+  latest = 2;
+  await folderWith(closing.namespace, "new.md");
+  await closing.run("delivery-1");
+  expect([...fileSystem.disks.get(id)!.keys()]).toEqual(["new.md"]);
+
+  await closing.run("delivery-2");
+  expect(fileSystem.disks.has(id)).toBe(false);
+});
+
 test("a folder goes also when the closed conversation's own last run wrote to it after the close", async () => {
   const closing = closeIssue(undefined, () => latest);
   const id = await folderWith(closing.namespace, "old.md");
