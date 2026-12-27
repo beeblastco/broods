@@ -11,6 +11,7 @@ import { browserSandbox } from "./browser-sandbox.ts";
 import { closedLambdaWorkspace } from "./closed-lambda-workspace.ts";
 import { cloudflareSandbox } from "./cloudflare-sandbox.ts";
 import { connections } from "./connections.ts";
+import { conversationClose } from "./conversation-close.ts";
 import { conversationFiles } from "./conversation-files.ts";
 import { credentialPrefixes } from "./credential-prefixes.ts";
 import { devWatch } from "./dev-watch.ts";
@@ -124,6 +125,7 @@ export const verifyCases: readonly VerifyCase[] = [
   mcpCommand,
   cloudflareSandbox,
   workerSandbox,
+  conversationClose,
   conversationFiles,
   vercelSandbox,
   workdirSandbox,
