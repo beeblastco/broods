@@ -721,8 +721,9 @@ async function handleObservabilitySubscribe(
     );
 }
 
-// Always ends with one closer (no `more`), failure included, or the tab waits forever; but once
-// the stream's generation passes `run`, nothing goes out, not even the closer.
+// Ends with one closer (no `more`), failure included, or the tab waits forever. A trace list that
+// stays incomplete closes the socket instead. Once the stream's generation passes `run`, nothing
+// goes out, not even the closer.
 async function sendBackfill(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
   scope: ObservabilityScope,
@@ -1202,7 +1203,7 @@ async function startLiveSubscription(
     void relayNatsMessages(
       socket,
       list && pending > 0
-        ? countReplay(socket, messages, list, pending)
+        ? countReplay(socket, messages, list, pending, isCurrent)
         : messages,
       stream,
       state,
@@ -1238,11 +1239,11 @@ async function* countReplay(
   messages: ConsumerMessages,
   list: TraceList,
   pending: number,
+  isCurrent: () => boolean,
 ): AsyncGenerator<Pick<JsMsg, "data"> & Partial<JsMsg>> {
-  const stall = setTimeout(
-    (): void => closeIncompleteTraces(socket),
-    OBS_LIST_MAX_WAIT_MS,
-  );
+  const stall = setTimeout((): void => {
+    if (isCurrent()) closeIncompleteTraces(socket);
+  }, OBS_LIST_MAX_WAIT_MS);
   // Counted, because on a busy stage new rows keep the stream's own `pending` above zero.
   let left = pending;
   try {
@@ -1269,11 +1270,17 @@ async function* runningTasksFirst(
   pending: number,
 ): AsyncGenerator<Pick<JsMsg, "data"> & Partial<JsMsg>> {
   const source = messages[Symbol.asyncIterator]();
+  const holdUntil = Date.now() + OBS_REPLAY_HOLD_MS;
   const timeUp = Bun.sleep(OBS_REPLAY_HOLD_MS);
   const held: JsMsg[] = [];
   const running = new Map<string, Pick<JsMsg, "data">>();
   let next = source.next();
-  while (held.length < pending && held.at(-1)?.info.pending !== 0) {
+  // The clock too, because rows that are already queued never give the sleep a turn.
+  while (
+    held.length < pending &&
+    held.at(-1)?.info.pending !== 0 &&
+    Date.now() < holdUntil
+  ) {
     const read = await Promise.race([next, timeUp]);
     if (!read || read.done) break;
     const { data } = read.value;
@@ -1287,6 +1294,7 @@ async function* runningTasksFirst(
   // Awaited only after the held rows: a feed that fails before then would end the process.
   next.catch((): void => {});
   yield* running.values();
+  running.clear();
   list.announced.resolve();
   yield* held.splice(0);
   for (let read = await next; !read.done; read = await source.next())

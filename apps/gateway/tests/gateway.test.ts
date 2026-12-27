@@ -3189,6 +3189,7 @@ test("a new subscribe gets its list while the replay of the one it replaces hang
   );
   await client.subscribe(live.nats);
   await waitForCondition(() => client.seen.includes("closer"));
+  jest.advanceTimersByTime(3 * 60_000);
 
   expect(client.seen).not.toContain(1011);
 });
@@ -3263,6 +3264,39 @@ test("the history waits for the running tasks of a replay that is slower than Te
   await waitForCondition(() => client.seen.includes("closer"));
   expect(client.seen[0]).toBe("open");
   expect(client.seen.filter((what) => what === "trace")).toHaveLength(3);
+});
+
+test("a queued replay that takes long to read is held for 2 seconds at most", async () => {
+  jest.useFakeTimers();
+  let read = 0;
+  const seenAtRead: number[] = [];
+  const client = tracesClient({});
+  const rows = Array.from({ length: 40 }, (_, index) => {
+    const row = {
+      traceId: `r${index}`,
+      kind: "task" as const,
+      spanId: `r${index}`,
+      status: index === 0 ? ("running" as const) : ("ok" as const),
+    };
+
+    return {
+      ...row,
+      // Reading a row takes 100 ms in which no timer gets a turn.
+      toJSON: (): object => {
+        seenAtRead[read++] = client.seen.length;
+        jest.setSystemTime(Date.now() + 100);
+
+        return row;
+      },
+    };
+  });
+  await client.subscribe(liveTraceStream(rows).nats);
+  await waitForCondition(() => client.seen.includes("closer"), 5_000);
+
+  expect(client.seen[0]).toBe("r0");
+  // 20 rows take the 2 seconds.
+  expect(seenAtRead.findIndex((seen) => seen > 0)).toBe(20);
+  expect(client.seen.indexOf("trace")).toBeLessThan(client.seen.indexOf("r39"));
 });
 
 test("a feed that breaks while the held replay goes out closes the socket and nothing else", async () => {
