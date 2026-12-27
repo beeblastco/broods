@@ -145,15 +145,14 @@ describe("zalo channel adapter", () => {
       await adapter.parse(createZaloRequest(validUpdate({ text: "   " }))),
       "missing_text",
     );
-    const richLink = await adapter.parse(
-      createZaloRequest(validUpdate({ text: { url: "https://example.com" } })),
+    expectIgnoreReason(
+      await adapter.parse(
+        createZaloRequest(
+          validUpdate({ text: { url: "https://example.com" } }),
+        ),
+      ),
+      "missing_text",
     );
-    expectIgnoreReason(richLink, "missing_text");
-    if (richLink.kind !== "ignore") {
-      throw new Error("Expected malformed Zalo rich-link text to be ignored");
-    }
-    expect(richLink.reason).toContain('"textType":"object"');
-    expect(richLink.reason).toContain('"textFields":["url"]');
     expectIgnoreReason(
       await adapter.parse(createZaloRequest({ event_name: 42 })),
       "unsupported_event:missing",
@@ -480,7 +479,7 @@ function expectIgnoreReason(parsed: ChannelParseResult, reason: string): void {
   if (parsed.kind !== "ignore") {
     throw new Error("Expected Zalo webhook to be ignored");
   }
-  expect(parsed.reason?.startsWith(`${reason} details=`)).toBe(true);
+  expect(parsed.reason).toBe(reason);
 }
 
 function validUpdate(
