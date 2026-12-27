@@ -142,6 +142,27 @@ test("a caller that still has the old `fast` makes no disk of a now safe workspa
   ]);
 });
 
+test("a disk that never heard of a change to safe saves is safe from its next use", async () => {
+  const ref = {
+    accountId: seeded.accountId,
+    workspaceId: seeded.workspaceId,
+  };
+  const settings = fileSystem.settings.get(seeded.disk)!;
+  settings.ack = "local";
+  await t.action(async (ctx) => {
+    const disk = await fileSystemDisk(
+      seeded.disk,
+      undefined,
+      diskSettings(ctx, ref, undefined),
+    );
+    await disk.create();
+  });
+  await vi.advanceTimersByTimeAsync(1);
+  await t.finishInProgressScheduledFunctions();
+
+  expect(fileSystem.settings.get(seeded.disk)?.ack).toBe("store");
+});
+
 test("a fork saves as its workspace does", async () => {
   await call(t, "PATCH", path, { config: FAST });
   const { workspace } = (await call(t, "POST", fork(seeded), {})).body as {

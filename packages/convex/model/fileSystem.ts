@@ -270,6 +270,7 @@ interface FileSystemAppended {
 }
 
 interface FileSystemDiskStatus {
+  ack?: "store" | "local";
   head_seq: number;
   identity: string;
   bytes: number;
@@ -356,10 +357,13 @@ export type FileSystemLimits = () => Promise<FileSystemDiskLimits | undefined>;
 export interface FileSystemDiskSettings {
   limits?: FileSystemLimits;
   /**
-   * Set where saves are fast: asks the config plane to say so to a disk just made. No one else may,
-   * as a run can hold a setting its workspace no longer has.
+   * When a save counts as the caller has it, and what asks the config plane to look at a disk that
+   * does otherwise. Only the config plane says it to a disk: a run's copy can be an old one.
    */
-  lower?: (disk: string) => Promise<unknown>;
+  saves?: {
+    asked: WorkspaceSaves | undefined;
+    apply: (disk: string) => Promise<unknown>;
+  };
 }
 
 /** One disk, reached over the admin API. Paths are relative to its root, no leading slash. */
@@ -633,7 +637,7 @@ export class FileSystemDisk {
    */
   async create(): Promise<number> {
     const label = this.#namespace && isolatedFolder(this.#namespace);
-    const { limits: askLimits, lower } = this.#settings;
+    const { limits: askLimits, saves } = this.#settings;
     const limits = askLimits ? await askLimits() : undefined;
     const legacy = await this.#legacyImport();
     const body = {
@@ -647,15 +651,15 @@ export class FileSystemDisk {
       headers: JSON_HEADERS,
     });
     await settled(made, "create disk");
-    const { import: from, tokens_from: tokensFrom } = await this.#hidden(
-      made,
-      legacy ? "import" : undefined,
-    );
+    const {
+      ack,
+      import: from,
+      tokens_from: tokensFrom,
+    } = await this.#hidden(made, legacy ? "import" : undefined);
     if (from) assertOpen(from);
-    // Saves on it are slower than asked for until this comes through, never early.
-    if (made.status === 201)
-      await lower?.(this.id).catch((error: unknown): void => {
-        console.warn(`fast saves of ${this.id} are not set yet`, error);
+    if (saves && ack && ack !== ackOf(saves.asked))
+      await saves.apply(this.id).catch((error: unknown): void => {
+        console.warn(`the saves setting of ${this.id} is not set yet`, error);
       });
 
     return tokensFrom ?? 0;

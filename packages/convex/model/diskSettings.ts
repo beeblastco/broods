@@ -18,15 +18,14 @@ export function diskSettings(
           accountId: ref.accountId,
         }),
       ),
-    ...(storage?.saves === "fast"
-      ? {
-          lower: (disk) =>
-            ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.applySaves, {
-              accountId: ref.accountId as Id<"accounts">,
-              workspaceId: ref.workspaceId as Id<"workspaceConfigs">,
-              disk: disk,
-            }),
-        }
-      : {}),
+    saves: {
+      asked: storage?.saves,
+      apply: (disk) =>
+        ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.applySaves, {
+          accountId: ref.accountId as Id<"accounts">,
+          workspaceId: ref.workspaceId as Id<"workspaceConfigs">,
+          disk: disk,
+        }),
+    },
   };
 }

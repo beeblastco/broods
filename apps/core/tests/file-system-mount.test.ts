@@ -55,8 +55,8 @@ const realFetch = globalThis.fetch;
 
 let calls: { method: string; path: string; body: string }[] = [];
 let missing: Set<string> = new Set();
-// Paths a request makes, answered 201.
-let made: Set<string> = new Set();
+// When a save counts on a disk that is there; one just made has what its PUT said.
+let acks: Map<string, string> = new Map();
 // `METHOD path` answered once with this status, as a restarted file server answers a plain disk.
 let failOnce: Map<string, number> = new Map();
 let failBody = "";
@@ -66,7 +66,7 @@ let tokensFrom: number | undefined;
 beforeEach(() => {
   calls = [];
   missing = new Set();
-  made = new Set();
+  acks = new Map();
   failOnce = new Map();
   failBody = '{"error":"bucket: credentials are missing"}';
   keysState = "valid";
@@ -96,9 +96,10 @@ beforeEach(() => {
       {
         bytes: 0,
         tokens_from: tokensFrom,
+        ack: acks.get(path),
         plain: { credentials: keysState, exclude_patterns: [PRIVATE_FOLDERS] },
       },
-      { status: missing.has(path) ? 404 : made.has(path) ? 201 : 200 },
+      { status: missing.has(path) ? 404 : 200 },
     );
   }) as typeof fetch;
 });
@@ -462,7 +463,7 @@ test("a revoke the file server does not answer is handed to Convex, which tries 
   }
 });
 
-test("a run never lowers a disk itself: it asks the config plane, and only for one it just made", async () => {
+test("a run sets no disk's saves itself: it asks the config plane, and only about a disk that does otherwise", async () => {
   const owner = { accountId: "acct_1", workspaceId: "ws_1" };
   const fast = { provider: "s3" as const, saves: "fast" as const };
   const actions: unknown[] = [];
@@ -476,18 +477,24 @@ test("a run never lowers a disk itself: it asks the config plane, and only for o
       : queried.push(path),
   );
   try {
-    await fileSystemMountTarget({ ...fast, owner: owner }, "fs-there");
+    acks.set("/v1/disks/fs-fast?mode=511", "local");
+    await fileSystemMountTarget({ ...fast, owner: owner }, "fs-fast");
+    acks.set("/v1/disks/fs-safe?mode=511", "store");
+    await fileSystemMountTarget({ provider: "s3", owner: owner }, "fs-safe");
     expect(actions).toEqual([]);
 
-    made.add("/v1/disks/fs-made?mode=511");
-    await fileSystemMountTarget({ ...fast, owner: owner }, "fs-made");
+    await fileSystemMountTarget({ ...fast, owner: owner }, "fs-safe");
+    await fileSystemMountTarget({ provider: "s3", owner: owner }, "fs-fast");
     await Bun.sleep(0);
-    expect(actions).toEqual([{ ...owner, disk: "fs-made" }]);
+    expect(actions).toEqual([
+      { ...owner, disk: "fs-safe" },
+      { ...owner, disk: "fs-fast" },
+    ]);
     expect(
       calls
         .filter((call) => call.method === "PUT")
         .map((call) => JSON.parse(call.body).ack),
-    ).toEqual(["store", "store"]);
+    ).toEqual(["store", "store", "store", "store"]);
   } finally {
     delete process.env.CONVEX_URL;
     delete process.env.CONVEX_DEPLOY_KEY;

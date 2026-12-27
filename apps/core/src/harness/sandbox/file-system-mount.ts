@@ -359,8 +359,10 @@ export async function workspaceDisk(
         workspaceDiskLimits(
           attribution?.accountId ?? storage?.owner?.accountId,
         ),
-      ...(storage?.saves === "fast" && storage.owner
-        ? { lower: lowerSaves(storage.owner) }
+      ...(storage?.owner
+        ? {
+            saves: { asked: storage.saves, apply: applySaves(storage.owner) },
+          }
         : {}),
     });
   const disk = await fileSystemDisk(namespace, async (self): Promise<void> => {
@@ -409,16 +411,16 @@ export function refreshPlainDisks(): void {
   }
 }
 
-// Nobody waits for it: until it lands the new disk's saves are slower, never early.
-function lowerSaves(
+// Nobody waits for it: a new disk is safe until it lands, so only slower.
+function applySaves(
   owner: NonNullable<WorkspaceStorageConfig["owner"]>,
-): NonNullable<FileSystemDiskSettings["lower"]> {
+): NonNullable<FileSystemDiskSettings["saves"]>["apply"] {
   return async (disk): Promise<void> => {
     void adminAction(internal.aws.workspaceFiles.applySaves, {
       ...owner,
       disk: disk,
     }).catch((error: unknown): void => {
-      logWarn("Fast saves of a new disk are not set yet", {
+      logWarn("The saves setting of a disk is not set yet", {
         ...owner,
         disk: disk,
         error: toErrorMessage(error),
