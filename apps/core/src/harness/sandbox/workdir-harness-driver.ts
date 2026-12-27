@@ -222,7 +222,6 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
     this.#shell = {
       exec: async (command, shellOptions) => {
         shellOptions?.abortSignal?.throwIfAborted();
-        shellOptions?.sendSignal?.throwIfAborted();
         const result = await this.#sandbox.exec(
           command,
           shellOptions?.env ? { env: shellOptions.env } : {},

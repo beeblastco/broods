@@ -355,7 +355,7 @@ describe("harness shell process", () => {
     },
   );
 
-  test("looks at a quiet command with one request, less often until stdin is written", async () => {
+  test("looks at a quiet command with one request, less often until core writes to it, closes its stdin or kills it", async () => {
     jest.useFakeTimers();
     try {
       const looks: number[] = [];
@@ -401,11 +401,18 @@ describe("harness shell process", () => {
       };
 
       expect(await looksIn(250)).toBeLessThanOrEqual(10);
-      await looksIn(9_750);
-      expect(await looksIn(1_000)).toBeLessThanOrEqual(4);
-      const written = process.stdin!.getWriter().write(new Uint8Array(1));
-      expect(await looksIn(100)).toBeGreaterThanOrEqual(3);
-      await written;
+      const writer = process.stdin!.getWriter();
+      for (const act of [
+        (): Promise<void> => writer.write(new Uint8Array(1)),
+        (): Promise<void> => writer.close(),
+        (): Promise<void> => process.kill(),
+      ]) {
+        await looksIn(9_750);
+        expect(await looksIn(1_000)).toBeLessThanOrEqual(4);
+        const acted = act();
+        expect(await looksIn(100)).toBeGreaterThanOrEqual(3);
+        await acted;
+      }
 
       running = false;
       await looksIn(300);

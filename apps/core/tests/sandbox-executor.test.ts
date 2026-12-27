@@ -2114,7 +2114,7 @@ describe("createSandboxExecutor", () => {
     expect(commands).toBe(2);
   });
 
-  it.each(["command", "file write", "stdin write"])(
+  it.each(["command", "file write"])(
     "never sends a refused harness %s again once the run is stopped",
     async (kind) => {
       storedSandboxExternalId = "microvm-1";
@@ -2136,7 +2136,6 @@ describe("createSandboxExecutor", () => {
       const wanted = {
         command: "setsid",
         "file write": "/tmp/x",
-        "stdin write": "base64 -d >&6",
       }[kind]!;
       let calls = 0;
       globalThis.fetch = guestFetch(async (_url, init) => {
@@ -2154,20 +2153,12 @@ describe("createSandboxExecutor", () => {
         if (kind === "command") {
           return session.runCommand({ command: "x", abortSignal: run.signal });
         }
-        if (kind === "file write") {
-          return session.writeFile({
-            path: "/tmp/x",
-            content: new Uint8Array(1),
-            abortSignal: run.signal,
-          });
-        }
-        const spawned = await session.spawnCommand({
-          command: "cat",
-          stdin: true,
+
+        return session.writeFile({
+          path: "/tmp/x",
+          content: new Uint8Array(1),
           abortSignal: run.signal,
         });
-
-        return spawned.stdin.getWriter().write(new Uint8Array(1));
       };
 
       await expect(send()).rejects.toThrow("run stopped");

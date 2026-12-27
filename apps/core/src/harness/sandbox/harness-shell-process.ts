@@ -123,10 +123,7 @@ export class HarnessShellProcess {
     this.#root = root;
     this.#abortSignal = options.abortSignal;
     if (options.stdin)
-      this.stdin = processInputStream(executor, root, options, () => {
-        this.#lastActiveAt = Date.now();
-        this.#endPause?.();
-      });
+      this.stdin = processInputStream(executor, root, () => this.#lookNow());
     this.#spools = {
       stdout: { path: `${root}.stdout`, offset: 0, cancelled: false },
       stderr: { path: `${root}.stderr`, offset: 0, cancelled: false },
@@ -283,6 +280,7 @@ export class HarnessShellProcess {
     if (result.exitCode !== 0) {
       throw shellProcessError("kill command", result);
     }
+    this.#lookNow();
   }
 
   async #removeFiles(): Promise<void> {
@@ -340,7 +338,13 @@ export class HarnessShellProcess {
     };
   }
 
-  /** One shared wait before the next look; a write to stdin ends it, as an answer may follow. */
+  /** After core did something the command may answer, or end on. */
+  #lookNow(): void {
+    this.#lastActiveAt = Date.now();
+    this.#endPause?.();
+  }
+
+  /** One shared wait before the next look; `#lookNow` ends it. */
   #pause(): Promise<void> {
     this.#pauseInFlight ??= new Promise<void>((resolve) => {
       const wait = Math.max(
@@ -444,14 +448,14 @@ function processFileStream(
 function processInputStream(
   executor: HarnessShellExecutor,
   root: string,
-  { abortSignal }: Pick<HarnessShellProcessOptions, "abortSignal">,
-  onWritten: () => void,
+  onSent: () => void,
 ): WritableStream<Uint8Array> {
   const stdin = shellQuote(`${root}.stdin`);
   const close = async (): Promise<void> => {
     await executor.exec(
       `kill "$(cat ${shellQuote(`${root}.holder`)})" 2>/dev/null || true`,
     );
+    onSent();
   };
 
   return new WritableStream<Uint8Array>({
@@ -463,12 +467,11 @@ function processInputStream(
         // Opened read-write first, so a reader that is gone fails the write instead of blocking it.
         const result = await executor.exec(
           `[ -p ${stdin} ] && exec 5<> ${stdin} 6> ${stdin} 5>&- && printf %s ${shellQuote(encoded)} | base64 -d >&6`,
-          abortSignal ? { sendSignal: abortSignal } : undefined,
         );
         if (result.exitCode !== 0)
           throw shellProcessError("write stdin", result);
       }
-      onWritten();
+      onSent();
     },
     close: close,
     abort: close,
