@@ -549,11 +549,11 @@ body {
     /* The line keeps the sheet's fill under it, as a real border has, and both fade together. */
     background:
       linear-gradient(var(--background), var(--background)) padding-box,
-      linear-gradient(to bottom, var(--border) calc(100% - 4rem), transparent)
+      linear-gradient(to bottom, var(--border) calc(100% - 2.5rem), transparent)
         border-box,
       linear-gradient(
           to bottom,
-          var(--background) calc(100% - 4rem),
+          var(--background) calc(100% - 2.5rem),
           transparent
         )
         border-box;
