@@ -9,10 +9,11 @@ import type { BaseNodeData } from "../app/components/node/BaseNode";
 import {
   acceptsNewMember,
   autoWiredAgentIds,
+  CARD_SIZE,
   frameGroupActions,
-  nodeLinkActions,
   introducedRuntimeRefsProblem,
   makeDefaultSandbox,
+  nodeLinkActions,
   reconcileFramePositions,
   setUngrouped,
   setWorkspaceMount,
@@ -24,7 +25,7 @@ const NODES: Node[] = [
   node("agent", "agent", { x: 240, y: 0 }, { agentConfigId: "cfg" }),
   node("alpha", "sandbox", { x: 248, y: 172 }),
   node("bravo", "sandbox", { x: 248, y: 224 }),
-  node("notes", "workspace", { x: 488, y: 172 }),
+  node("notes", "workspace", { x: 536, y: 172 }),
   node("lone", "sandbox", { x: 960, y: 480 }),
 ];
 
@@ -72,7 +73,7 @@ describe("reconcileFramePositions", () => {
 
     expect(positionOf(settled, "bravo")).toEqual({ x: 248, y: 172 });
     expect(positionOf(settled, "charlie")).toEqual({ x: 248, y: 224 });
-    expect(clearOf(positionOf(settled, "alpha"), CLOUD_ORIGIN, 200, 132)).toBe(
+    expect(clearOf(positionOf(settled, "alpha"), CLOUD_ORIGIN, 248, 132)).toBe(
       true,
     );
   });
@@ -87,15 +88,20 @@ describe("reconcileFramePositions", () => {
     );
 
     expect(positionOf(settled, "bravo")).toEqual(CLOUD_ORIGIN);
-    expect(clearOf(positionOf(settled, "alpha"), CLOUD_ORIGIN, 176, 96)).toBe(
-      true,
-    );
+    expect(
+      clearOf(
+        positionOf(settled, "alpha"),
+        CLOUD_ORIGIN,
+        CARD_SIZE.width,
+        CARD_SIZE.height,
+      ),
+    ).toBe(true);
   });
 
   test("a lone card that gains a second member grows into a frame where it stood", () => {
     const nodes = [
       ...NODES.map((item) =>
-        item.id === "notes" ? { ...item, position: { x: 480, y: 144 } } : item,
+        item.id === "notes" ? { ...item, position: { x: 528, y: 144 } } : item,
       ),
       node("docs", "workspace", { x: 960, y: 720 }),
     ];
@@ -106,8 +112,8 @@ describe("reconcileFramePositions", () => {
     );
 
     // The frame grows from where notes stood, its slots sorted by label.
-    expect(positionOf(settled, "docs")).toEqual({ x: 488, y: 172 });
-    expect(positionOf(settled, "notes")).toEqual({ x: 488, y: 224 });
+    expect(positionOf(settled, "docs")).toEqual({ x: 536, y: 172 });
+    expect(positionOf(settled, "notes")).toEqual({ x: 536, y: 224 });
   });
 
   test("a server that changes transport leaves its frame and steps clear of it", () => {
@@ -147,7 +153,7 @@ describe("reconcileFramePositions", () => {
 
     expect(positionOf(settled, "github")).toEqual({ x: 248, y: 428 });
     expect(
-      clearOf(positionOf(settled, "search"), { x: 240, y: 400 }, 200, 132),
+      clearOf(positionOf(settled, "search"), { x: 240, y: 400 }, 248, 132),
     ).toBe(true);
   });
 
@@ -576,9 +582,9 @@ function clearOf(
 ): boolean {
   return (
     card.x >= origin.x + width ||
-    card.x + 176 <= origin.x ||
+    card.x + CARD_SIZE.width <= origin.x ||
     card.y >= origin.y + height ||
-    card.y + 96 <= origin.y
+    card.y + CARD_SIZE.height <= origin.y
   );
 }
 

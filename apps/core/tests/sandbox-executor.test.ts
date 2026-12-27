@@ -443,6 +443,7 @@ await mock.module("../src/harness/sandbox/instance-store.ts", () => ({
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
   listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: setSandboxInstanceSpecsMock,
+  setSandboxInstanceStatus: async (): Promise<boolean> => true,
   recordSandboxBurst: recordSandboxBurstMock,
   removeSandboxInstance: removeSandboxInstanceMock,
   upsertSandboxInstance: upsertSandboxInstanceMock,
@@ -2197,7 +2198,7 @@ describe("createSandboxExecutor", () => {
       posts += 1;
       if (posts === 1) {
         throw Object.assign(new TypeError("connection refused"), {
-          code: "ConnectionRefused",
+          code: "ECONNREFUSED",
         });
       }
 
@@ -2300,14 +2301,12 @@ describe("createSandboxExecutor", () => {
     }
   });
 
-  it("checks the account's budget before a harness session starts or runs a command, not before a stop", async () => {
+  it("checks the account's budget before a harness session starts or runs a command", async () => {
     let calls = 0;
-    let sent = "";
-    globalThis.fetch = guestFetch(async (_url, init) => {
+    globalThis.fetch = guestFetch(async () => {
       calls += 1;
-      sent = requestBodyText(init?.body);
 
-      return Response.json(microvmExecPayload);
+      return Response.json({ ok: true });
     });
     const budget = spyOn(planLimits, "assertSandboxBudget").mockImplementation(
       async (): Promise<void> => {
@@ -2322,7 +2321,6 @@ describe("createSandboxExecutor", () => {
       const executor = createSandboxExecutor({
         provider: "lambda",
         persistent: true,
-        envVars: { BASH_ENV: "/workspace/first.sh" },
         controlPlane: {
           accountId: "acct_budget",
           name: "harness",
@@ -2356,17 +2354,6 @@ describe("createSandboxExecutor", () => {
         "Error: sandbox budget exhausted",
       ]);
       expect(calls).toBe(0);
-
-      await executor.runHarnessCommand({
-        microvmId: "microvm-1",
-        endpoint: "https://microvm-1.example.com",
-        reservationKey: reservationKey,
-        code: "kill -TERM -1",
-        stopsCommand: true,
-      });
-      expect(calls).toBe(1);
-      expect(sent).toContain("kill -TERM");
-      expect(sent).not.toContain("BASH_ENV");
     } finally {
       budget.mockRestore();
     }
@@ -4327,6 +4314,36 @@ describe("background job scripts", () => {
     expect(status).toContain("kill -0");
   });
 
+  it.each([
+    ["calls exit", "exit 3", "done 3"],
+    ["signals itself", "kill -9 $$; sleep 9", "done 137"],
+    ["was killed and never reaped", "kill -9 $PPID", "done 137"],
+  ])("reports a job that %s as ended", async (_name, code, status) => {
+    const { launchScript, liveJobCountScript, statusScript } =
+      await import("../src/harness/sandbox/jobs.ts");
+    const dir = await mkdtemp(join(tmpdir(), "job-exit-"));
+    try {
+      const launch = launchScript(dir, "job_x", dir, code, {
+        maxConcurrentJobs: 10,
+      });
+      // `exec sleep` keeps the job's parent alive without ever reaping it.
+      const parent = Bun.spawn([
+        "bash",
+        "-c",
+        `${launch.replace("setsid bash", "bash")}\nexec sleep 20`,
+      ]);
+      await Bun.sleep(1_000);
+      const check = (script: string): Promise<string> =>
+        Bun.$`bash -c ${script}`.text();
+
+      expect((await check(statusScript(dir, "job_x"))).trim()).toBe(status);
+      expect((await check(liveJobCountScript(dir))).trim()).toBe("0");
+      parent.kill();
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+
   it("reports the exit code of a job checked while it is ending", async (): Promise<void> => {
     const { parseJobStatus, statusScript } =
       await import("../src/harness/sandbox/jobs.ts");
@@ -4417,6 +4434,8 @@ describe("isSandboxGoneError", () => {
     expect(isSandboxGoneError({ status: 410 })).toBe(true);
     expect(isSandboxGoneError(new Error("Sandbox not found"))).toBe(true);
     expect(isSandboxGoneError(new Error("sandbox already deleted"))).toBe(true);
+    expect(isSandboxGoneError(new Error("SandboxNotFound"))).toBe(true);
+    expect(isSandboxGoneError("sandbox not found")).toBe(true);
   });
 
   it("treats auth / transient errors as non-terminal (keep the row, try next config)", async () => {
@@ -4425,6 +4444,13 @@ describe("isSandboxGoneError", () => {
     expect(isSandboxGoneError({ statusCode: 401 })).toBe(false);
     expect(isSandboxGoneError({ statusCode: 403 })).toBe(false);
     expect(isSandboxGoneError(new Error("connection reset"))).toBe(false);
+    for (const lookup of [
+      "getaddrinfo ENOTFOUND api.e2b.app",
+      "getaddrinfo ENOTFOUND notfound.internal",
+    ]) {
+      expect(isSandboxGoneError(new TypeError(lookup))).toBe(false);
+      expect(isSandboxGoneError(lookup)).toBe(false);
+    }
     expect(isSandboxGoneError(undefined)).toBe(false);
   });
 });

@@ -31,9 +31,9 @@ import {
   type WorkspaceSandboxIds,
 } from "./canvasFrames";
 
-// Matches `w-44 min-h-24` on the node shell in `BaseNode.tsx`.
-export const NODE_WIDTH = 176;
-export const NODE_HEIGHT = 96;
+// Matches `w-56` on the node shell in `BaseNode.tsx`, which reads the height from here.
+export const NODE_WIDTH = 224;
+export const NODE_HEIGHT = 120;
 
 export const GRID = 24;
 // Columns step by card or frame width plus one gap, so x lands on 8s, not on the 24 dots.
@@ -41,14 +41,17 @@ export const SNAP_GRID: [number, number] = [8, GRID];
 
 const STACK_GAP = 48;
 
-export const SERVICE_TOP = NODE_HEIGHT + STACK_GAP;
+// Under the lowest bus: an agent's edge carries a lock there, which must clear the arrowhead.
+const BUS_CLEARANCE = 60;
+
+export const SERVICE_TOP = NODE_HEIGHT + BUS_INSET + BUS_CLEARANCE;
 
 // Cell space x is `column * COLUMN_UNIT` (plus a chip's inset) until columns get real widths.
 const COLUMN_UNIT = 1000;
 
-// Not rounded to the dot grid: a card (176) is no grid multiple, so rounding left it a
-// narrower gap than a frame (192). Rows stay on the grid.
-const COLUMN_GAP = 48;
+// Fits a side edge's word or lock between two arrow runs. Not rounded to the dot grid: a card
+// (224) is no grid multiple, so rounding left it a narrower gap than a frame (240).
+const COLUMN_GAP = 120;
 
 const NODE_MARGIN = 16;
 
@@ -226,7 +229,7 @@ export function workspaceStateText(
       ? sandboxLabels[0]
       : `${sandboxLabels.length} sandboxes`;
 
-  return `${sandboxes} · ${kind === "override" ? "mounted" : "inherited"}`;
+  return `on ${sandboxes}`;
 }
 
 function busShortfall(
@@ -245,7 +248,7 @@ function busShortfall(
       const route = routes.agent.get(edge.id);
       if (!agent || !route) return [];
 
-      return [agent.y + agent.height + route.busDrop + BUS_INSET - rowTop];
+      return [agent.y + agent.height + route.busDrop + BUS_CLEARANCE - rowTop];
     }),
   );
 }

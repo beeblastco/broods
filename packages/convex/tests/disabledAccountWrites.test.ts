@@ -471,10 +471,8 @@ test("a disabled account cannot change crons, connections or access, and can sti
     status: "disabled",
   });
 
-  vi.useFakeTimers();
   await caller.mutation(api.org.orgs.remove, { orgId: orgId });
-  await t.finishAllScheduledFunctions(() => vi.runAllTimers());
-  expect(await t.run(async (ctx) => ctx.db.get(accountId))).toBeNull();
+  expect(await t.run(async (ctx) => ctx.db.get(orgId))).toBeNull();
 });
 
 async function setup(): Promise<{

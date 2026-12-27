@@ -58,7 +58,6 @@ interface MicrovmHarnessExecutor {
     code: string;
     env?: Record<string, string>;
     abortSignal?: AbortSignal;
-    stopsCommand?: boolean;
   }): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   createHarnessAuthToken(microvmId: string, port: number): Promise<string>;
   suspend?(request: SandboxReservationRef): Promise<void>;
@@ -236,10 +235,6 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
           ...(shellOptions?.env ? { env: shellOptions.env } : {}),
           ...(shellOptions?.abortSignal
             ? { abortSignal: shellOptions.abortSignal }
-            : {}),
-          // The end of a turn suspends an unshared VM, and a stop past the budget would wake it.
-          ...(shellOptions?.stopsCommand && this.#shared
-            ? { stopsCommand: true }
             : {}),
         }),
     };

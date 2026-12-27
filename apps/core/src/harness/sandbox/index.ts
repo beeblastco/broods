@@ -85,11 +85,11 @@ export function createSandboxExecutor(
       config,
       executor.resumeHarnessReservation.bind(executor),
     );
-    const runCommand = executor.runHarnessCommand.bind(executor);
-    const budgetedCommand = budgeted(accountId, config, runCommand);
-    // A stop goes through once the budget is spent, or the command would keep costing money.
-    executor.runHarnessCommand = (request): ReturnType<typeof runCommand> =>
-      request.stopsCommand ? runCommand(request) : budgetedCommand(request);
+    executor.runHarnessCommand = budgeted(
+      accountId,
+      config,
+      executor.runHarnessCommand.bind(executor),
+    );
   }
   if (executor instanceof WorkdirSandboxExecutor) {
     executor.acquireHarnessReservation = budgeted(

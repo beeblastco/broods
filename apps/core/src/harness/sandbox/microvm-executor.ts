@@ -176,7 +176,7 @@ const EXEC_RETRY: GuestRetry = {
 // Only a connection that never opened: a reset or 502/503 can follow a call the guest ran.
 const GUEST_ROUTE_RETRY: GuestRetry = {
   fetchError: (err: unknown): boolean =>
-    err instanceof Error && "code" in err && err.code === "ConnectionRefused",
+    err instanceof Error && "code" in err && err.code === "ECONNREFUSED",
   warmingStatus: false,
 };
 
@@ -320,7 +320,6 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     env?: Record<string, string>;
     timeoutSeconds?: number;
     abortSignal?: AbortSignal;
-    stopsCommand?: boolean;
   }): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     request.abortSignal?.throwIfAborted();
     const response = await this.#exec(request.microvmId, request.endpoint, {
@@ -329,10 +328,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       timeout_ms:
         (request.timeoutSeconds ?? this.#config.timeout ?? 120) * 1000,
       env: {
-        // Bash runs a file that the account's `BASH_ENV` names before the stop itself.
-        ...(request.stopsCommand
-          ? {}
-          : this.#sandboxEnvVars({ requestEnv: request.env })),
+        ...this.#sandboxEnvVars({ requestEnv: request.env }),
         ...homeEnv(this.#workDir(request.reservationKey)),
       },
     });

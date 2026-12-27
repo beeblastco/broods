@@ -9,7 +9,6 @@ import {
   readFileChunk,
   readHarnessStream,
 } from "../src/harness/sandbox/harness-shell-process.ts";
-import { BudgetExhaustedError } from "../src/harness/plan-limits.ts";
 import { SandboxOutputTooLargeError } from "../src/shared/errors.ts";
 
 const CHUNK_BYTES = 180 * 1024;
@@ -17,13 +16,14 @@ const SLOW_KILL_MS = 1000;
 
 const bash: HarnessShellExecutor = {
   exec: async function (command) {
-    const run = Bun.spawnSync(["bash", "-c", command]);
+    const run = Bun.spawn(["bash", "-c", command], { stderr: "pipe" });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(run.stdout).text(),
+      new Response(run.stderr).text(),
+      run.exited,
+    ]);
 
-    return {
-      exitCode: run.exitCode ?? 1,
-      stdout: run.stdout.toString(),
-      stderr: run.stderr.toString(),
-    };
+    return { exitCode: exitCode, stdout: stdout, stderr: stderr };
   },
 };
 
@@ -73,44 +73,14 @@ describe("harness shell process", () => {
 
   // skip: core launches commands with setsid, which macOS does not have
   test.skipIf(!Bun.which("setsid"))(
-    "stops a running command nobody else stops once the budget is spent",
+    "sends a kill again after one that failed",
     async () => {
-      let spent = false;
-      const stopped = Promise.withResolvers<void>();
+      let refuseNext = false;
       const process = await HarnessShellProcess.start({
         executor: {
-          exec: async (command, options) => {
-            if (spent && !options?.stopsCommand)
-              throw new BudgetExhaustedError("sandbox budget exhausted");
-            const result = await bash.exec(command);
-            if (options?.stopsCommand) stopped.resolve();
-
-            return result;
-          },
-        },
-        command: "echo $$; exec sleep 60",
-        workingDirectory: "/",
-      });
-      const { value } = await process.stdout.getReader().read();
-      const pid = Number(new TextDecoder().decode(value));
-      spent = true;
-
-      await expect(process.wait()).rejects.toThrow("sandbox budget exhausted");
-      await stopped.promise;
-      expect(isRunning(pid)).toBe(false);
-    },
-  );
-
-  // skip: core launches commands with setsid, which macOS does not have
-  test.skipIf(!Bun.which("setsid"))(
-    "sends a stop again after one that failed",
-    async () => {
-      let refused = 0;
-      const process = await HarnessShellProcess.start({
-        executor: {
-          exec: async (command, options) => {
-            if (options?.stopsCommand && refused === 0) {
-              refused += 1;
+          exec: async (command) => {
+            if (refuseNext) {
+              refuseNext = false;
               throw new Error("connection reset");
             }
 
@@ -121,6 +91,7 @@ describe("harness shell process", () => {
         workingDirectory: "/",
       });
 
+      refuseNext = true;
       await expect(process.kill()).rejects.toThrow("connection reset");
       await process.kill();
       expect(await process.wait()).toEqual({ exitCode: 143 });
@@ -272,6 +243,110 @@ describe("harness shell process", () => {
     },
   );
 
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "ends a command whose run was stopped while it was being launched",
+    async () => {
+      const controller = new AbortController();
+      const killed = Promise.withResolvers<void>();
+      const removed = Promise.withResolvers<void>();
+      let root = "";
+      const launch = HarnessShellProcess.start({
+        executor: {
+          exec: async function (command, options) {
+            root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
+            // A slow kill, so a cleanup that does not wait for it leaves its exit file behind.
+            const result = await bash.exec(
+              command.replace("sleep 0.05", "sleep 0.5"),
+            );
+            if (command.includes("setsid")) {
+              controller.abort(new Error("run stopped"));
+            }
+            if (command.includes("kill -TERM")) killed.resolve();
+            if (command.startsWith("rm -f")) removed.resolve();
+            // Both drivers look at the signal only once the sandbox has answered.
+            options?.abortSignal?.throwIfAborted();
+
+            return result;
+          },
+        },
+        command: "sleep 60",
+        workingDirectory: "/",
+        abortSignal: controller.signal,
+      });
+
+      await expect(launch).rejects.toThrow("run stopped");
+      await Promise.all([killed.promise, removed.promise]);
+      expect((await bash.exec(`ls ${root}.*`)).stdout).toBe("");
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "cleans up a stopped launch when its status checks fail, with no unhandled rejection",
+    async () => {
+      const controller = new AbortController();
+      const removed = Promise.withResolvers<void>();
+      const unhandled: unknown[] = [];
+      const onUnhandled = (error: unknown): void => void unhandled.push(error);
+      process.on("unhandledRejection", onUnhandled);
+      let root = "";
+      try {
+        const launch = HarnessShellProcess.start({
+          executor: {
+            exec: async function (command) {
+              root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
+              if (command.includes("echo running")) {
+                throw new Error("status check lost");
+              }
+              const result = await bash.exec(command);
+              if (command.includes("setsid")) {
+                controller.abort(new Error("run stopped"));
+              }
+              if (command.startsWith("rm -f")) removed.resolve();
+
+              return result;
+            },
+          },
+          command: "sleep 60",
+          workingDirectory: "/",
+          abortSignal: controller.signal,
+        });
+
+        await expect(launch).rejects.toThrow("run stopped");
+        await removed.promise;
+        await Bun.sleep(0);
+        expect(unhandled).toEqual([]);
+        expect((await bash.exec(`ls ${root}.*`)).stdout).toBe("");
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "a kill after the files are removed leaves none behind",
+    async () => {
+      let root = "";
+      const command = await HarnessShellProcess.start({
+        executor: {
+          exec: function (script) {
+            root = /[^']*broods-harness-process-[^.]*/.exec(script)![0];
+
+            return bash.exec(script);
+          },
+        },
+        command: "exit 0",
+        workingDirectory: "/",
+      });
+      await command.wait();
+      await command.kill();
+
+      expect((await bash.exec(`ls ${root}.*`)).stdout).toBe("");
+    },
+  );
+
   test("stamps a symlinked file with the size of the file it points to", async () => {
     const dir = await mkdtemp(join(tmpdir(), "harness-shell-"));
     try {
@@ -286,14 +361,6 @@ describe("harness shell process", () => {
     }
   });
 });
-
-function isRunning(pid: number): boolean {
-  try {
-    return process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-}
 
 function slowKillSandbox(stdout: Uint8Array): {
   executor: HarnessShellExecutor;
