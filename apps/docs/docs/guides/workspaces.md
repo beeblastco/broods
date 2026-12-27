@@ -378,6 +378,8 @@ A change made in the bucket and one made in the workspace at about the same time
 
 A file name that cannot be an object key (not UTF-8, a control character, a key over 1,024 bytes) stays on the disk and out of the bucket, and a bucket key the files cannot hold (below a key that is a file, an empty or `.` segment) stays in the bucket and off the disk. The workspace's status lists both, as `notMirrored` and `notImported`, with a reason each.
 
+A mode that another tool stored with an object is ignored, so its script arrives without the executable bit. Start it with its interpreter (`sh run.sh`), or run `chmod +x run.sh` once: later sandboxes keep the bit, also when the other tool writes the script again. A sandbox whose user is not root may not change that file, so replace it there: `cp run.sh new.sh && chmod +x new.sh && mv new.sh run.sh`.
+
 Changes made in the bucket by other tools arrive within 5 minutes, at the next listing. `POST /v1/workspaces/{id}/relist` (`broods workspace relist`, the SDK's `relistWorkspace`, MCP `workspace-files` `relist`) lists the bucket now and answers the workspace with its status.
 
 These rules are checked when you save and again whenever the storage is used, so a workspace saved before a rule existed fails with the same error until you fix it.
