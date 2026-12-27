@@ -597,6 +597,18 @@ describe("applyEdits", () => {
     }
   });
 
+  it("drops the index line of a removed memory when the index ends in blanks", async () => {
+    const index = "# Memory Index\n- [Old](old.md) — other fact \r\n";
+    put("MEMORY.md", index);
+
+    await apply(
+      { save: [], remove: [{ file: "old.md", note: "Gone." }] },
+      true,
+      index,
+    );
+    expect(held("MEMORY.md")).toBe("# Memory Index\n");
+  });
+
   it("keeps the newer index line of a memory saved again after the dream fixed it", async () => {
     const old = "# Memory Index\n- [New](new.md) — one fact\n";
     const newer = old.replace("one fact", "newer fact");

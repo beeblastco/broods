@@ -594,7 +594,7 @@ export async function applyEdits(
   if (planned.size === 0) return;
   await saveUndo([...planned.values()].map((edit) => edit.file));
 
-  const readLines = new Set(memory.index?.split("\n"));
+  const readLines = new Set(memory.index?.trimEnd().split("\n"));
   const lines = new Map<string, IndexEdit>();
   try {
     for (const { change, file, line } of planned.values()) {
