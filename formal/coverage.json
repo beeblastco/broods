@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 24214,
+    "statements": 24242,
     "excluded": 717,
-    "verifiable": 23497,
+    "verifiable": 23525,
     "verified": 11101,
-    "byTwin": 9776,
-    "byReplay": 1325,
-    "arms": 17703,
-    "armsVerified": 7798
+    "byTwin": 9738,
+    "byReplay": 1363,
+    "arms": 17729,
+    "armsVerified": 7772
   },
-  "twins": 1958,
+  "twins": 1956,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -551,6 +551,7 @@
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bBackgroundCommand",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bCreateOptions",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bSpecs",
+    "apps/core/src/harness/sandbox/file-system-mount.ts#applySaves",
     "apps/core/src/harness/sandbox/file-system-mount.ts#fileSystemHostCidr",
     "apps/core/src/harness/sandbox/file-system-mount.ts#fileSystemMountCidrs",
     "apps/core/src/harness/sandbox/file-system-mount.ts#fileSystemMountHost",
@@ -605,13 +606,10 @@
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineConnected",
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineUpgrade",
     "apps/core/src/harness/sandbox/machine-executor.ts#machineServingMcp",
-    "apps/core/src/harness/sandbox/machine-executor.ts#recheckMachine",
     "apps/core/src/harness/sandbox/machine-executor.ts#refreshCredential",
     "apps/core/src/harness/sandbox/machine-executor.ts#registryKey",
     "apps/core/src/harness/sandbox/machine-executor.ts#rejectPending",
     "apps/core/src/harness/sandbox/machine-executor.ts#resolveMachineKey",
-    "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
-    "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats/arg0",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendReady",
     "apps/core/src/harness/sandbox/machine-executor.ts#signedBy",
@@ -1989,15 +1987,15 @@
       "by replay",
       "branch arms"
     ],
-    ["access", "2775", "145", "2630", "46.8%", "1162", "69", "915/1962"],
+    ["access", "2776", "145", "2631", "46.8%", "1162", "69", "915/1966"],
     ["agent", "4993", "262", "4731", "41.6%", "1841", "128", "1476/3496"],
-    ["channels", "3859", "2", "3857", "67.4%", "2421", "180", "1944/3232"],
+    ["channels", "3876", "2", "3874", "67.2%", "2421", "181", "1944/3238"],
     ["config", "633", "0", "633", "85.3%", "482", "58", "382/528"],
     ["hosted", "2379", "300", "2079", "43.3%", "721", "179", "565/1415"],
     ["runs", "1985", "8", "1977", "35.0%", "627", "64", "481/1433"],
-    ["sandbox", "7480", "0", "7480", "41.0%", "2492", "578", "2024/5592"],
+    ["sandbox", "7490", "0", "7490", "41.0%", "2454", "615", "1998/5608"],
     ["workers", "110", "0", "110", "90.0%", "30", "69", "11/45"],
-    ["all", "24214", "717", "23497", "47.2%", "9776", "1325", "7798/17703"]
+    ["all", "24242", "717", "23525", "47.2%", "9738", "1363", "7772/17729"]
   ],
   "largestUnverified": [
     {
@@ -2041,20 +2039,16 @@
       "count": 65
     },
     {
-      "source": "packages/convex/workspace/configs.ts#<unlisted>",
-      "count": 62
-    },
-    {
-      "source": "packages/convex/aws/workspaceFiles.ts#<unlisted>",
-      "count": 61
-    },
-    {
       "source": "apps/core/src/harness/isolate/executor.ts#streamViaOneShot",
       "count": 60
     },
     {
       "source": "apps/core/src/harness/handler.ts#handleNatsWorkerRequest",
       "count": 59
+    },
+    {
+      "source": "packages/convex/workspace/configs.ts#<unlisted>",
+      "count": 55
     },
     {
       "source": "apps/core/src/harness/harness.ts#createStreamWatchdog",
@@ -2102,6 +2096,10 @@
     },
     {
       "source": "apps/core/src/harness/handler.ts#directTurnResponse",
+      "count": 46
+    },
+    {
+      "source": "packages/convex/aws/workspaceFiles.ts#<unlisted>",
       "count": 46
     },
     {
@@ -2177,11 +2175,19 @@
       "count": 34
     },
     {
+      "source": "apps/core/src/harness/integrations.ts#cleanupChannelPartitions",
+      "count": 34
+    },
+    {
       "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.#acquire",
       "count": 34
     },
     {
       "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#processFileStream",
+      "count": 34
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
       "count": 34
     },
     {
@@ -2246,10 +2252,6 @@
     },
     {
       "source": "apps/core/src/harness/integrations.ts#handleChannelWebhook",
-      "count": 31
-    },
-    {
-      "source": "apps/core/src/harness/integrations.ts#cleanupChannelPartitions",
       "count": 31
     },
     {
@@ -2794,10 +2796,6 @@
     },
     {
       "source": "apps/core/src/harness/tools/filesystem-utils.ts#diskReadNumbered",
-      "count": 17
-    },
-    {
-      "source": "apps/core/src/harness/tools/glob.tool.ts#globTool",
       "count": 17
     }
   ]
