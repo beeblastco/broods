@@ -7,32 +7,17 @@ import tls from "node:tls";
 
 // Loopback, but not on the guard's list: a hole in the guard still sends nothing out.
 const HOST = "127.0.0.2";
-const BLOCKED = `Unit tests must not reach ${HOST}`;
+const PORT = 9;
 
 test.each([
-  ["fetch", (port: number) => fetch(`http://${HOST}:${port}`)],
-  ["http", (port: number) => settled(http.get({ host: HOST, port: port }))],
-  ["https", (port: number) => settled(https.get({ host: HOST, port: port }))],
-  ["net.connect", (port: number) => settled(net.connect(port, HOST))],
-  [
-    "socket.connect",
-    (port: number) => settled(new net.Socket().connect(port, HOST)),
-  ],
-  [
-    "tls.connect",
-    (port: number) => settled(tls.connect({ host: HOST, port: port })),
-  ],
+  ["fetch", () => fetch(`http://${HOST}:${PORT}`)],
+  ["http", () => settled(http.get({ host: HOST, port: PORT }))],
+  ["https", () => settled(https.get({ host: HOST, port: PORT }))],
+  ["net.connect", () => settled(net.connect(PORT, HOST))],
+  ["socket.connect", () => settled(new net.Socket().connect(PORT, HOST))],
+  ["tls.connect", () => settled(tls.connect({ host: HOST, port: PORT }))],
 ] as const)("the preload blocks %s off loopback", async (_name, dial) => {
-  const server = net.createServer((socket) => socket.end()).listen(0, HOST);
-  await once(server, "listening");
-  const address = server.address();
-  if (typeof address !== "object" || !address) throw new Error("no port");
-
-  try {
-    await expect(dial(address.port)).rejects.toThrow(BLOCKED);
-  } finally {
-    server.close();
-  }
+  await expect(dial()).rejects.toThrow(`Unit tests must not reach ${HOST}`);
 });
 
 test("node:http still reaches a loopback server", async () => {
@@ -47,7 +32,7 @@ test("node:http still reaches a loopback server", async () => {
   expect(response.statusCode).toBe(200);
 });
 
-// Rejects with the connection error; resolves when the peer closes instead.
+// Rejects with the connection error.
 async function settled(
   connection: net.Socket | http.ClientRequest,
 ): Promise<void> {
