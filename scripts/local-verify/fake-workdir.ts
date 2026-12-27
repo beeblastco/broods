@@ -59,7 +59,11 @@ export function serveFakeWorkdir(port: number): FakeWorkdir {
         return Response.json({ id: created, state: "running" });
       }
       const state = states.get(id);
-      if (!state) return Response.json({ error: "not found" }, { status: 404 });
+      if (!state)
+        return Response.json(
+          { error: { code: "not_found", message: `no sandbox ${id}` } },
+          { status: 404 },
+        );
       if (action === "exec") {
         execs += 1;
 
