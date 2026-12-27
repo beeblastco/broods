@@ -453,6 +453,7 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 
 - `delete` asks first; without a terminal it needs `--yes`.
 - `put` uploads files up to 512 KiB. `cat` and `link` have no size limit of their own.
+- `mv` refuses a name that is taken, so delete that file first.
 
 ## sandbox
 
