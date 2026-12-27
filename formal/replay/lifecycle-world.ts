@@ -85,7 +85,7 @@ export class LifecycleWorld {
   async fetch(url: string, init?: RequestInit): Promise<Response> {
     const request = new Request(url, init);
     const { turn: call } = this;
-    if (call && url.startsWith(CORE)) {
+    if (call && new URL(url).origin === CORE) {
       call.ends = (await request.json()) as Call["ends"];
 
       return await this.#hear(call);
