@@ -18,7 +18,7 @@ export function Header(): React.JSX.Element {
 
   // px-3 and the size-6 mark put the logo's circle on the sidebar icons' axis.
   return (
-    <header className="flex h-(--header-height) shrink-0 items-center gap-3 border-b border-border px-3">
+    <header className="page-ground flex h-(--header-height) shrink-0 items-center gap-3 border-b border-border px-3 md:border-b-0">
       <button
         type="button"
         aria-label="Toggle sidebar"
