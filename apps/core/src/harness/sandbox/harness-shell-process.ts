@@ -233,7 +233,7 @@ export class HarnessShellProcess {
 
         return result;
       }
-      await delay(PROCESS_POLL_INTERVAL_MS);
+      await Bun.sleep(PROCESS_POLL_INTERVAL_MS);
     }
   }
 
@@ -339,10 +339,6 @@ export async function readHarnessStream(
   return text + decoder.decode();
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function processFileStream(
   executor: HarnessShellExecutor,
   path: string,
@@ -386,7 +382,7 @@ function processFileStream(
 
               return;
             }
-            await delay(PROCESS_POLL_INTERVAL_MS);
+            await Bun.sleep(PROCESS_POLL_INTERVAL_MS);
           }
         } catch (error) {
           if (!cancelled) controller.error(error);

@@ -421,12 +421,6 @@ private def webpSize (call : Json) : Prog Json :=
       else
         pure Twin.undefinedJson
 
-/-- `delay`: the executor runs at once and arms one timer. -/
-private def delay (call : Json) : Prog Json := do
-  Prog.drain (fun _ _ => pure ()) 4
-  let _ ← Prog.effect "setTimeout" [fn "", Twin.callArg call 0]
-  pure Twin.undefinedJson
-
 /-- `shellProcessError`: stderr, else stdout, else a message naming the operation. -/
 private def shellProcessError (call : Json) : Prog Json :=
   let result := Twin.callArg call 1
@@ -625,7 +619,6 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/sandbox/jobs.ts#stopScript" stopScript,
    Twin.traced "apps/core/src/harness/sandbox/jobs.ts#liveJobCountScript" liveJobCountScript,
    Twin.traced "apps/core/src/harness/tools/utils.ts#webpSize" webpSize,
-   Twin.traced "apps/core/src/harness/sandbox/harness-shell-process.ts#delay" delay,
    Twin.traced "apps/core/src/harness/sandbox/harness-shell-process.ts#shellProcessError"
      shellProcessError,
    Twin.traced "apps/core/src/harness/tools/filesystem-utils.ts#runSandboxBackground"
