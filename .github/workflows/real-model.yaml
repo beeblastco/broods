@@ -12,11 +12,6 @@ on:
 
 permissions: {}
 
-env:
-  # The file system release local:up serves workspaces with: bump both together.
-  FILE_SYSTEM_VERSION: PLACEHOLDER-no-file-system-release-yet
-  FILE_SYSTEM_SHA256: PLACEHOLDER-no-file-system-release-yet
-
 jobs:
   verify:
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'real-model'
@@ -36,19 +31,8 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/bun-install
 
-      - name: Install the pinned file system release and FUSE
-        # local:up serves workspaces with the file server and refuses to start without it. The pin
-        # is in this workflow's env; the file server has no release yet, so the placeholders fail
-        # here on purpose.
-        run: |
-          case "$FILE_SYSTEM_VERSION $FILE_SYSTEM_SHA256" in
-            *PLACEHOLDER*) echo "::error::FILE_SYSTEM_VERSION and FILE_SYSTEM_SHA256 are placeholders: pin a release from https://github.com/beeblastco/file-system/releases"; exit 1 ;;
-          esac
-          sudo apt-get update -q && sudo apt-get install -y -q fuse3
-          curl -fsSL -o "$RUNNER_TEMP/file-system" "https://github.com/beeblastco/file-system/releases/download/$FILE_SYSTEM_VERSION/file-system-x86_64-unknown-linux-gnu"
-          echo "$FILE_SYSTEM_SHA256  $RUNNER_TEMP/file-system" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/file-system"
-          echo "FILE_SYSTEM_BIN=$RUNNER_TEMP/file-system" >> "$GITHUB_ENV"
+      - name: Install the file system
+        uses: ./.github/actions/file-system
 
       - name: Start the local stack
         run: bun run local:up

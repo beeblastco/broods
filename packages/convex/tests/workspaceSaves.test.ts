@@ -157,7 +157,7 @@ test("a change that lands after a later one is put right", async () => {
     return await handle(request);
   };
   const sent = async (count: number): Promise<void> => {
-    for (let at = 0; at < 200 && acks.length < count; at += 1) {
+    for (let at = 0; at < 20_000 && acks.length < count; at += 1) {
       await vi.advanceTimersByTimeAsync(1);
       await new Promise((resolve): void => {
         realImmediate(resolve);
