@@ -823,7 +823,10 @@ private def acquire (call cfg request : Json) : M Acquired := do
     | .ok target => return { id := target.1, endpoint := target.2, first := false }
     | .error error =>
       if !truthy (← effect "isMicrovmGone" [error]) then return ← raise error
+      let _ ← effect "assertNamesWorkspace" [request, keyJson]
       let _ ← outcomeOf "deleteSandboxInstance" [provider, keyJson, accountOf cfg, existing]
+  else
+    let _ ← effect "assertNamesWorkspace" [request, keyJson]
   let (id, endpoint, stream) ← runMicrovm call cfg request
   let claimed ← attemptM (effect "claimSandboxInstance"
     [provider, keyJson, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds"])

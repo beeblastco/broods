@@ -4721,6 +4721,140 @@ describe("persistent acquire teardown", () => {
   );
 });
 
+describe("a workspace's sandbox that ended, used by its key alone", () => {
+  const gone = Object.assign(new Error("no such sandbox"), { statusCode: 404 });
+  const cases = [
+    {
+      provider: "lambda",
+      end: (): void => {
+        microvmGetResponses = [{ state: "TERMINATED" }];
+      },
+      created: (): number =>
+        microvmSendMock.mock.calls.filter(
+          (call) => call[0]._type === "RunMicrovm",
+        ).length,
+      options: {},
+    },
+    {
+      provider: "vercel",
+      end: (): void => {
+        vercelGetMock.mockImplementationOnce(async () => {
+          throw gone;
+        });
+      },
+      created: (): number => vercelCreateMock.mock.calls.length,
+      options: { token: "tok", teamId: "team_1", projectId: "prj_1" },
+    },
+  ];
+  const byKey = (): SandboxRunRequest => ({
+    code: "echo kept > a.txt",
+    reservationKey: `${NS}@sb_1`,
+    timeoutSeconds: 30,
+    outputLimitBytes: 4096,
+  });
+
+  it.each(cases)(
+    "$provider makes no sandbox without the workspace",
+    async ({ provider, end, created, options }) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const sandbox = createSandboxExecutor({
+        provider: provider,
+        persistent: true,
+        options: options,
+      });
+      storedSandboxExternalId = "sbx-ended";
+      end();
+
+      await expect(sandbox.run(byKey())).rejects.toThrow("agent's next use");
+      // Kept, so the sweep that ends expired reservations still finds it.
+      expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+      storedSandboxExternalId = null;
+      await expect(sandbox.run(byKey())).rejects.toThrow("agent's next use");
+      expect(created()).toBe(0);
+    },
+  );
+
+  it("lambda starts a harness machine, and starts it again once it ended", async () => {
+    const { sharedHarnessKey } = await import("./helpers/reservation-keys.ts");
+    const { MicrovmSandboxExecutor } =
+      await import("../src/harness/sandbox/microvm-executor.ts");
+    const executor = new MicrovmSandboxExecutor({
+      provider: "lambda",
+      persistent: true,
+    });
+    const reservation = { reservationKey: sharedHarnessKey("lambda") };
+
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
+    microvmGetResponses = [{ state: "TERMINATED" }];
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
+  });
+
+  it("refuses the key of every workspace folder, and only those", async () => {
+    const { sharedHarnessKey, workspaceKeys } =
+      await import("./helpers/reservation-keys.ts");
+    const { assertNamesWorkspace } =
+      await import("../src/harness/sandbox/utils.ts");
+    const { agentSandboxReservationKey } =
+      await import("../src/shared/workspaces.ts");
+
+    for (const key of workspaceKeys()) {
+      expect(() => assertNamesWorkspace({ reservationKey: key }, key)).toThrow(
+        "agent's next use",
+      );
+    }
+    for (const key of [
+      agentSandboxReservationKey("acct_1", "agent_1", "sb_1"),
+      sharedHarnessKey("lambda"),
+      sharedHarnessKey("sandbox"),
+    ]) {
+      assertNamesWorkspace({ reservationKey: key }, key);
+    }
+  });
+
+  it("vercel refuses one past its lifetime and leaves it to the agent to retire", async () => {
+    const { VercelSandboxExecutor } =
+      await import("../src/harness/sandbox/vercel-executor.ts");
+    storedSandboxExternalId = "vercel-old";
+    vercelSession = { createdAt: new Date(Date.now() - 3600_000) };
+
+    await expect(
+      new VercelSandboxExecutor({
+        ...persistentVercelConfig(),
+        lifecycle: { maxLifetimeSeconds: 900 },
+      }).run(byKey()),
+    ).rejects.toThrow("agent's next use");
+    expect(vercelDeleteMock).not.toHaveBeenCalled();
+    expect(vercelCreateMock).not.toHaveBeenCalled();
+  });
+
+  it("vercel runs nothing in a resumed session, which lost its mount", async () => {
+    const { VercelSandboxExecutor } =
+      await import("../src/harness/sandbox/vercel-executor.ts");
+    const executor = new VercelSandboxExecutor(persistentVercelConfig());
+    storedSandboxExternalId = "vercel-1";
+
+    // Mounted: the command runs.
+    expect((await executor.run(byKey())).ok).toBe(true);
+    expect(vercelCommandIncludes("echo kept")).toBe(true);
+
+    vercelRunCommandMock.mockClear();
+    vercelRunCommandMock.mockImplementationOnce(async ({ args }) => ({
+      exitCode: String(args).includes("mountpoint -q") ? 32 : 0,
+      stdout: async () => "",
+      stderr: async () => "",
+    }));
+    await expect(executor.run(byKey())).rejects.toThrow("agent's next use");
+    expect(vercelCommandIncludes("mountpoint -q")).toBe(true);
+    expect(vercelCommandIncludes("echo kept")).toBe(false);
+  });
+});
+
 describe("reservation refresh on reuse", () => {
   const cases = [
     { provider: "e2b", options: { workspaceRoot: "/workspace" } },

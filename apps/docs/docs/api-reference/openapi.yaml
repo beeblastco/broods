@@ -4631,6 +4631,12 @@ paths:
           $ref: "#/components/responses/ReservationForbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: The sandbox of a workspace ended, so nothing was run (`conflict`). It starts again, with its workspace, at the agent's next use.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "502":
           $ref: "#/components/responses/SandboxUnreachable"
 

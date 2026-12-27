@@ -252,6 +252,7 @@ private def reuseReserved (call request key externalId : Json) : Prog (Option (J
   tryCatch attempt fun error => do
     if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
     if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
+    let _ ← Prog.effect "assertNamesWorkspace" [request, key]
     let _ ← Prog.effect "this.release" [releaseRequest key externalId]
     return none
 
@@ -266,11 +267,14 @@ def acquireWithState (call request : Json) : Prog (Json × Bool) := do
     let lifecycle ← Prog.effect "resolveSandboxLifecycle" [field (config call) "lifecycle"]
     pure (truthy (← Prog.effect "outlivedMaxLifetime" [lifecycle, field reserved "claimedAt"]))
   if expired then
+    let _ ← Prog.effect "assertNamesWorkspace" [request, key]
     let _ ← Prog.effect "this.release" [releaseRequest key (field reserved "externalId")]
   let externalId := if expired || same reserved Json.null then Json.null else field reserved "externalId"
   if truthy externalId then
     if let some reservation ← reuseReserved call request key externalId then
       return reservation
+  else
+    let _ ← Prog.effect "assertNamesWorkspace" [request, key]
   createAndClaim call request key
 
 /-- `#runLifecycle`. -/
