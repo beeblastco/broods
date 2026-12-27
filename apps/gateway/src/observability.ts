@@ -1,3 +1,4 @@
+import { ReadableStream } from "node:stream/web";
 import {
   MAX_OBSERVABILITY_BACKFILL,
   isLogLevel,
@@ -707,6 +708,7 @@ async function sendBackfill(
         throw new Error("Trace history is not configured (TEMPO_URL)");
       let failures = 0;
       let nextTo: number | undefined;
+      turns?.awaitTempo();
       for await (const chunk of fetchTempoBackfill(
         tempoUrl,
         scope,
@@ -1078,7 +1080,7 @@ async function startLiveSubscription(
 ): Promise<LiveSubscription | null> {
   try {
     const connection = await getNatsConnection();
-    const { consumer, cursor, pending } = await readObservabilityStream({
+    const { messages, cursor, pending } = await readObservabilityStream({
       connection: connection,
       stream: stream,
       accountId: scope.accountId,
@@ -1090,56 +1092,28 @@ async function startLiveSubscription(
       afterSequence: afterSeq,
     });
     const isCurrent = (): boolean => state.runs[stream] === run;
-    const failReplay = (): void => {
-      if (isCurrent())
-        socket.close(
-          OBS_REPLAY_FAILED_CLOSE.code,
-          OBS_REPLAY_FAILED_CLOSE.reason,
-        );
-    };
-    let messages: ConsumerMessages | undefined;
-    const relay = async (): Promise<void> => {
-      const opened = await consumer.consume();
-      if (!isCurrent()) {
-        opened.stop();
+    if (!isCurrent()) {
+      messages.stop();
 
-        return;
-      }
-      messages = opened;
-      void relayNatsMessages(
-        socket,
-        turns
-          ? inTurn(opened, turns, isCurrent, pending > 0, failReplay)
-          : opened,
-        stream,
-        state,
-      );
-    };
-    if (turns) {
-      if (pending === 0) turns.replayed();
-      if (pending <= OBS_SMALL_REPLAY_ROWS) turns.releaseReplay();
-      void turns
-        .replayTurn()
-        .then((): Promise<void> | undefined =>
-          isCurrent() ? relay() : undefined,
-        )
-        .catch(failReplay);
-    } else await relay();
-    const live: LiveSubscription = {
+      return null;
+    }
+    if (pending === 0) turns?.replayed();
+    if (pending <= OBS_SMALL_REPLAY_ROWS) turns?.releaseReplay();
+    void relayNatsMessages(
+      socket,
+      turns ? inTurn(socket, messages, turns, pending, isCurrent) : messages,
+      stream,
+      state,
+    );
+
+    return {
       unsubscribe: (): void => {
-        messages?.stop();
+        messages.stop();
         turns?.releaseReplay();
         turns?.replayed();
       },
       cursor: cursor,
     };
-    if (!isCurrent()) {
-      live.unsubscribe();
-
-      return null;
-    }
-
-    return live;
   } catch {
     return null;
   }
@@ -1154,7 +1128,6 @@ class TraceTurns {
 
   constructor() {
     this.holdReplay();
-    this.awaitTempo();
   }
 
   holdReplay(): void {
@@ -1193,14 +1166,26 @@ class TraceTurns {
 }
 
 async function* inTurn(
+  socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
   messages: ConsumerMessages,
   turns: TraceTurns,
+  pending: number,
   isCurrent: () => boolean,
-  replaying: boolean,
-  failReplay: () => void,
 ): AsyncGenerator<JsMsg> {
+  let replaying = pending > 0;
+  let replay: AsyncIterable<JsMsg> = messages;
+  if (pending > OBS_SMALL_REPLAY_ROWS) {
+    const [ahead, held] = ReadableStream.from<JsMsg>(messages).tee();
+    replay = held;
+    void relayNatsMessages(
+      socket,
+      runningTasks(ahead, (): boolean => replaying && isCurrent()),
+      "traces",
+      { logsMinLevel: "INFO" },
+    );
+  }
   try {
-    for await (const message of messages) {
+    for await (const message of replay) {
       await turns.replayTurn();
       if (!isCurrent()) return;
       yield message;
@@ -1209,7 +1194,27 @@ async function* inTurn(
       turns.replayed();
     }
   } finally {
-    if (replaying) failReplay();
+    if (replaying && isCurrent())
+      socket.close(
+        OBS_REPLAY_FAILED_CLOSE.code,
+        OBS_REPLAY_FAILED_CLOSE.reason,
+      );
+  }
+}
+
+// The rows that show a task in progress, without their cursor: the replay sends them again.
+async function* runningTasks(
+  messages: AsyncIterable<JsMsg>,
+  isReplaying: () => boolean,
+): AsyncGenerator<{ data: Uint8Array }> {
+  for await (const message of messages) {
+    if (!isReplaying()) return;
+    const row = parseJson(
+      decoder.decode(message.data),
+    ) as ObservabilitySpanRow | null;
+    if (row && isRootSpanKind(row.kind) && row.status === "running")
+      yield { data: message.data };
+    if (message.info.pending === 0) return;
   }
 }
 

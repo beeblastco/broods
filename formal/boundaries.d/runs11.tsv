@@ -6,7 +6,7 @@ opaque	SpanImpl	OpenTelemetry span, only passed through.
 opaque	NonRecordingSpan	OpenTelemetry span, only passed through.
 external	^controller\.close$	Platform ReadableStream controller of the SSE body; the call can throw once the client has cancelled and the code ignores that.
 external	^obsState\.has$	Membership test on the gateway's WeakMap of observability sockets; the language builtin.
-external	^messages\?\.stop$	Stops the NATS consumer behind a live observability stream; the broker client is outside the runtime.
+external	^messages\.stop$	Stops the NATS consumer behind a live observability stream; the broker client is outside the runtime.
 external	^this\.(gate\?\.open|replayEnd\.resolve)$	Resolver from Promise.withResolvers, a language builtin; it settles a promise and answers nothing.
 opaque	TraceTurns	The gateway's replay gate; the twins hand it on, or read only its recorded gate and timer.
 external	^\(await connection\(\)\)\.jetstream$	NATS client call that opens JetStream on the gateway's connection.

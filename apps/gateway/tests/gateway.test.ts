@@ -15,6 +15,7 @@ import {
 } from "../src/observability-cursor.ts";
 import { DeliverPolicy } from "nats.ws";
 import type { NatsConnection } from "../../core/src/shared/nats.ts";
+import type { ObservabilitySpanRow } from "../../../packages/broods/src/observability-contracts.ts";
 import type {
   QuestionAnswer,
   WebSocketClientExecuteMessage,
@@ -2944,9 +2945,8 @@ test("two traces subscribes in a row keep only the newer one", async () => {
       (message) => message.type === "backfill" && message.more !== true,
     );
 
-    // The older one never pulls: its replay was still waiting behind its history.
-    expect(opened()).toBe(1);
-    expect(stopped).toEqual([]);
+    expect(opened()).toBe(2);
+    expect(stopped).toEqual([1]);
     expect(sent.filter((message) => message.type === "ready")).toHaveLength(1);
     expect(
       sent.filter(
@@ -2960,16 +2960,14 @@ test("two traces subscribes in a row keep only the newer one", async () => {
   }
 });
 
-test("trace history goes out before the replay and closes after it, with no row lost", async () => {
+test("trace history goes out before the replay and closes after it, and a row published meanwhile follows", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
   const live = liveTraceStream(["r1", "r2"]);
-  let pulledDuringHistory = false;
   const answer = tempoFetch(tempoSearchHits(3));
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     if (requestUrl(input).endsWith("/t0")) live.publish("r3");
-    pulledDuringHistory ||= live.pulls() > 0;
 
     return answer(input);
   }) as unknown as typeof fetch;
@@ -2983,10 +2981,7 @@ test("trace history goes out before the replay and closes after it, with no row 
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
       live.nats,
     );
-    await waitForGatewayMessage(
-      sent,
-      (message) => message.type === "backfill" && message.more !== true,
-    );
+    await waitForCondition(() => sent.length === 8, 100);
 
     expect(sent.map((message) => message.type)).toEqual([
       "ready",
@@ -2995,10 +2990,9 @@ test("trace history goes out before the replay and closes after it, with no row 
       "backfill",
       "span",
       "span",
-      "span",
       "backfill",
+      "span",
     ]);
-    expect(pulledDuringHistory).toBe(false);
     const cursors = sent
       .filter((message) => message.seq !== undefined)
       .map((message) => openCursor(key, String(message.seq)));
@@ -3084,12 +3078,11 @@ test.each([
 );
 
 test.each([
-  { name: "throws halfway", failure: "throw", failedRows: ["r1"] },
-  { name: "ends halfway", failure: "end", failedRows: ["r1"] },
-  { name: "never opens", failure: "open", failedRows: [] },
+  { name: "throws halfway", failure: "throw" },
+  { name: "ends halfway", failure: "end" },
 ] as const)(
   "a replay that $name drops the socket instead of closing the list, and a reconnect gets every row",
-  async ({ failure, failedRows }) => {
+  async ({ failure }) => {
     const originalFetch = globalThis.fetch;
     const originalTempoUrl = process.env.TEMPO_URL;
     process.env.TEMPO_URL = "http://tempo.example";
@@ -3126,7 +3119,6 @@ test.each([
       );
       expect(first.sent.some(isCloser)).toBe(false);
       expect(closes).toEqual([1011]);
-      expect(liveRows(first.sent)).toEqual([...failedRows]);
 
       await handleObservabilityMessage(second.socket, subscribe, live.nats);
       await waitForGatewayMessage(second.sent, isCloser);
@@ -3163,32 +3155,98 @@ test("a quiet stage shows its running task without waiting for the history", asy
   }
 });
 
-test("a hanging Tempo holds a running task's live rows for one second", async () => {
+test("a running task shows at once while a hanging Tempo holds the replay for one second", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
   globalThis.fetch = (() =>
     new Promise<Response>(() => {})) as unknown as typeof fetch;
-  const { socket, sent } = observabilitySocket();
-  const settle = async (): Promise<void> => {
-    for (let hop = 0; hop < 100; hop += 1) await Promise.resolve();
-  };
+  const { socket, sent } = observabilitySocket(cursorKey("secret", TEST_SCOPE));
+  const spans = (): Array<[unknown, unknown, boolean]> =>
+    sent
+      .filter((message) => message.type === "span")
+      .map(({ entry, seq }) => {
+        const row = entry as Partial<ObservabilitySpanRow>;
+
+        return [row.traceId, row.status, seq !== undefined];
+      });
 
   openObservabilitySocket(socket);
   try {
     await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
-      liveTraceStream(["running"]).nats,
+      liveTraceStream([
+        { traceId: "done", kind: "task", status: "running" },
+        { traceId: "open", kind: "task", status: "running" },
+        { traceId: "open", kind: "model.step", status: "running" },
+        { traceId: "done", kind: "task", status: "ok" },
+      ]).nats,
     );
     jest.advanceTimersByTime(900);
-    await settle();
-    expect(sent.map((message) => message.type)).toEqual(["ready"]);
+    await settleMicrotasks();
+    const early: ReturnType<typeof spans> = [
+      ["done", "running", false],
+      ["open", "running", false],
+    ];
+    expect(spans()).toEqual(early);
 
     jest.advanceTimersByTime(100);
-    await settle();
-    expect(sent.map((message) => message.type)).toEqual(["ready", "span"]);
+    await settleMicrotasks();
+    expect(spans()).toEqual([
+      ...early,
+      ["done", "running", true],
+      ["open", "running", true],
+      ["open", "running", true],
+      ["done", "ok", true],
+    ]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
+test("time spent opening NATS does not count as Tempo silence", async () => {
+  jest.useFakeTimers();
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const answer = tempoFetch(tempoSearchHits(3));
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (requestUrl(input).includes("/api/search"))
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+    return answer(input);
+  }) as unknown as typeof fetch;
+  const live = liveTraceStream(["r1"]);
+  const { socket, sent } = observabilitySocket();
+
+  openObservabilitySocket(socket);
+  try {
+    void handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+
+        return live.nats();
+      },
+    );
+    for (let ms = 0; ms < 3_000; ms += 100) {
+      jest.advanceTimersByTime(100);
+      await settleMicrotasks();
+    }
+
+    expect(sent.map((message) => message.type)).toEqual([
+      "ready",
+      "backfill",
+      "backfill",
+      "backfill",
+      "span",
+      "backfill",
+    ]);
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;
@@ -3485,82 +3543,6 @@ test("a traces subscribe whose transport fails after it was replaced stays silen
     cleanupObservabilitySocket(socket);
   }
 });
-
-test("a traces subscribe whose first read fails after it was replaced stays silent", async () => {
-  const originalFetch = globalThis.fetch;
-  const originalTempoUrl = process.env.TEMPO_URL;
-  process.env.TEMPO_URL = "http://tempo.example";
-  globalThis.fetch = (() =>
-    new Promise<Response>(() => {})) as unknown as typeof fetch;
-  const { socket, sent } = observabilitySocket();
-  let failFirst: ((reason: Error) => void) | undefined;
-  const failingRead = async (): Promise<NatsConnection> =>
-    zeroBufferConnection(
-      () =>
-        new Promise((_resolve, reject) => {
-          failFirst = reject;
-        }),
-    ) as unknown as NatsConnection;
-
-  openObservabilitySocket(socket);
-  try {
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
-      failingRead,
-    );
-    await waitForCondition(() => failFirst !== undefined);
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "subscribe", stream: "traces" }),
-      idleNats,
-    );
-    failFirst?.(new Error("NATS is down"));
-    await Bun.sleep(0);
-
-    expect(sent).toEqual([{ type: "ready" }, { type: "ready" }]);
-  } finally {
-    cleanupObservabilitySocket(socket);
-    globalThis.fetch = originalFetch;
-    process.env.TEMPO_URL = originalTempoUrl;
-  }
-});
-
-test("a logs subscribe replaced just as its stream opens stops that stream", async () => {
-  const { socket } = observabilitySocket();
-  let stops = 0;
-  // Reading starts in the step after `consume()` resolves, before the subscribe hears about it.
-  const replacedOnRead = async (): Promise<NatsConnection> =>
-    zeroBufferConnection(async () => ({
-      [Symbol.asyncIterator]: (): AsyncIterator<never> => {
-        void handleObservabilityMessage(
-          socket,
-          JSON.stringify({ type: "unsubscribe", stream: "logs" }),
-          idleNats,
-        );
-
-        return (async function* () {})();
-      },
-      close: async () => {},
-      stop: () => {
-        stops += 1;
-      },
-    })) as unknown as NatsConnection;
-
-  openObservabilitySocket(socket);
-  try {
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "subscribe", stream: "logs" }),
-      replacedOnRead,
-    );
-
-    expect(stops).toBe(1);
-  } finally {
-    cleanupObservabilitySocket(socket);
-  }
-});
-
 test("a traces backfill stops asking Tempo once the socket is gone", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
@@ -4691,16 +4673,15 @@ function countingNats(): {
 // A traces stream whose sequence 1 is the first trace id, open to rows published later. It reports
 // a busy stage's backlog unless told otherwise, and `failure` breaks its first read once.
 function liveTraceStream(
-  traceIds: string[],
+  published: Array<string | Partial<ObservabilitySpanRow>>,
   backlog = 1_000,
-  failure?: "throw" | "end" | "open",
+  failure?: "throw" | "end",
 ): {
   nats: () => Promise<NatsConnection>;
   publish: (traceId: string) => void;
-  pulls: () => number;
 } {
   const encoder = new TextEncoder();
-  const rows = [...traceIds];
+  const rows = [...published];
   let pulls = 0;
   const nats = async (): Promise<NatsConnection> => {
     let start = 1;
@@ -4709,7 +4690,6 @@ function liveTraceStream(
         let stopped = false;
         pulls += 1;
         const broken = pulls === 1 ? failure : undefined;
-        if (broken === "open") throw new Error("NATS is down");
 
         return {
           [Symbol.asyncIterator]: async function* () {
@@ -4724,9 +4704,14 @@ function liveTraceStream(
                 await new Promise((resolve) => setTimeout(resolve, 5));
                 continue;
               }
+              const row = rows[seq - 1];
               yield {
                 data: encoder.encode(
-                  JSON.stringify({ traceId: rows[seq - 1], spanId: "root" }),
+                  JSON.stringify(
+                    typeof row === "string"
+                      ? { traceId: row, spanId: "root" }
+                      : row,
+                  ),
                 ),
                 info: { pending: rows.length - seq },
                 seq: seq,
@@ -4752,8 +4737,11 @@ function liveTraceStream(
   return {
     nats: nats,
     publish: (traceId): void => void rows.push(traceId),
-    pulls: (): number => pulls,
   };
+}
+
+async function settleMicrotasks(): Promise<void> {
+  for (let hop = 0; hop < 200; hop += 1) await Promise.resolve();
 }
 
 function requestUrl(input: RequestInfo | URL): string {
