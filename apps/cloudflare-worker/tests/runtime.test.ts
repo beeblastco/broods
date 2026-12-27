@@ -141,7 +141,7 @@ it("keeps what a command wrote before it timed out", async (): Promise<void> => 
   expect(files.stdout).toBe("kept\n");
 });
 
-it("answers 413 and says nothing was kept when a command leaves a disk past the cap", async (): Promise<void> => {
+it("answers 413 and says the old files stay when a command leaves a disk past the cap", async (): Promise<void> => {
   const bucket = await runtime.getR2Bucket("STATE");
   const fs = emptyFs();
   await fs.writeFile("/workspace/big", randomBytes(15 * 1024 * 1024));
@@ -154,7 +154,7 @@ it("answers 413 and says nothing was kept when a command leaves a disk past the 
   });
 
   expect(response.status).toBe(413);
-  expect(await response.text()).toContain("none of its changes were kept");
+  expect(await response.text()).toContain("keeps the files it had before");
   const files = await exec("sb-cap", { script: "ls", persist: true });
   expect(files.stdout).toBe("big\n");
 }, 20_000);

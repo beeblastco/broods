@@ -135,7 +135,10 @@ export default {
         ),
       );
     } catch (error) {
-      return new Response(boundedMessage("invalid MCP batch", error), {
+      // A JSON parse error quotes the body, which can hold a tenant's token.
+      const why = error instanceof SyntaxError ? "not valid JSON" : error;
+
+      return new Response(boundedMessage("invalid MCP batch", why), {
         status: 400,
       });
     }

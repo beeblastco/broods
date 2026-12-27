@@ -14,7 +14,7 @@ const SANDBOX_PATH =
 const TERMINAL_SIZE = { cols: 120, rows: 32 };
 const PROMPT_UNSAFE = /[^A-Za-z0-9_.-]+/g;
 const KILL_GRACE_SECONDS = 5;
-// The exec answer can trail the command's start by a moment.
+// A cold exec's answer can trail the command's start by a moment.
 const LAUNCH_SLACK_MS = 1000;
 const STDIN_EXIT_WAIT_MS = 1000;
 const BACKSTOP_GRACE_MS = (KILL_GRACE_SECONDS + 5) * 1000;
@@ -84,6 +84,7 @@ export class Sandbox extends DurableObject<Env> {
       (): void => backstop.abort(),
       request.timeoutMs + BACKSTOP_GRACE_MS,
     );
+    const warm = instance.up;
     try {
       const process = await container
         .exec(
@@ -104,16 +105,15 @@ export class Sandbox extends DurableObject<Env> {
         .finally((): void => {
           instance.up = true;
         });
-      // Taken once exec answers, so a cold Container's boot never counts as the command's time.
-      const launchedAt = Date.now();
+      // A cold Container boots inside exec, and its boot never counts as the command's time.
+      const launchedAt = warm ? startedAt : Date.now() - LAUNCH_SLACK_MS;
       const [stdout, stderr] = await Promise.all([
         readCapped(process.stdout, request.outputLimitBytes, backstop.signal),
         readCapped(process.stderr, request.outputLimitBytes, backstop.signal),
       ]);
       const finished = await process.exitCode.catch((): null => null);
       // 124/137 are timeout's TERM/KILL, but before the deadline the command's own exit or an OOM.
-      const pastDeadline =
-        Date.now() - launchedAt + LAUNCH_SLACK_MS >= request.timeoutMs;
+      const pastDeadline = Date.now() - launchedAt >= request.timeoutMs;
       const timedOut =
         backstop.signal.aborted ||
         (pastDeadline && (finished === 124 || finished === 137));

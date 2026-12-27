@@ -58,6 +58,24 @@ it("keeps a cold Container's boot out of the command's deadline", async (): Prom
   expect(await killed).toMatchObject({ exit_code: 137, timed_out: false });
 });
 
+it("counts a warm command's time from the call, without slack", async (): Promise<void> => {
+  const fake = fakeSandbox();
+  fake.booted.resolve();
+  await fake.sandbox.exec(call(true));
+  const early = await fake.sandbox.exec({
+    ...call(true),
+    env: { WANT: "internet", EXIT: "137" },
+  });
+  const late = fake.sandbox.exec({
+    ...call(true),
+    env: { WANT: "internet", EXIT: "124" },
+  });
+  setSystemTime(Date.now() + 1000);
+
+  expect(early).toMatchObject({ exit_code: 137, timed_out: false });
+  expect(await late).toMatchObject({ exit_code: null, timed_out: true });
+});
+
 it("handles a terminal shell whose exit code never arrives", async (): Promise<void> => {
   const fake = fakeSandbox();
   fake.booted.resolve();
