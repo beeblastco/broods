@@ -13,7 +13,6 @@ import type { Id } from "@broods/convex/_generated/dataModel";
 const STATUS_LINE_MAX_CHARS = 21;
 
 const IDLE_COLOR = "bg-muted-foreground";
-const WEEK_MS = 7 * 24 * 60 * 60_000;
 
 const LEVEL_RANK: Record<MemberLevel, number> = {
   idle: 0,
@@ -112,10 +111,8 @@ export function failedRunsLabel(
 export function lastRunLabel(at: number | null, now: number): string {
   if (at === null) return "No runs in 24h";
   const age = formatAge(at, now);
-  if (age === "now") return "Last run just now";
 
-  // `formatAge` names the day past a week, which takes no "ago".
-  return now - at < WEEK_MS ? `Last run ${age} ago` : `Last run ${age}`;
+  return age === "now" ? "Last run just now" : `Last run ${age} ago`;
 }
 
 /** Disabled wins; a server on a computer not connected says so in amber, as its card does. */

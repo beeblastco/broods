@@ -26,9 +26,10 @@ const HANDLE_OFFSET = 6;
 
 const PATH_STEP = 4;
 
-// Mirror NODE_WIDTH/HEIGHT, FRAME_CHIP_HEIGHT and FRAME_HEADER_HEIGHT/GAP/PADDING.
+// Mirror NODE_WIDTH/HEIGHT and the FRAME_* sizes of canvasFrames.ts.
 const CARD_SIZE = { height: 120, width: 224 };
 const CHIP_HEIGHT = 44;
+const OPEN_CHIP_HEIGHT = 96;
 const FRAME_HEADER = 28;
 const FRAME_GAP = 8;
 const FRAME_PADDING = 8;
@@ -208,7 +209,7 @@ test("every card is one size, every group row another, whatever the card says", 
     .toEqual([CARD_SIZE.width, CARD_SIZE.height]);
 });
 
-test("clicking a chip opens it into a card and pushes the chips under it down", async ({
+test("clicking a chip opens it and pushes the chips under it down", async ({
   page,
 }) => {
   await openGallery(page);
@@ -223,7 +224,7 @@ test("clicking a chip opens it into a card and pushes the chips under it down", 
   );
   const notes = chipOf("notes");
   const repos = chipOf("repos");
-  const grown = CARD_SIZE.height - CHIP_HEIGHT;
+  const grown = OPEN_CHIP_HEIGHT - CHIP_HEIGHT;
   const secondSlot = async (): Promise<number[]> => {
     const [box, slot] = [await boxOf(frame), await boxOf(repos)];
 
@@ -244,7 +245,7 @@ test("clicking a chip opens it into a card and pushes the chips under it down", 
   await expect(notes).toHaveAttribute("data-expanded", "true");
   await expect
     .poll(secondSlot)
-    .toEqual([CARD_SIZE.height, before[1] + grown, before[2] + grown]);
+    .toEqual([OPEN_CHIP_HEIGHT, before[1] + grown, before[2] + grown]);
 
   await repos.click();
   await expect(notes).toHaveAttribute("data-expanded", "false");

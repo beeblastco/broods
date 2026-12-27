@@ -13,8 +13,8 @@ export const FRAME_GAP = 8;
 
 export const FRAME_HEADER_HEIGHT = 28;
 
-// `NODE_HEIGHT` of `canvasLayout.ts`, so an open chip is a card; inlined like the width.
-export const FRAME_MEMBER_CARD_HEIGHT = 120;
+// Shorter than `NODE_HEIGHT`: an open chip grows its frame into the gap tidy leaves under it.
+export const FRAME_MEMBER_CARD_HEIGHT = 96;
 
 export const FRAME_PADDING = 8;
 
