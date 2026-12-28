@@ -70,7 +70,7 @@ export const forStage = internalQuery({
       budgetUsage(ctx, accountId, nowMs),
       monthCostForEndpoints(ctx, [deployment], nowMs),
     ]);
-    const used = budget.pool?.totals ?? budget.totals;
+    const used = budget.counted;
     const extra = await extraUsageView(
       ctx,
       await accountOrg(ctx, accountId),

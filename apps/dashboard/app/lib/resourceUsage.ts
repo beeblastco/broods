@@ -124,7 +124,7 @@ export interface Box {
 
 export interface LimitUse {
   limit: number;
-  /** Everything counted against the limit, this project included. */
+  /** What counts against the limit: on Pro only the use made while on Pro. */
   used: number;
   percent: number;
   /** The day the limit is reached at the last week's rate, when that is this month. */
@@ -232,8 +232,7 @@ export function limitUse(
 ): LimitUse | null {
   if (budget.caps === null || info.share === null) return null;
   const limit = budget.caps[info.share];
-  const counted = budget.pool?.shared ? budget.pool.totals : budget.totals;
-  const used = counted[info.key] ?? 0;
+  const used = budget.counted[info.key] ?? 0;
   const from = Math.max(0, days.today - RATE_DAYS + 1);
   const recent = budget.days.filter((day) => {
     const index = Number(day.day.slice(8)) - 1;
