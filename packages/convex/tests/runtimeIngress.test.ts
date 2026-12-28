@@ -1662,32 +1662,22 @@ describe("runtime ingress", () => {
       expect(await stop("run")).toBe(true);
     });
 
-    test("reaches the run that a subagent's result started", async () => {
-      const stop = await chat([
-        { eventId: "run-é" },
-        { eventId: "next", reportedTo: "run-é" },
-      ]);
-
-      expect(await stop("run-é")).toBe(true);
-    });
-
     test("reaches a nested one, through each run in between", async () => {
       const stop = await chat([
         { eventId: "run", asks: "a1" },
         { eventId: "second", answers: "a1", asks: "a2" },
         { eventId: "third", answers: "a2" },
-        { eventId: "fourth", askedBy: "third" },
-        { eventId: "live", reportedTo: "fourth" },
+        { eventId: "live", askedBy: "third" },
       ]);
 
-      for (const eventId of ["live", "fourth", "third", "second", "run"]) {
+      for (const eventId of ["live", "third", "second", "run"]) {
         expect(await stop(eventId)).toBe(true);
       }
     });
 
     test.each([
-      [100, true],
-      [101, false],
+      [50, true],
+      [51, false],
     ])(
       "after %i runs in a row, reaches the first: %s",
       async (count, reached) => {
@@ -1736,6 +1726,17 @@ describe("runtime ingress", () => {
 
       expect(await stop("run")).toBe(false);
       expect(await stop("other")).toBe(true);
+    });
+
+    test("never reaches one that a subagent's result woke, whichever parent its id names", async () => {
+      const stop = await chat([
+        { eventId: "run" },
+        { eventId: "other" },
+        { eventId: "other:async-subagent:n", reportedTo: "run" },
+      ]);
+
+      expect(await stop("run")).toBe(false);
+      expect(await stop("other")).toBe(false);
     });
 
     test("never reaches a run by an id from another chat", async () => {

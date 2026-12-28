@@ -36,7 +36,6 @@ import {
   requireActiveKeyAccount,
 } from "./model/activeAccount";
 import { principalLinkValidator, type PrincipalLink } from "./model/principal";
-import { base64UrlToBytes } from "./model/stageSessionTicket";
 import {
   asyncToolResultDedupeKey,
   subagentResultDedupeKey,
@@ -49,7 +48,7 @@ const MAX_HARNESS_RESUME_STATE_BYTES = 64 * 1_024;
 // Terminal rows keep a stale expiresAt through retention; scanning them rereads every payload.
 const EXPIRABLE_STATUSES = ["queued", "processing"] as const;
 
-const MAX_CARRIED_RUNS = 100;
+const MAX_CARRIED_RUNS = 50;
 
 const MAX_DRAIN_ENVELOPES = 100;
 
@@ -1224,17 +1223,15 @@ async function carriesOn(
 }
 
 // The run this one went on from, by what the runtime stored. A caller picks its own event ids, so
-// how an id is spelled proves nothing.
+// how an id is spelled proves nothing, and a kept subagent's id names the parent that made it, not
+// the one its result wakes.
 async function carriedFrom(
   ctx: QueryCtx,
   row: Doc<"runtimeIngressEnvelopes">,
 ): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
   const job = await asyncToolResultRow(ctx, row.toolResultId);
-  const launcher = job
-    ? launchingEventId(job)
-    : subagentParentEventId(row.resultEventId);
-  const earlier = launcher
-    ? await envelopeRow(ctx, launcher)
+  const earlier = job
+    ? await envelopeRow(ctx, launchingEventId(job))
     : await runWaitingOn(ctx, row, answeredApprovals(row.events));
 
   return isOlder(earlier, row) ? earlier : null;
@@ -1260,15 +1257,6 @@ function launchingEventId({
   const tagged = parentEventId.slice(0, -suffix.length);
 
   return tagged.slice(0, tagged.lastIndexOf(":"));
-}
-
-// Core puts the parent's event id in a subagent's own: `subagent~<base64url>~<nonce>`.
-function subagentParentEventId(
-  resultEventId: string | undefined,
-): string | undefined {
-  const encoded = resultEventId?.match(/:subagent~([\w-]+)~[^~]+$/)?.[1];
-
-  return encoded && new TextDecoder().decode(base64UrlToBytes(encoded));
 }
 
 async function envelopeRow(

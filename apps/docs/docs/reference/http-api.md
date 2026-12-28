@@ -123,7 +123,7 @@ Each status also reports the owning `agentId`, plus `requestedMode`, `appliedMod
 
 ### Stop a run
 
-`POST /v1/runs/stop` ends a run at its next model step. Name it by `runId`, or by the `agentId` and `eventId` that [`broods runs --json`](cli.md#runs) shows. The second form also reaches runs that a chat channel or a cron started, and takes your own `eventId` for a run you started. A run that went on after an answer, an approval, a background job or a subagent's result still stops by its first `runId`, up to 100 times in a row. After a message from a subagent that is still working, use the `runId` of the new run.
+`POST /v1/runs/stop` ends a run at its next model step. Name it by `runId`, or by the `agentId` and `eventId` that [`broods runs --json`](cli.md#runs) shows. The second form also reaches runs that a chat channel or a cron started, and takes your own `eventId` for a run you started. A run that went on after an answer, an approval or a background job still stops by its first `runId`, up to 50 times in a row. When a subagent wakes a run that had ended, use the `runId` of the new run.
 
 ```bash
 curl -sS "$BROODS_BASE_URL/v1/runs/stop" \
