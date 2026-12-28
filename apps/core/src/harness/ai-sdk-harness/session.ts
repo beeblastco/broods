@@ -49,7 +49,7 @@ import type {
 } from "./runtime.ts";
 
 const APPROVAL_FIRST_TEXT =
-  "An approval is still waiting. Approve or deny it first and then send your message again, or send /clear to start over.";
+  "An approval is still waiting. Approve or deny it first and then send your message again.";
 const APPROVAL_SUPERSEDED_REASON =
   "The user did not approve this and sent a new message instead.";
 const HARNESS_CANCEL_RETRY_MS = 100;

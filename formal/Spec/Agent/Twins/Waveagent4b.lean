@@ -846,7 +846,7 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let waiting := field (field (field storedSession "resumeState") "continueFrom") "pendingToolApprovals"
   if isNewMessage && truthy storedSession && field storedSession "machine" == machine &&
       !(items waiting).isEmpty then
-    return ← Prog.throwError "Error" "An approval is still waiting. Approve or deny it first and then send your message again, or send /clear to start over."
+    return ← Prog.throwError "Error" "An approval is still waiting. Approve or deny it first and then send your message again."
   let occupied ← Prog.effect "occupySandbox"
     [runtimeKey, prop session "eventId",
      objDefined [("agentId", prop session "agentId"), ("conversationKey", conversationKey)]]
