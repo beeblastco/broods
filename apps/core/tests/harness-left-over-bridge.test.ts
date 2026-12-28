@@ -10,6 +10,10 @@ import { join } from "node:path";
 type Adapter = Pick<ReturnType<typeof createDeepAgents>, "doStart">;
 
 const AUTH = { ANTHROPIC_API_KEY: "test" };
+// Launched by the adapter it reports that; left over it prints its own pid and its engine's.
+const PROGRAM = `import { spawn } from "node:child_process";
+if (process.argv.includes("--workdir")) console.log("launched");
+else console.log(process.pid, spawn("sleep", ["60"]).pid);`;
 
 // The patched adapters against real processes.
 // skip: needs setsid and /proc, which macOS does not have.
@@ -29,19 +33,17 @@ describe.skipIf(!Bun.which("setsid")).each<[string, () => Adapter]>([
     const script = `${home}/.ai-sdk-harness/.harness-bootstrap/${type}/bridge.mjs`;
     const started: LeftOver[] = [];
     try {
-      await Bun.write(script, "read line");
-      await Bun.write(`${home}/other.mjs`, "read line");
-      // The child stands for the engine: same process group, another command line.
-      const bridge = startGroup(
-        `sleep 60 & echo $!; exec -a node bash ${script} --bridge-state-dir ${home}`,
+      await Bun.write(script, PROGRAM);
+      await Bun.write(`${home}/other.mjs`, PROGRAM);
+      // A shell leads the group, as when core launches a bridge.
+      const bridge = startGroup(`node ${script}; true`);
+      const other = startGroup(`node ${home}/other.mjs ${script} node node`);
+      const reader = startGroup(`exec tail ${script} -f`);
+      started.push(bridge, other, reader);
+      const [bridgePids = [], otherPids = []] = await Promise.all(
+        [bridge, other, reader].map(firstPids),
       );
-      started.push(bridge);
-      const others = [
-        `echo; exec -a node bash ${home}/other.mjs --bridge-state-dir ${home}`,
-        `echo; exec tail -f ${script}`,
-      ].map(startGroup);
-      started.push(...others);
-      const [engine] = await Promise.all([bridge, ...others].map(firstLine));
+      let launched = "";
       const launch = create().doStart({
         sessionId: "session-1",
         sessionWorkDir: `${home}/work`,
@@ -54,19 +56,25 @@ describe.skipIf(!Bun.which("setsid")).each<[string, () => Adapter]>([
           writeTextFile: async (): Promise<void> => {},
           run: ({ command }: { command: string }) => runShell(command, home),
           spawn: async ({ command }: { command: string }): Promise<never> => {
-            // The bridge's file is no program, so the launch itself ends at once.
-            await runShell(command, home);
+            launched = (await runShell(command, home)).stdout;
             throw new Error("far enough");
           },
         },
       } as never);
 
       await expect(launch).rejects.toThrow("far enough");
-      expect([bridge.pid, Number(engine)].map(isRunning)).toEqual([
-        hasAddress,
-        hasAddress,
+      expect(launched).toContain("launched");
+      // The engine gets the same signal but nothing waits for it.
+      for (let i = 0; !hasAddress && i < 40; i++) {
+        if (!bridgePids.some(isRunning)) break;
+        await Bun.sleep(50);
+      }
+      expect(bridgePids.map(isRunning)).toEqual([hasAddress, hasAddress]);
+      expect([...otherPids, reader.pid].map(isRunning)).toEqual([
+        true,
+        true,
+        true,
       ]);
-      expect(others.map(({ pid }) => isRunning(pid))).toEqual([true, true]);
     } finally {
       for (const { pid } of started) endGroup(pid);
       await rm(home, { recursive: true, force: true });
@@ -84,10 +92,11 @@ function endGroup(pid: number): void {
   }
 }
 
-async function firstLine(left: LeftOver): Promise<string> {
+/** The pids PROGRAM prints, which also says that it runs by now. */
+async function firstPids(left: LeftOver): Promise<number[]> {
   const { value } = await left.stdout.getReader().read();
 
-  return new TextDecoder().decode(value).trim();
+  return new TextDecoder().decode(value).split(" ").map(Number);
 }
 
 /** A process that ended but is not reaped yet has no command line any more. */

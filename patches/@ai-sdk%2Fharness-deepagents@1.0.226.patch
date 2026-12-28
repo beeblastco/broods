@@ -39,7 +39,7 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..562fe0b401f04cf22605da477e75bb40
  			for (const [key, indexedWrites] of Object.entries(saver.writes)) {
  				if (!retainedCheckpointKeys.has(key)) continue;
 diff --git a/dist/index.js b/dist/index.js
-index a6be6f885e39b5acabf1949749e858e28a08f0c2..36e48d0c137752f278efdee86ec54e4a14799f71 100644
+index a6be6f885e39b5acabf1949749e858e28a08f0c2..d4268e66a02e5a209db4a860e4fb71dad33d7a1d 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1,3 +1,6 @@
@@ -67,7 +67,7 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..36e48d0c137752f278efdee86ec54e4a
  			});
  			const proc = await toolSafeSandboxSession.spawn({
 -				command: `node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ${shellQuote(workDir)} --home-dir ${shellQuote(homeDir)} --bridge-state-dir ${shellQuote(bridgeStateDir)} --bootstrap-dir ${shellQuote(bootstrapDir)}${isResume ? " --resume true" : ""}${settings.hostDisconnectTimeoutMs !== void 0 ? ` --host-disconnect-timeout-ms ${shellQuote(String(settings.hostDisconnectTimeoutMs))}` : ""}`,
-+				command: `${coords ? "" : `for p in $(grep -cazxF -enode -e${shellQuote(`${bootstrapDir}/bridge.mjs`)} -e--bridge-state-dir /proc/[0-9]*/cmdline | sed -n 's|/cmdline:3$||p'); do kill -KILL -- "-$(cut -d' ' -f5 $p/stat)"; for i in $(seq 100); do grep -q . $p/cmdline || break; sleep 0.05; done; done 2>/dev/null; `}node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ${shellQuote(workDir)} --home-dir ${shellQuote(homeDir)} --bridge-state-dir ${shellQuote(bridgeStateDir)} --bootstrap-dir ${shellQuote(bootstrapDir)}${isResume ? " --resume true" : ""}${settings.hostDisconnectTimeoutMs !== void 0 ? ` --host-disconnect-timeout-ms ${shellQuote(String(settings.hostDisconnectTimeoutMs))}` : ""}`,
++				command: `${coords ? "" : `for p in $(grep -lF -- ${shellQuote(`${bootstrapDir}/bridge.mjs`)} /proc/[0-9]*/cmdline); do { IFS= read -rd "" a; IFS= read -rd "" b; } <$p && [ "$a" = node ] && [ "$b" = ${shellQuote(`${bootstrapDir}/bridge.mjs`)} ] && kill -KILL -- "-$(cut -d' ' -f5 $(dirname $p)/stat)" && for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done 2>/dev/null; `}node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ${shellQuote(workDir)} --home-dir ${shellQuote(homeDir)} --bridge-state-dir ${shellQuote(bridgeStateDir)} --bootstrap-dir ${shellQuote(bootstrapDir)}${isResume ? " --resume true" : ""}${settings.hostDisconnectTimeoutMs !== void 0 ? ` --host-disconnect-timeout-ms ${shellQuote(String(settings.hostDisconnectTimeoutMs))}` : ""}`,
  				env,
  				abortSignal: startOpts.abortSignal
  			});
