@@ -22,7 +22,7 @@ export function budgetLevel(usedPercent: number): BudgetLevel {
 // EUR budgets stay in the backend; the dashboard gets caps and percentages (account/budget.ts).
 export const FREE_MONTHLY_BUDGET_EUR = 5;
 
-// Nearly the whole €20 unit, by the owner's choice of what Pro includes.
+// The most one €20 unit may cost when every cap is used up.
 export const PRO_MONTHLY_BUDGET_EUR = 19;
 
 export type Plan = Infer<typeof planValidator>;
