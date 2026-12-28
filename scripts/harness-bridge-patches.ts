@@ -69,6 +69,14 @@ const OPENCODE_ENGINE_FIX: [string, string][] = [
     "async function endRuntime() {\n\tconst { client, sessionId } = runtime;\n\tif (client && sessionId) await Promise.race([legacySessionAbort({ client, sessionId }).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2e3))]);\n\tengineStop.abort();\n\tcloseRuntime();\n}\nfunction closeRuntime() {\n",
   ],
 ];
+// pnpm makes `.bin/opencode` a shell script that starts the engine as a child, so the stop signal
+// ended only that shell. Every install writes the script again, so the link comes right after it.
+const OPENCODE_ENGINE_LINK_FIX: [string, string][] = [
+  [
+    '{ command: "./node_modules/.bin/opencode --version" }',
+    '{ command: "ln -sf ../opencode-ai/bin/opencode.exe node_modules/.bin/opencode" }, { command: "./node_modules/.bin/opencode --version" }',
+  ],
+];
 // The run's stop signal killed the bridge before it could end that command and answer the stop. A
 // stop while the bridge starts, or one it does not answer, still ends it, and the wait after that
 // removes its files. A bridge whose engine is not up yet does not know the chat's id: core does.
@@ -154,7 +162,9 @@ async function adapterPatch(name: string, version: string): Promise<string> {
         : embedBridgeAssets(
             applyFixes(source, [
               ...LEFT_OVER_BRIDGE_FIX,
-              ...(name === "@ai-sdk/harness-opencode" ? OPENCODE_STOP_FIX : []),
+              ...(name === "@ai-sdk/harness-opencode"
+                ? [...OPENCODE_ENGINE_LINK_FIX, ...OPENCODE_STOP_FIX]
+                : []),
             ]),
           ),
     );

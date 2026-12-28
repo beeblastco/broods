@@ -16,14 +16,32 @@ const AUTH = { ANTHROPIC_API_KEY: "test" };
 const PROGRAM = `import { spawn } from "node:child_process";
 if (process.argv.includes("--workdir")) console.log("launched", process.env.p);
 else console.log(process.pid, spawn("sleep", ["60"]).pid);`;
-// In place of OpenCode's own SDK: an engine that never comes up, and ends when the signal says so.
+const ENGINE = `#!/bin/sh
+[ "$1" = serve ] || exit 0
+echo $$ > "$HOME/engine"
+exec sleep 60`;
+// What pnpm makes of the engine in .bin: a shell that starts it as a child.
+const ENGINE_SCRIPT = `#!/bin/sh
+"$(dirname "$0")/../opencode-ai/bin/opencode.exe" "$@"
+exit $?`;
+// In place of OpenCode's own SDK. With COMES_UP its turn hangs, and the abort of that turn notes
+// whether the engine still ran.
 const ENGINE_SDK = `import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
-export const createOpencodeClient = () => ({});
-export const createOpencodeServer = ({ signal }) => new Promise((_, reject) => {
-  const engine = spawn("sleep", ["60"]);
+const note = (name, text) => writeFileSync(process.env.HOME + "/" + name, text);
+let engine;
+export const createOpencodeClient = () => ({
+  mcp: { status: async () => ({}) },
+  session: {
+    abort: async () => note("aborted", engine.killed ? "too late" : "first"),
+    get: async () => ({}),
+    messages: () => new Promise(() => note("turn", "runs")),
+  },
+});
+export const createOpencodeServer = ({ signal }) => new Promise((resolve, reject) => {
+  engine = spawn("opencode", ["serve"]);
   signal?.addEventListener("abort", () => { engine.kill(); reject(signal.reason); });
-  writeFileSync(process.env.HOME + "/engine", String(engine.pid));
+  if (process.env.COMES_UP) resolve({ url: "", close: () => engine.kill() });
 });`;
 
 // The patched adapters against real processes.
@@ -96,9 +114,10 @@ describe.skipIf(!Bun.which("setsid")).each<[string, () => Adapter]>([
 // skip: needs setsid and /proc, which macOS does not have.
 describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
   it.each([
-    ["while its engine starts", true],
-    ["before any turn", false],
-  ])("%s keeps the chat and leaves no process", async (_what, hasTurn) => {
+    ["while a turn runs", "turn"],
+    ["while its engine starts", "engine"],
+    ["before any turn", undefined],
+  ])("%s keeps the chat and leaves no process", async (_what, awaited) => {
     const home = await mkdtemp(join(tmpdir(), "stopped-bridge-"));
     const modules = `${home}/.ai-sdk-harness/.harness-bootstrap/opencode/node_modules`;
     const adapter = Bun.resolveSync(
@@ -123,16 +142,25 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
           `${modules}/@vscode/ripgrep/index.js`,
           'exports.rgPath = "rg";',
         ),
+        Bun.write(`${modules}/opencode-ai/bin/opencode.exe`, ENGINE),
+        Bun.write(`${modules}/.bin/opencode`, ENGINE_SCRIPT),
       ]);
       const utils = Bun.resolveSync("@ai-sdk/harness/utils", dirname(adapter));
       await symlink(
         dirname(Bun.resolveSync("ws/package.json", dirname(utils))),
         `${modules}/ws`,
       );
-      const session = await createOpenCode({
-        provider: "anthropic",
-        auth: AUTH,
-      }).doStart({
+      const harness = createOpenCode({ provider: "anthropic", auth: AUTH });
+      const setup = await harness.getBootstrap!();
+      const programs = `${modules}/.bin/opencode ${modules}/opencode-ai/bin/opencode.exe`;
+      for (const { command } of setup.commands) {
+        const { exitCode } = await runShell(
+          `cd ${modules}/..; pnpm() { chmod +x ${programs}; }; ${command}`,
+          home,
+        );
+        expect(exitCode).toBe(0);
+      }
+      const session = await harness.doStart({
         sessionId: "session-1",
         sessionWorkDir: `${home}/work`,
         resumeFrom: {
@@ -165,7 +193,11 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
               command: command,
               env: env,
               executor: {
-                exec: (line, options) => runShell(line, home, options?.env),
+                exec: (line, options) =>
+                  runShell(line, home, {
+                    ...options?.env,
+                    ...(awaited === "turn" ? { COMES_UP: "1" } : {}),
+                  }),
               },
               workingDirectory: home,
             });
@@ -174,7 +206,7 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
           },
         },
       } as never);
-      if (hasTurn) {
+      if (awaited) {
         const turn = await session.doPromptTurn({
           emit: (): void => {},
           prompt: "go",
@@ -184,21 +216,25 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
         void Promise.resolve(turn.done).catch((error: unknown): void => {
           failure = error;
         });
-        for (let i = 0; engine === 0 && i < 200; i++) {
+        for (let i = 0; i < 200; i++) {
           if (failure) throw failure;
-          engine = Number(
-            await Bun.file(`${home}/engine`)
-              .text()
-              .catch(() => 0),
-          );
+          if (Bun.file(`${home}/${awaited}`).size > 0) break;
           await Bun.sleep(20);
         }
+        engine = Number(await Bun.file(`${home}/engine`).text());
         expect(isRunning(engine)).toBe(true);
       }
 
       const { data } = await session.doStop();
 
       expect(data).toMatchObject({ openCodeSessionId: "ses_1" });
+      if (awaited === "turn") {
+        expect(await Bun.file(`${home}/aborted`).text()).toBe("first");
+      }
+      // The engine gets a signal but nothing waits for it.
+      for (let i = 0; engine > 0 && isRunning(engine) && i < 40; i++) {
+        await Bun.sleep(50);
+      }
       expect(engine > 0 && isRunning(engine)).toBe(false);
     } finally {
       await bridge?.kill();
