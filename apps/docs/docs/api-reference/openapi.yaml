@@ -7449,7 +7449,9 @@ components:
         key.
         A CLI login token (`bcli_...`, from `broods login`) works on every
         account route like the account key for an org owner or admin, except
-        rotating the account key (403). For another member it works only where
+        rotating the account key and the sandbox actions `exec`, `terminal` and
+        `refresh` (403). `suspend`, `resume`, `terminate` and `snapshot` take
+        only an owner's or admin's login. For another member it works only where
         their role's live policies allow the route's action, refused wherever
         a deny could apply; a route with no policy action answers 403. The
         dashboard lends its agent also gets 403 on role writes, assume-role
@@ -7626,7 +7628,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     ReservationForbidden:
-      description: Reservation does not belong to this account or sandbox config, or the role's policy denies this sandbox
+      description: Reservation does not belong to this account or sandbox config, the role's policy denies this sandbox, or the CLI login may not run this action. On `suspend`, `resume`, `terminate` and `snapshot`, a login the dashboard lent its agent gets the code `read_only_after_logs` once its conversation read logs
       content:
         application/json:
           schema:

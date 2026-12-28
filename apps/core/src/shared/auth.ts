@@ -38,7 +38,7 @@ export type AuthContext =
       kind: "account";
       account: AccountRecord;
       viaServiceToken?: boolean;
-      // The WorkOS user an MCP OAuth sign-in proved; absent for an account key.
+      // The WorkOS user an MCP sign-in or a `broods login` proved; absent for an account key.
       signedInUserId?: string;
     }
   | {
