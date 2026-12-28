@@ -3022,103 +3022,10 @@ test("two traces subscribes in a row keep only the newer one", async () => {
 
 test.each([
   {
-    name: "closes after a replay that keeps moving for over 2 minutes",
-    drainMs: { r1: 90_000, r2: 90_000, closer: 0 },
-    outcome: ["r1", "r2", "r3", "closer"],
-  },
-  {
-    name: "closes after running tasks that take over 2 minutes to send ahead",
-    rows: ["a", "b", "c"].map((id, index) => ({
-      traceId: id,
-      spanId: id,
-      kind: "task" as const,
-      status: "running" as const,
-      startTimeMs: index,
-    })),
-    drainMs: { a: 50_000, b: 50_000, c: 50_000, closer: 0 },
-    outcome: ["c", "b", "a", "a", "b", "c", "closer"],
-  },
-  {
-    name: "ends the socket when the client stops taking replay rows",
-    drainMs: { r1: 90_000, r2: Infinity, closer: 0 },
-    outcome: ["r1", "r2", 1011],
-  },
-  {
-    name: "ends the socket when NATS leaves the replay hanging",
-    failure: "hang" as const,
-    outcome: ["r1", 1011],
-  },
-  {
-    name: "ends the socket when the replay throws",
-    failure: "throw" as const,
-    outcome: [1011],
-  },
-  {
-    name: "ends the socket when the replay stops short",
-    failure: "end" as const,
-    outcome: ["r1", 1011],
-  },
-  {
-    name: "leaves the socket open when a later row is dropped",
-    drainMs: { r1: 0, r2: 0, closer: 8_000 },
-    later: ["dropped", "live"],
-    outcome: ["r1", "r2", "r3", "closer", "live"],
-  },
-])(
-  "a first trace list $name",
-  async ({ rows = ["r1", "r2", "r3"], drainMs, failure, later, outcome }) => {
-    jest.useFakeTimers();
-    const live = liveTraceStream(rows, 1_000, failure);
-    const stalls = new Map<unknown, number>(Object.entries(drainMs ?? {}));
-    const client = tracesClient({
-      took: (what): void => {
-        client.fullUntil = Math.max(
-          client.fullUntil,
-          Date.now() + (stalls.get(what) ?? 0),
-        );
-        if (what === "closer") later?.forEach((row) => live.publish(row));
-      },
-    });
-    await client.subscribe(live.nats);
-    for (let second = 0; second < 400; second += 1) {
-      await settleMicrotasks();
-      jest.advanceTimersByTime(1_000);
-    }
-
-    expect(client.seen.filter((what) => what !== "trace")).toEqual([
-      ...outcome,
-    ]);
-  },
-);
-
-test.each(["throw", "end"] as const)(
-  "a resumed traces socket closes when its live feed ends (%s)",
-  async (failure) => {
-    const key = cursorKey("secret", TEST_SCOPE);
-    const client = tracesClient({ key: key });
-    await client.subscribe(
-      liveTraceStream(["r1", "r2", "r3"], 1_000, failure).nats,
-      { backfill: undefined, afterSeq: sealCursor(key, 1) },
-    );
-    await waitForCondition(() => client.seen.includes(1011));
-
-    expect(client.seen).toEqual(["r2", 1011]);
-  },
-);
-
-test.each([
-  {
     name: "a live row waits for one trace at most",
     traceKb: 40,
     traces: 20,
     waitMs: 420,
-  },
-  // Two traces, as the second can take the room a row waits for, and the 512 KiB ahead of it.
-  {
-    name: "a live row is not lost behind a huge trace",
-    traceKb: 1_300,
-    traces: 2,
-    waitMs: 21_000,
   },
   {
     name: "live rows go between the traces of an older page",
@@ -3181,49 +3088,61 @@ test.each([
   },
 );
 
-test("a new subscribe gets its list while the replay of the one it replaces hangs", async () => {
+test.each(["hang", "throw", "end"] as const)(
+  "a replay that fails in its first rows does not hold up the history (%s)",
+  async (failure) => {
+    const live = liveTraceStream(["r1", "r2", "r3"], 1_000, failure);
+    const client = tracesClient({});
+    const startedAt = Date.now();
+    await client.subscribe(live.nats);
+    // Only a replay that hangs is held, until the next subscribe replaces it.
+    if (failure === "hang") await client.subscribe(live.nats);
+    await waitForCondition(() => client.seen.includes("closer"));
+
+    expect(client.seen.filter((what) => what === "trace")).toHaveLength(3);
+    expect(Date.now() - startedAt).toBeLessThan(1_500);
+  },
+);
+
+test("large traces do not pile up in front of a slow client", async () => {
+  jest.useFakeTimers();
+  let mostUnsent = 0;
+  const client = tracesClient({
+    tempo: tempoFetch(tempoSearchHits(6), 1_300_000),
+    bytesPerMs: 125,
+    took: (): void => {
+      mostUnsent = Math.max(mostUnsent, client.socket.getBufferedAmount());
+    },
+  });
+  await client.subscribe(liveTraceStream([], 0).nats);
+  for (let second = 0; second < 80; second += 1) {
+    await settleMicrotasks();
+    jest.advanceTimersByTime(1_000);
+  }
+
+  expect(client.seen.filter((what) => what === "trace")).toHaveLength(6);
+  expect(mostUnsent).toBeLessThan(2_000_000);
+});
+
+test("a replay that hangs holds up the history for 2 seconds", async () => {
   jest.useFakeTimers();
   const live = liveTraceStream(["r1", "r2", "r3"], 1_000, "hang");
   const client = tracesClient({});
   await client.subscribe(live.nats);
-  // Its history is out after the 2 s hold, and its closer waits for the replay.
-  await waitForCondition(
-    () => client.seen.filter((what) => what === "trace").length === 3,
-    600,
-  );
-  await client.subscribe(live.nats);
-  await waitForCondition(() => client.seen.includes("closer"));
-  jest.advanceTimersByTime(3 * 60_000);
+  await settleMicrotasks();
+  jest.advanceTimersByTime(1_990);
+  await settleMicrotasks();
+  expect(client.seen).toEqual([]);
 
-  expect(client.seen).not.toContain(1011);
-});
-
-test("a replaced page stops loading, also while none of its traces has a row", async () => {
-  const firstBatch = Promise.withResolvers<void>();
-  const replaced = Promise.withResolvers<void>();
-  let lookups = 0;
-  const client = tracesClient({
-    tempo: (async (input: RequestInfo | URL): Promise<Response> => {
-      if (requestUrl(input).includes("/api/search"))
-        return json({ traces: tempoSearchHits(36, 0) });
-      lookups += 1;
-      firstBatch.resolve();
-      await replaced.promise;
-
-      return new Response(null, { status: 404 });
-    }) as typeof fetch,
-  });
-  await client.subscribe(idleNats, {
-    backfill: 100,
-    historyOnly: true,
-    range: { from: 0, to: 60_000 },
-  });
-  await firstBatch.promise;
-  cleanupObservabilitySocket(client.socket);
-  replaced.resolve();
-  await Bun.sleep(20);
-
-  expect(lookups).toBe(12);
+  jest.advanceTimersByTime(10);
+  await settleMicrotasks();
+  expect(client.seen.toSorted()).toEqual([
+    "closer",
+    "r1",
+    "trace",
+    "trace",
+    "trace",
+  ]);
 });
 
 test("while Tempo hangs, a task still running goes first, without a cursor, then the replay, then new rows", async () => {
@@ -3291,9 +3210,9 @@ test("the running tasks that started last go first, up to about 1 MB", async () 
   }));
   const client = tracesClient({});
   await client.subscribe(liveTraceStream(tasks).nats);
-  await waitForCondition(() => client.seen.includes("closer"));
-
   const ids = tasks.map(({ traceId }) => traceId);
+  await waitForCondition(() => client.seen.lastIndexOf("r29") >= 17 + 29);
+
   const lastStartedFirst = tasks
     .toSorted((a, b) => b.startTimeMs - a.startTimeMs)
     .map(({ traceId }) => traceId);
@@ -3303,24 +3222,27 @@ test("the running tasks that started last go first, up to about 1 MB", async () 
   ]);
 });
 
-test("the history waits for the running tasks of a replay that is slower than Tempo", async () => {
-  const live = liveTraceStream([], 2);
-  const client = tracesClient({});
-  await client.subscribe(live.nats);
-  await Bun.sleep(50);
-  expect(client.seen).toEqual([]);
+test.each([3, 0])(
+  "a history of %d traces waits for the running tasks of a replay that is slower than Tempo",
+  async (traces) => {
+    const live = liveTraceStream([], 2);
+    const client = tracesClient({ tempo: tempoFetch(tempoSearchHits(traces)) });
+    await client.subscribe(live.nats);
+    await Bun.sleep(50);
+    expect(client.seen).toEqual([]);
 
-  live.publish({
-    traceId: "open",
-    kind: "task",
-    spanId: "open",
-    status: "running",
-  });
-  live.publish("r2");
-  await waitForCondition(() => client.seen.includes("closer"));
-  expect(client.seen[0]).toBe("open");
-  expect(client.seen.filter((what) => what === "trace")).toHaveLength(3);
-});
+    live.publish({
+      traceId: "open",
+      kind: "task",
+      spanId: "open",
+      status: "running",
+    });
+    live.publish("r2");
+    await waitForCondition(() => client.seen.includes("closer"));
+    expect(client.seen[0]).toBe("open");
+    expect(client.seen.filter((what) => what === "trace")).toHaveLength(traces);
+  },
+);
 
 test("a queued replay that takes long to read is held for 2 seconds at most", async () => {
   jest.useFakeTimers();
@@ -3347,7 +3269,7 @@ test("a queued replay that takes long to read is held for 2 seconds at most", as
     };
   });
   await client.subscribe(liveTraceStream(rows).nats);
-  await waitForCondition(() => client.seen.includes("closer"), 5_000);
+  await waitForCondition(() => client.seen.includes("r39"), 5_000);
 
   expect(client.seen[0]).toBe("r0");
   // 20 rows take the 2 seconds.
@@ -3381,9 +3303,11 @@ test("a replay is held up to about 16 MB, and a task that starts after that wait
       running("late", 3),
     ]).nats,
   );
-  await waitForCondition(() => client.seen.includes("closer"));
+  await waitForCondition(() => client.seen.includes("late"));
 
-  expect(client.seen.filter((what) => what !== "trace")).toEqual([
+  expect(
+    client.seen.filter((what) => what !== "trace" && what !== "closer"),
+  ).toEqual([
     "below",
     "early",
     "early",
@@ -3393,11 +3317,10 @@ test("a replay is held up to about 16 MB, and a task that starts after that wait
     "below",
     "large3",
     "late",
-    "closer",
   ]);
 });
 
-test("a feed that breaks while the held replay goes out closes the socket and nothing else", async () => {
+test("a feed that breaks while the held replay goes out ends with the rows it had", async () => {
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
   process.on("unhandledRejection", onUnhandled);
@@ -3409,8 +3332,9 @@ test("a feed that breaks while the held replay goes out closes the socket and no
     expect(unhandled).toEqual([]);
 
     client.fullUntil = 0;
-    await waitForCondition(() => client.seen.includes(1011));
-    expect(client.seen).toEqual(["r1", "r2", 1011]);
+    await waitForCondition(() => client.seen.includes("r2"));
+    expect(client.seen).toEqual(["r1", "r2"]);
+    expect(unhandled).toEqual([]);
   } finally {
     process.off("unhandledRejection", onUnhandled);
   }
@@ -3420,7 +3344,9 @@ test("no two senders use the same room when large traces and rows wake together"
   let taken = 0;
   let sharedRoom = 0;
   const client = tracesClient({
-    took: (): void => {
+    took: (what): void => {
+      // The closing message is small and does not wait.
+      if (what === "closer") return;
       if (taken > 0) sharedRoom += 1;
       taken += 1;
       client.fullUntil = Infinity;
@@ -3434,61 +3360,12 @@ test("no two senders use the same room when large traces and rows wake together"
   }, 10);
   try {
     await client.subscribe(liveTraceStream(["r1", "r2", "r3", "r4"]).nats);
-    await waitForCondition(() => client.seen.includes("closer"), 200);
+    await waitForCondition(() => client.seen.length === 8, 200);
     expect(sharedRoom).toBe(0);
-    expect(client.seen).toHaveLength(8);
   } finally {
     clearInterval(drained);
   }
 });
-
-test("the history closes after the last waiting row, while new rows keep arriving faster than the client takes them", async () => {
-  jest.useFakeTimers();
-  const last = Promise.withResolvers<string>();
-  const live = liveTraceStream(["r1", "r2", last.promise], 3);
-  let busy = false;
-  const client = tracesClient({
-    bytesPerMs: 4 * 1024,
-    took: (what): void => {
-      if (busy && what !== "trace")
-        live.publish({ traceId: "new", name: "x".repeat(100_000) });
-    },
-  });
-  await client.subscribe(live.nats);
-  await waitForCondition(
-    () => client.seen.filter((what) => what === "trace").length === 3,
-    5_000,
-  );
-  await settleMicrotasks();
-  jest.advanceTimersByTime(1_000);
-  await settleMicrotasks();
-  expect(client.seen).toEqual(expect.arrayContaining(["r1", "r2"]));
-  expect(client.seen).not.toContain("closer");
-
-  busy = true;
-  for (let index = 0; index < 10; index += 1) live.publish("new");
-  last.resolve("r3");
-  await waitForCondition(() => client.seen.includes("closer"), 5_000);
-  expect(client.seen.indexOf("r3")).toBeGreaterThan(-1);
-  expect(client.seen.indexOf("closer")).toBeGreaterThan(
-    client.seen.indexOf("r3"),
-  );
-});
-
-test.each([
-  { name: "replay row", refused: '"traceId":"r1"' },
-  { name: "history row", refused: '"more":true' },
-  { name: "closing message", refused: '"entries":[]' },
-])(
-  "a $name the socket drops closes it, so the client loads the list again",
-  async ({ refused }) => {
-    const client = tracesClient({ refused: refused });
-    await client.subscribe(liveTraceStream(["r1"]).nats);
-    await waitForCondition(() => client.seen.includes(1011));
-
-    expect(client.seen).not.toContain("closer");
-  },
-);
 
 test("two logs subscribes in a row keep only the newer one", async () => {
   const { socket, sent } = observabilitySocket();
@@ -4595,17 +4472,9 @@ test("a replaced subscribe lets go of its replay while the socket is still full"
 
   openObservabilitySocket(socket);
   try {
-    void relayNatsMessages(
-      socket,
-      messages(),
-      "traces",
-      { logsMinLevel: "INFO" },
-      {
-        open: true,
-        announced: Promise.withResolvers<void>(),
-        replayed: Promise.withResolvers<void>(),
-      },
-    );
+    void relayNatsMessages(socket, messages(), "traces", {
+      logsMinLevel: "INFO",
+    });
     await settleMicrotasks();
     jest.advanceTimersByTime(20);
     await settleMicrotasks();
@@ -5037,7 +4906,7 @@ function countingNats(): {
 // a busy stage's backlog unless told otherwise, and `failure` breaks its first read once, after
 // `failAfter` rows.
 function liveTraceStream(
-  published: Array<string | Partial<ObservabilitySpanRow> | Promise<string>>,
+  published: Array<string | Partial<ObservabilitySpanRow>>,
   backlog = 1_000,
   failure?: "throw" | "end" | "hang",
   failAfter = 1,
@@ -5070,8 +4939,7 @@ function liveTraceStream(
                 await new Promise((resolve) => setTimeout(resolve, 5));
                 continue;
               }
-              const next = rows[seq - 1];
-              const row = next instanceof Promise ? await next : next;
+              const row = rows[seq - 1];
               yield {
                 data: encoder.encode(
                   JSON.stringify(
@@ -5149,17 +5017,15 @@ interface TracesClient {
 }
 
 // An open traces socket in front of a stand-in Tempo, cleaned up after the test. `took` runs after
-// each row, trace or closer; `bytesPerMs` is how fast the client reads; `refused` is never taken.
+// each row, trace or closer; `bytesPerMs` is how fast the client reads.
 function tracesClient({
   bytesPerMs,
   key,
-  refused,
   tempo = tempoFetch(tempoSearchHits(3)),
   took,
 }: {
   bytesPerMs?: number;
   key?: Buffer;
-  refused?: string;
   tempo?: typeof fetch;
   took?: (what: unknown) => void;
 }): TracesClient {
@@ -5193,7 +5059,6 @@ function tracesClient({
       Math.max(0, client.fullUntil - Date.now()) * (bytesPerMs ?? 1024 * 1024),
     send: (value: string): number => {
       if (socket.readyState !== WebSocket.OPEN) return 0;
-      if (refused && value.includes(refused)) return 0;
       const count = send(value);
       const { type, entry, more } = sent.at(-1)!;
       if (type !== "span" && type !== "backfill") return count;

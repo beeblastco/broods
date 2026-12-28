@@ -13,7 +13,6 @@ import {
 } from "../../../packages/broods/src/observability-contracts.ts";
 import {
   readObservabilityStream,
-  type ConsumerMessages,
   type JsMsg,
   type NatsConnection,
 } from "../../core/src/shared/nats.ts";
@@ -128,9 +127,8 @@ const OBS_SHED_BUFFERED_BYTES = 512 * 1024;
 const OBS_ANY_BUFFERED_BYTES = Number.MAX_SAFE_INTEGER;
 const OBS_DRAIN_POLL_MS = 20;
 const OBS_DRAIN_MAX_WAIT_MS = 5_000;
-// NATS or the client can stall halfway through a replay. A row of the trace list waits this long
-// for a slow client, because dropping one makes the client load everything again.
-const OBS_LIST_MAX_WAIT_MS = 2 * 60 * 1000;
+// How long a history trace waits for a slow client.
+const OBS_HISTORY_MAX_WAIT_MS = 2 * 60 * 1000;
 const OBS_REPLAY_HOLD_MS = 2_000;
 // For each tab that opens. Reading the held rows takes a few times their size.
 const OBS_REPLAY_HOLD_BYTES = 16 * 1024 * 1024;
@@ -146,8 +144,6 @@ const OBS_REVOKED_CLOSE = {
   code: 4401,
   reason: "Unauthorized; the stage session was revoked",
 };
-// Rows are missing or the live feed ended: the client redials, and resumes if it had a full list.
-const OBS_INCOMPLETE_CLOSE = { code: 1011, reason: "Traces incomplete" };
 const OBS_REVALIDATE_MS = 60_000;
 const obsState = new WeakMap<
   Bun.ServerWebSocket<ObservabilityGatewayData>,
@@ -266,7 +262,6 @@ export async function relayNatsMessages(
   },
   stream: "logs" | "traces",
   state: Pick<ObservabilitySocketState, "logsMinLevel">,
-  list?: TraceList,
 ): Promise<void> {
   const run = obsState.get(socket)?.runs[stream];
   const isReplaced = (): boolean => obsState.get(socket)?.runs[stream] !== run;
@@ -310,11 +305,10 @@ export async function relayNatsMessages(
           (): number =>
             isQueueFull() ? OBS_ANY_BUFFERED_BYTES : OBS_SHED_BUFFERED_BYTES,
           isReplaced,
-          list?.open ? OBS_LIST_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
+          OBS_DRAIN_MAX_WAIT_MS,
         );
         if (isReplaced()) return;
         whole &&= sent;
-        if (!sent && list?.open) return closeIncompleteTraces(socket);
       } catch {
         continue;
       }
@@ -659,13 +653,13 @@ async function handleObservabilitySubscribe(
     backfill > 0;
   // The replay goes by publish time and has few rows of a window that ended before it, those of
   // tasks that published again later. So the history of such a window does not wait for it.
-  const list: TraceList | undefined =
+  const announced =
     stream === "traces" &&
     wantsHistory &&
     !historyOnly &&
     !sandboxId &&
     (!range || range.to >= Date.now() - OBS_REPLAY_WINDOW_MS)
-      ? new TraceList()
+      ? Promise.withResolvers<void>()
       : undefined;
   // A sandbox tail owns its backfill: one seen set across history and polls dedupes overlap.
   const live =
@@ -688,7 +682,7 @@ async function handleObservabilitySubscribe(
             liveOnly,
             getNatsConnection,
             afterSeq,
-            list,
+            announced?.resolve,
           );
   if (state.runs[stream] !== run) {
     live?.unsubscribe();
@@ -725,15 +719,14 @@ async function handleObservabilitySubscribe(
               range,
               sandboxId,
               dreams,
-              list,
+              announced?.promise,
             )
           : undefined,
     );
 }
 
-// Ends with one closer (no `more`), failure included, or the tab waits forever. A trace list that
-// stays incomplete closes the socket instead. Once the stream's generation passes `run`, nothing
-// goes out, not even the closer.
+// Always ends with one closer (no `more`), failure included, or the tab waits forever; but once
+// the stream's generation passes `run`, nothing goes out, not even the closer.
 async function sendBackfill(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
   scope: ObservabilityScope,
@@ -745,13 +738,11 @@ async function sendBackfill(
   range?: ObservabilityHistoryRange,
   sandboxId?: string,
   dreams?: boolean,
-  list?: TraceList,
+  announced?: Promise<void>,
 ): Promise<void> {
   const state = obsState.get(socket);
   if (!state) return;
-  const isReplaced = (): boolean => state.runs[stream] !== run;
 
-  let closer: ObservabilityServerMessage;
   try {
     if (stream === "logs") {
       const lokiUrl = process.env.LOKI_URL?.trim();
@@ -775,13 +766,13 @@ async function sendBackfill(
             sandboxId !== undefined,
           )
         : await fetchLokiBackfill(lokiUrl, scope, query, limit);
-      if (isReplaced()) return;
+      if (state.runs.logs !== run) return;
       const page = range
         ? historyPage(rows, limit, (row): number => Number(row.ns / NS_PER_MS))
         : { rows: rows };
       const nextTo =
         page.nextTo ?? (range && pageFrom! > range.from ? pageFrom : undefined);
-      closer = {
+      sendObs(socket, {
         type: "backfill",
         stream: "logs",
         ...(range ? { range: range } : {}),
@@ -790,7 +781,7 @@ async function sendBackfill(
           .toReversed()
           .map((row) => row.entry)
           .filter((entry) => meetsMinLevel(entry, minLevel)),
-      };
+      });
     } else {
       const tempoUrl = process.env.TEMPO_URL?.trim();
       if (!tempoUrl)
@@ -805,8 +796,6 @@ async function sendBackfill(
         range,
         dreams,
       )) {
-        // Here too, as a chunk without rows never gets to the checks below.
-        if (isReplaced()) return;
         failures += chunk.failures;
         nextTo = chunk.nextTo ?? nextTo;
         const traces = new Map<string, ObservabilitySpanRow[]>();
@@ -818,8 +807,7 @@ async function sendBackfill(
         // One trace per message, each after a wait: a send past the backpressure limit closes it.
         for (const rows of traces.values()) {
           // A proxy hands on what it buffered in order: a trace sent now delays a running task.
-          if (list)
-            await Promise.race([list.announced.promise, list.replayed.promise]);
+          await announced;
           const idleUntil = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
           const sent = await sendWithRoom(
             socket,
@@ -833,14 +821,16 @@ async function sendBackfill(
             // For an idle link first, so live rows go between two traces.
             (): number =>
               Date.now() < idleUntil ? 0 : OBS_SHED_BUFFERED_BYTES,
-            isReplaced,
-            OBS_LIST_MAX_WAIT_MS,
+            (): boolean => state.runs.traces !== run,
+            OBS_HISTORY_MAX_WAIT_MS,
           );
-          if (isReplaced()) return;
-          if (!sent) return closeIncompleteTraces(socket);
+          if (!sent) return;
         }
       }
-      closer = {
+      // Or a list without history says for a moment that there is nothing.
+      await announced;
+      if (state.runs.traces !== run) return;
+      sendObs(socket, {
         type: "backfill",
         stream: "traces",
         ...(range ? { range: range } : {}),
@@ -851,31 +841,19 @@ async function sendBackfill(
               error: `${failures} trace${failures === 1 ? "" : "s"} could not be loaded from Tempo`,
             }
           : {}),
-      };
+      });
     }
   } catch (error) {
     console.error(`observability ${stream} backfill failed:`, error);
-    closer = {
+    // A later good closer does not clear an error, so a superseded run must not send one.
+    if (state.runs[stream] !== run) return;
+    sendObs(socket, {
       type: "backfill",
       stream: stream,
       entries: [],
       error: errorMessage(error),
-    };
+    });
   }
-  // A client takes a trace it has not seen by the closer as missing.
-  await list?.replayed.promise;
-  // A later good closer does not clear an error, so a superseded run must not send one.
-  const sent = await sendWithRoom(
-    socket,
-    closer,
-    (): number =>
-      stream === "traces" ? OBS_SHED_BUFFERED_BYTES : OBS_ANY_BUFFERED_BYTES,
-    isReplaced,
-    OBS_LIST_MAX_WAIT_MS,
-  );
-  if (isReplaced()) return;
-  if (!sent && stream === "traces") closeIncompleteTraces(socket);
-  if (list) list.open = false;
 }
 
 async function sendTrace(
@@ -1188,7 +1166,7 @@ async function startLiveSubscription(
   liveOnly: boolean,
   getNatsConnection: () => Promise<NatsConnection>,
   afterSeq?: number,
-  list?: TraceList,
+  onAnnounced?: () => void,
 ): Promise<LiveSubscription | null> {
   try {
     const connection = await getNatsConnection();
@@ -1203,29 +1181,26 @@ async function startLiveSubscription(
       ).toISOString(),
       afterSequence: afterSeq,
     });
-    const isCurrent = (): boolean => state.runs[stream] === run;
-    if (!isCurrent()) {
+    if (state.runs[stream] !== run) {
       messages.stop();
 
       return null;
     }
-    if (pending === 0) list?.replayed.resolve();
+    // Also without a replay, or when the feed ends early: the history waits for this.
     void relayNatsMessages(
       socket,
-      list && pending > 0
-        ? countReplay(socket, messages, list, pending, isCurrent)
+      onAnnounced && pending > 0
+        ? runningTasksFirst(messages, onAnnounced, pending)
         : messages,
       stream,
       state,
-      list,
-    ).then((): void => {
-      if (stream === "traces" && isCurrent()) closeIncompleteTraces(socket);
-    });
+    ).then(onAnnounced);
+    if (pending === 0) onAnnounced?.();
 
     return {
       unsubscribe: (): void => {
         messages.stop();
-        list?.replayed.resolve();
+        onAnnounced?.();
       },
       cursor: cursor,
     };
@@ -1234,50 +1209,12 @@ async function startLiveSubscription(
   }
 }
 
-// One traces subscribe with history, whose client gets the live replay and the history as one list.
-class TraceList {
-  /** Until the closing message went: a row lost before it closes the socket. */
-  open = true;
-  /** The tasks still running went out ahead. */
-  readonly announced = Promise.withResolvers<void>();
-  readonly replayed = Promise.withResolvers<void>();
-}
-
-// Passes the rows on and says when the replay is over. One that stalls closes the socket.
-async function* countReplay(
-  socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
-  messages: ConsumerMessages,
-  list: TraceList,
-  pending: number,
-  isCurrent: () => boolean,
-): AsyncGenerator<Pick<JsMsg, "data"> & Partial<JsMsg>> {
-  const stall = setTimeout((): void => {
-    if (isCurrent()) closeIncompleteTraces(socket);
-  }, OBS_LIST_MAX_WAIT_MS);
-  // Counted, because on a busy stage new rows keep the stream's own `pending` above zero.
-  let left = pending;
-  try {
-    for await (const message of runningTasksFirst(messages, list, pending)) {
-      yield message;
-      if (left === 0) continue;
-      stall.refresh();
-      if (!message.info) continue;
-      left = message.info.pending > 0 ? left - 1 : 0;
-      if (left > 0) continue;
-      clearTimeout(stall);
-      list.replayed.resolve();
-    }
-  } finally {
-    clearTimeout(stall);
-  }
-}
-
 // Holds the replay back until it is read, and sends its tasks still in progress ahead of it, the
 // newest first: a proxy buffers megabytes, and what goes in first comes out first. They carry no
 // cursor and no info, because the replay sends them again.
 async function* runningTasksFirst(
-  messages: ConsumerMessages,
-  list: TraceList,
+  messages: AsyncIterable<JsMsg>,
+  onAnnounced: () => void,
   pending: number,
 ): AsyncGenerator<Pick<JsMsg, "data"> & Partial<JsMsg>> {
   const source = messages[Symbol.asyncIterator]();
@@ -1314,27 +1251,20 @@ async function* runningTasksFirst(
   next.catch((): void => {});
   let ahead = 0;
   // A task that started long ago and reports sandbox CPU has the newest row, not the newest start.
-  const newestFirst = [...running.values()].sort(
+  for (const { data } of [...running.values()].sort(
     (a, b) => b.startedAt - a.startedAt,
-  );
-  for (const { data } of newestFirst) {
+  )) {
     if (ahead >= OBS_AHEAD_MAX_BYTES) break;
     ahead += data.length;
     yield { data: data };
   }
   running.clear();
-  list.announced.resolve();
+  onAnnounced();
   // Popped, so that a slow client does not keep the rows it already has in memory.
   held.reverse();
   while (held.length > 0) yield held.pop()!;
   for (let read = await next; !read.done; read = await source.next())
     yield read.value;
-}
-
-function closeIncompleteTraces(
-  socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
-): void {
-  socket.close(OBS_INCOMPLETE_CLOSE.code, OBS_INCOMPLETE_CLOSE.reason);
 }
 
 // The poll arms only after the backfill settles, so the two never race on `seen`.

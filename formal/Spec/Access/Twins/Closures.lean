@@ -208,12 +208,12 @@ def stopLogPoll (call : Json) : Prog Json := do
   let _ ← Prog.effect "clearInterval" [Twin.moduleValue call "timer"]
   return Twin.undefinedJson
 
-/-- `startLiveSubscription`'s `unsubscribe`: stops the NATS message stream, then marks a traces
-replay as ended. -/
+/-- `startLiveSubscription`'s `unsubscribe`: stops the NATS message stream, then lets a trace
+history go that waits for the running tasks. -/
 def stopLiveStream (call : Json) : Prog Json := do
   let _ ← Prog.effect "messages.stop" []
-  if Twin.moduleValue call "list" != Twin.undefinedJson then
-    discard <| Prog.effect "list?.replayed.resolve"
+  if Twin.moduleValue call "onAnnounced" != Twin.undefinedJson then
+    discard <| Prog.effect "onAnnounced"
   return Twin.undefinedJson
 
 /-- `watchUserTokenLifetime`'s timer: closes the socket when the user token has expired. -/

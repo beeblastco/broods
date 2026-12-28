@@ -15,7 +15,7 @@ import {
   type NatsConnection,
 } from "nats.ws";
 
-export type { ConsumerMessages, JsMsg, NatsConnection };
+export type { JsMsg, NatsConnection };
 
 export interface NatsPublisher {
   publish(data: Record<string, unknown>): Promise<void>;

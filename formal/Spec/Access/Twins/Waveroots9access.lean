@@ -69,11 +69,7 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
       pure (decide ((field range "to").getInt?.toOption.getD 0 <
         now.getInt?.toOption.getD 0 - 1800000))
     else pure false
-  let list ←
-    if hasReplay && !endedBefore then
-      Prog.effect "new TraceList"
-    else
-      pure undefinedResult
+  let waits := hasReplay && !endedBefore
   let live ←
     if historyOnly && (!isTruthy sandboxId || isTruthy range) then
       pure (Json.mkObj [("unsubscribe", Json.mkObj [("$fn", toJson "unsubscribe")])])
@@ -84,7 +80,8 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
     else
       Prog.effect "startLiveSubscription"
         [socket, scope, streamJson, current, run, Twin.callArg call 4, Twin.callArg call 6,
-         Twin.callArg call 10, list]
+         Twin.callArg call 10,
+         if waits then Json.mkObj [("$fn", toJson "")] else undefinedResult]
   if !isTruthy live then
     return ← Prog.unsupported "a null subscription may mean superseded, which is not recorded"
   let sealed ← Prog.effect "sealedSeq" [socket, field live "cursor"]
@@ -97,7 +94,8 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
   if wantsHistory then
     Prog.spawn "sendBackfill"
       [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId,
-       Twin.callArg call 12, list]
+       Twin.callArg call 12,
+       if waits then Json.mkObj [("$opaque", toJson "Promise")] else undefinedResult]
   return undefinedResult
 
 /-- This file's twins. -/
