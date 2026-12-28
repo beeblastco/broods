@@ -137,25 +137,30 @@ test("a full list never drops a run that is still going, or what the viewer has 
 
 test("a full list holds a run without an end only as long as a run can last", () => {
   const now = Date.now();
-  const minutesAgo = (
-    spanId: string,
+  const root = (
     minutes: number,
     status: ObservabilitySpanRow["status"],
   ): ObservabilitySpanRow => ({
-    ...span(spanId, now - minutes * 60_000, status),
+    ...span("root", now - minutes * 60_000, status),
     traceId: "long",
   });
+  const runningStep = (minutes: number): ObservabilitySpanRow => ({
+    ...root(minutes, "running"),
+    spanId: "step",
+    parentSpanId: "root",
+    name: "model.step",
+    kind: "model.step",
+  });
   const newest = { ...span("root", now), traceId: "newest" };
-  const dream = minutesAgo("root", 29, "running");
-  const crashed = minutesAgo("root", 32, "running");
-  const lostStep = [
-    minutesAgo("step", 32, "running"),
-    minutesAgo("root", 33, "ok"),
-  ];
+  const kept = (rows: ObservabilitySpanRow[]): ObservabilitySpanRow[] =>
+    keepNewest([newest, ...rows], 1, []).slice(1);
+  const dream = [root(44, "running")];
+  const going = [runningStep(44), root(60, "ok")];
 
-  expect(keepNewest([newest, dream], 1, [])).toEqual([newest, dream]);
-  expect(keepNewest([newest, crashed], 1, [])).toEqual([newest]);
-  expect(keepNewest([newest, ...lostStep], 1, [])).toEqual([newest]);
+  expect(kept(dream)).toEqual(dream);
+  expect(kept(going)).toEqual(going);
+  expect(kept([root(46, "running")])).toEqual([]);
+  expect(kept([runningStep(46), root(60, "ok")])).toEqual([]);
 });
 
 test("a full list keeps a task that still waits for the user, with every run it is made of", () => {

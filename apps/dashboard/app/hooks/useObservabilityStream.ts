@@ -102,8 +102,9 @@ const REVOKED_CLOSE_CODE = 4401;
 const MAX_ENTRIES = 5_000;
 // Longer than a list whose end is in view takes to ask for its next page.
 const PAGE_GAP_MS = 1_000;
-// Longer than the longest run at core's default limits, a 30 minute dream.
-const RUNNING_HELD_MS = 31 * 60 * 1000;
+// The longest run at core's default limits is a 30 minute dream; the rest is for its slow start and
+// a browser clock that runs ahead.
+const RUNNING_HELD_MS = 45 * 60 * 1000;
 const WAITING_STATUSES: ReadonlySet<ObservabilitySpanRow["status"]> = new Set([
   "waiting",
   "needs_input",
@@ -223,6 +224,8 @@ export function useObservabilityStream(
   const nextToRef = useRef<number | undefined>(undefined);
   // Rows history has added since the list opened: they are not cut for live ones.
   const loadedRef = useRef(0);
+  // Those of the newest page alone: a reload brings that one again, so its rows count once.
+  const firstPageRef = useRef(0);
   const historyBusyRef = useRef(false);
   const pagedAtRef = useRef(0);
   const historyRangeRef = useRef<{ from: number; to: number } | undefined>(
@@ -273,6 +276,7 @@ export function useObservabilityStream(
     const cached = STREAM_CACHE.get(connKey);
     entriesRef.current = cached?.entries ?? [];
     loadedRef.current = Math.min(loadedRef.current, sharedRows);
+    firstPageRef.current = 0;
     cutAtRef.current = NOTHING_CUT;
     nextToRef.current = undefined;
     cursorRef.current = cached?.cursor ? { ...cached.cursor } : null;
@@ -425,6 +429,8 @@ export function useObservabilityStream(
       : historyRangeRef.current;
     historyErrorRef.current = undefined;
     if (!keepsHistory) {
+      loadedRef.current -= firstPageRef.current;
+      firstPageRef.current = 0;
       setNextTo(undefined);
       nextToRef.current = undefined;
       cutAtRef.current = NOTHING_CUT;
@@ -502,6 +508,8 @@ export function useObservabilityStream(
 
       if (msg.type === "backfill") {
         const expected = pendingRangeRef.current;
+        const isFirstPage =
+          !traceFetchRef.current && expected === historyRangeRef.current;
         if (!traceFetchRef.current && expected) {
           if (
             (!msg.error || msg.entries.length > 0) &&
@@ -538,7 +546,9 @@ export function useObservabilityStream(
         flushLive();
         const before = entriesRef.current.length;
         entriesRef.current = mergeBackfill(entriesRef.current, msg.entries);
-        loadedRef.current += entriesRef.current.length - before;
+        const added = entriesRef.current.length - before;
+        loadedRef.current += added;
+        if (isFirstPage) firstPageRef.current += added;
         setEntries(entriesRef.current);
 
         return;
@@ -761,7 +771,7 @@ export function mergeBackfill<
   return combined;
 }
 
-/** The newest `limit` rows, whatever is `open`, still going or waiting for someone, and the rest of
+/** The newest `limit` rows, whatever is `open`, still going or waiting, and the rest of
  * each task kept: its first row names it. */
 export function keepNewest<
   T extends ObservabilityLogEntry | ObservabilitySpanRow,

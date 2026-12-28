@@ -42,6 +42,8 @@ interface View {
   /** Another one is a renewed ticket. */
   apiKey?: string;
   backfill?: number;
+  /** What a sandbox's Logs always ask for: such a list never resumes. */
+  minLevel?: "DEBUG";
   rangeMs?: number;
   window?: { from: number; to: number };
   /** What the viewer reads: a full list keeps it. */
@@ -349,6 +351,39 @@ test("visits to a busy stage ask only for new rows and do not grow the list", ()
   }
   expect(sent).toBe(12 * 600);
   expect(held.length).toBeLessThanOrEqual(5_000 + 2 * 50);
+});
+
+test("renewed tickets do not grow a list that never resumes", () => {
+  const view = { minLevel: "DEBUG", rangeMs: 24 * HOUR } as const;
+  startStage(5_000);
+  openList(view);
+  advance(7_000);
+  for (let ticket = 0; ticket < 12; ticket++) {
+    // Too old for the live replay by the time of the new ticket: only history has them.
+    publish(50);
+    later(31 * MINUTE);
+    switchTo({ ...view, apiKey: `ticket-${ticket}` });
+    advance(3_000);
+  }
+  expect(missing(published.slice(-600))).toEqual([]);
+  expect(held.length).toBeLessThanOrEqual(5_000 + 50);
+});
+
+test("a renewed ticket leaves no gap between a reader far down and the newest rows", () => {
+  const view = { backfill: 200, minLevel: "DEBUG", rangeMs: HOUR } as const;
+  startStage(0);
+  for (let row = 0; row < 5_800; row++) {
+    publish(1);
+    later(1);
+  }
+  openList(view);
+  advance(7_000);
+  pageBack(view);
+  expectEveryRow();
+  const read = held.slice(5_600, 5_650).map(({ traceId }) => traceId);
+  switchTo({ ...view, open: read, apiKey: "renewed-ticket" });
+  advance(9_000);
+  expect(missing(published.slice(-5_650))).toEqual([]);
 });
 
 test("new rows join an open list by themselves, and are there when it is reopened", () => {
@@ -722,6 +757,7 @@ function List({
   apiKey = "stage-ticket",
   backfill = 50,
   endInView,
+  minLevel,
   open = NOTHING_OPEN,
   rangeMs,
   window: timeWindow,
@@ -733,6 +769,7 @@ function List({
     stageSlug: "dev",
     apiKey: apiKey,
     backfill: backfill,
+    minLevel: minLevel,
     rangeMs: rangeMs,
     window: timeWindow,
     agentId: agentId,
