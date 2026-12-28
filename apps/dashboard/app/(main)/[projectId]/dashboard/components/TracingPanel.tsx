@@ -900,9 +900,11 @@ export function TracingPanel({
       (group) => [group, ...group.subagents],
     );
     const find = (key: string | null): SpanGroup | undefined =>
-      candidates.find((group) =>
-        taskRuns(group).some((run) => spanKey(run) === key),
-      );
+      key === null
+        ? undefined
+        : candidates.find((group) =>
+            taskRuns(group).some((run) => spanKey(run) === key),
+          );
 
     return (
       find(selectedTaskKey) ??

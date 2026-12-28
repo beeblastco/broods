@@ -411,7 +411,7 @@ test.each([
   startStage(0);
   publishApart(200);
   const cutRows = { from: NOW, to: Date.now() };
-  openList({ backfill: 500, rangeMs: HOUR });
+  openList({ backfill: 2_000, rangeMs: HOUR });
   advance(1_000);
   publishApart(5_600);
   advance(1_000);
@@ -419,14 +419,14 @@ test.each([
   if (!isWindow) advance(40 * MINUTE);
 
   switchTo({
-    backfill: 500,
+    backfill: 2_000,
     rangeMs: 2 * HOUR,
     endInView: true,
     ...(isWindow ? { window: cutRows } : {}),
   });
   expect(endNote).toBeUndefined();
   advance(10_000);
-  for (let page = 0; hasOlder && page < 20; page++) {
+  for (let page = 0; hasOlder && page < 10; page++) {
     publish(1);
     advance(PAGE_MS);
   }
@@ -450,6 +450,7 @@ test("the note is there only while a cut row would be in the range", () => {
   advance(6_000);
   expect(held).toHaveLength(5_000);
   expect(endNote).toBeUndefined();
+  expect(hasOlder).toBe(false);
 
   publish(200);
   advance(2_000);
@@ -521,21 +522,6 @@ test("rows that came while nobody looked are in the older pages of a full list",
   expect(endNote).toBeUndefined();
   pageBack({ backfill: 500, rangeMs: HOUR });
   expectEveryRow();
-});
-
-test("the note of a full list goes once the rows it cut are out of the range", () => {
-  startStage(0);
-  publishApart(100);
-  openList({ rangeMs: HOUR });
-  advance(1_000);
-  publish(5_200);
-  advance(6_000);
-  expect(endNote).toBeDefined();
-  later(61 * MINUTE);
-  publish(1);
-  advance(1_000);
-  expect(endNote).toBeUndefined();
-  expect(hasOlder).toBe(false);
 });
 
 test("a chosen range keeps its own rows, however many the list held before", () => {

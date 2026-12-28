@@ -248,8 +248,8 @@ test("a live log burst on Monitoring reaches the screen without blocking the pag
   for (const message of burst) route.send(message);
   // The open line stays where it is; closing it and going to the top shows the newest.
   await expect(detail).toBeVisible();
-  await expect(opened).toBeInViewport();
   await waitForReady(page.getByRole("cell", { name: /^burst / }).first());
+  await expect(opened).toBeInViewport();
   await detail.click();
   await page
     .locator('[data-slot="resizable-panel"]')

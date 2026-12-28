@@ -13,6 +13,8 @@ import {
 // Newer rows are drawn this far before the top of the drawn ones scrolls into view: a fast scroll
 // that hits the top jumps to the newest row.
 const NEAR_TOP_PX = 1_000;
+// A rounded scroll leaves less than this of the row above the one being read.
+const MIN_IN_VIEW_PX = 1;
 // Longer than a browser takes to scroll smoothly to the top after one key.
 const TO_TOP_MS = 1_000;
 
@@ -37,7 +39,7 @@ interface SteadyScroll {
   scroller: RefObject<HTMLDivElement | null>;
   /** The list is scrolled, or the open row is in view. */
   reading: boolean;
-  /** Home was just pressed: moving the list would stop the browser on its way to the top. */
+  /** Home was just pressed for this list: moving it would stop the browser on its way there. */
   isGoingToTop: () => boolean;
   /** Runs after each render, before paint. The held row goes back to its place when the drawn rows
    * or the open one changed, and only then. */
@@ -65,6 +67,7 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
   const held = useRef<HeldRow | null>(null);
   const [reading, setReading] = useState(false);
   const toTopUntil = useRef(0);
+  const isPressedInside = useRef(false);
   const isGoingToTop = useCallback(
     (): boolean => performance.now() < toTopUntil.current,
     [],
@@ -80,21 +83,41 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- DOM scroll and key listeners
   useEffect(() => {
     const box = scroller.current;
+    const isInside = (target: EventTarget | null): boolean =>
+      target instanceof Node && box !== null && box.contains(target);
     const onScroll = (): void => {
+      if (box?.scrollTop === 0) toTopUntil.current = 0;
       // The layout effect's own scroll is noted already, with what is still to be made up.
       if (box?.scrollTop !== held.current?.scrollTop) hold();
     };
-    // On the window: a box scrolls by keys after a click in it, without the focus.
-    const onKeyDown = ({ key, metaKey }: KeyboardEvent): void => {
+    const onPress = ({ target }: PointerEvent): void => {
+      isPressedInside.current = isInside(target);
+      toTopUntil.current = 0;
+    };
+    const onWheel = (): void => {
+      toTopUntil.current = 0;
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const { defaultPrevented, key, metaKey, target } = event;
       const isToTop = key === "Home" || (metaKey && key === "ArrowUp");
-      toTopUntil.current = isToTop ? performance.now() + TO_TOP_MS : 0;
+      // Without a focus, keys scroll the box that was pressed last.
+      const isForList =
+        target === document.body ? isPressedInside.current : isInside(target);
+      toTopUntil.current =
+        isToTop && isForList && !defaultPrevented && box?.scrollTop
+          ? performance.now() + TO_TOP_MS
+          : 0;
     };
     box?.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPress);
+    window.addEventListener("wheel", onWheel, { passive: true });
 
     return () => {
       box?.removeEventListener("scroll", onScroll);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPress);
+      window.removeEventListener("wheel", onWheel);
     };
   });
 
@@ -144,10 +167,20 @@ export function useVisibleRows<T>({
   steady: { isGoingToTop, reading, scroller, settle },
 }: VisibleRowsOptions<T>): VisibleRows<T> {
   const [drawn, setDrawn] = useState<RowWindow>({ from: 0, to: pageSize });
-  const [previous, setPrevious] = useState({ rows: rows, view: view });
-  if (view !== previous.view || rows !== previous.rows) {
-    setPrevious({ rows: rows, view: view });
-    if (view !== previous.view || (!reading && drawn.from > 0)) {
+  const [previous, setPrevious] = useState({
+    reading: reading,
+    rows: rows,
+    view: view,
+  });
+  if (
+    view !== previous.view ||
+    rows !== previous.rows ||
+    reading !== previous.reading
+  ) {
+    setPrevious({ reading: reading, rows: rows, view: view });
+    // Back at the top, the pages drawn on the way go too.
+    const isBack = !reading && (previous.reading || drawn.from > 0);
+    if (view !== previous.view || isBack) {
       setDrawn({ from: 0, to: pageSize });
     } else if (reading) {
       setDrawn(windowAfter(drawn, previous.rows, rows, keyOf, pageSize));
@@ -170,7 +203,7 @@ export function useVisibleRows<T>({
       }
     };
     // Too little to scroll to yet, as with an open row near the very top: a page above it is.
-    if (box && box.scrollTop < NEAR_TOP_PX) {
+    if (box && box.scrollTop < NEAR_TOP_PX && !isGoingToTop()) {
       // oxlint-disable-next-line react/set-state-in-effect -- only the DOM knows where it is scrolled
       setDrawn(({ from, to }) => ({
         from: Math.max(0, from - pageSize),
@@ -257,10 +290,13 @@ export function windowNearTop(
 
 function rowToHold(box: HTMLElement, openKey: string | null): HeldRow | null {
   const view = box.getBoundingClientRect();
+  // `fadeBelow` notes the height of the sticky header, which hides the rows behind it.
+  const header = parseFloat(box.style.getPropertyValue("--fade-offset")) || 0;
+  const viewTop = view.top + header + MIN_IN_VIEW_PX;
   const isInView = (row: HTMLElement): boolean => {
     const { bottom, top } = row.getBoundingClientRect();
 
-    return bottom > view.top && top < view.bottom;
+    return bottom > viewTop && top < view.bottom;
   };
   const open =
     openKey === null
@@ -272,7 +308,7 @@ function rowToHold(box: HTMLElement, openKey: string | null): HeldRow | null {
     open && isInView(open)
       ? open
       : box.scrollTop > 0
-        ? firstEndingBelow(box, view.top)
+        ? firstEndingBelow(box, viewTop)
         : undefined;
 
   return row && isInView(row)
