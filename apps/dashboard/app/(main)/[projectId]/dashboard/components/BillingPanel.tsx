@@ -175,9 +175,7 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
     seats?.status === null && !isMaxPlan(plan) && budget?.enforced === true;
   const canUpgrade = showUpgrade && isOwner;
   const ownerOnly = showUpgrade ? ownerOnlyNote(seats) : null;
-  // The owner of a Pro plan sees usage and cost in one table; everyone else the comparison.
-  const proBudget =
-    isOwner && budget?.enforced && isMaxPlan(budget.plan) ? budget : null;
+  const proBudget = isOwner ? enforcedProBudget(budget) : null;
   const notice = pickNotice(
     budget,
     seats,
@@ -1124,6 +1122,13 @@ function alsoInPro(): string {
     : "no limit on scheduled jobs";
 
   return `Also in Pro: ${runsPerMinute.toLocaleString()} runs per minute, ${jobs}, ${maxOwnedOrgs} organizations.`;
+}
+
+// A Pro plan's owner sees usage and cost in one table; everyone else the plan comparison.
+function enforcedProBudget(
+  budget: BudgetUsage | null | undefined,
+): BudgetUsage | null {
+  return budget?.enforced && isMaxPlan(budget.plan) ? budget : null;
 }
 
 function ownerOnlyNote(seats: OrgSeats | undefined): string | null {

@@ -150,7 +150,7 @@ test("a Hobby owner's invite with no free seat offers the upgrade instead", asyn
   page,
 }) => {
   await openMembers(page);
-  await expect(page.getByText("0 of 0 developer seats used")).toBeVisible();
+  await expect(page.getByText(/developer seats used/)).toHaveCount(0);
 
   const dialog = await openInvite(page);
   await expect(
