@@ -238,7 +238,7 @@ test("a Pro owner shares 2 developer seats across their orgs, and adds one once 
       .getByRole("row")
       .filter({ hasText: "Sandbox time" })
       .getByRole("cell"),
-  ).toHaveText([/^Sandbox time/, /^0 /, "18 h", ""]);
+  ).toHaveText([/^Sandbox time/, /^0 /, "50 h", ""]);
   await expect(
     page.getByText(
       "Also in Pro: 5,000 runs per minute, no limit on scheduled jobs, 10 organizations.",
@@ -254,7 +254,7 @@ test("a Pro owner shares 2 developer seats across their orgs, and adds one once 
       .getByRole("row")
       .filter({ hasText: "Sandbox time" })
       .getByRole("cell"),
-  ).toHaveText([/^Sandbox time/, "9 h", "18 h"]);
+  ).toHaveText([/^Sandbox time/, "9 h", "50 h"]);
   await page.keyboard.press("Escape");
   await expect(compare).toHaveCount(0);
 
@@ -338,10 +338,10 @@ test("with extra usage on, a Pro owner's table adds the price past each limit an
     ]);
     await expect(
       usage.getByRole("row").filter({ hasText: "Egress" }).getByRole("cell"),
-    ).toHaveText([/^Egress/, /^0 /, "30 GB", "", "€0.10/GB", "–"]);
+    ).toHaveText([/^Egress/, /^0 /, "40 GB", "", "€0.06/GB", "–"]);
     await expect(usage.getByText(/^Extra usage/)).toHaveCount(0);
     await page.setViewportSize({ width: 390, height: 900 });
-    await expect(page.getByText("Then €0.10/GB")).toBeInViewport();
+    await expect(page.getByText("Then €0.06/GB")).toBeInViewport();
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= window.innerWidth,
