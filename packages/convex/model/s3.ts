@@ -137,6 +137,8 @@ export async function ensureS3DirectoryMarkers(
     prefix = prefix ? `${prefix}/${part}` : part;
     const marker = `${prefix}/`;
     if (!part || !marker.startsWith(root) || marked.has(marker)) continue;
+    // Before the write, so calls that run side by side do not write it twice.
+    marked.add(marker);
     await writeS3Object(
       bucket,
       marker,
@@ -144,7 +146,6 @@ export async function ensureS3DirectoryMarkers(
       { contentType: "application/x-directory" },
       access,
     );
-    marked.add(marker);
   }
 }
 

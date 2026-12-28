@@ -4,7 +4,11 @@
 import type { HeadObjectCommandOutput } from "@aws-sdk/client-s3";
 import { internal } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
-import { assumeScopedS3Credentials, type S3Access } from "./aws";
+import {
+  assumeScopedS3Credentials,
+  type AssumedCredentials,
+  type S3Access,
+} from "./aws";
 import {
   bareETag,
   copyS3Object,
@@ -51,14 +55,14 @@ export interface WorkspaceFsRef {
   accountId: string;
   workspaceId: string;
   storage?: WorkspaceStorageConfig;
-  r2Credentials?: S3Access["credentials"];
+  r2Credentials?: AssumedCredentials;
   externalId?: string;
 }
 
 interface WorkspaceFsTarget {
   bucket: string;
   prefix: string;
-  access?: S3Access;
+  access: S3Access;
 }
 
 interface Move {
@@ -263,8 +267,13 @@ export async function renameWorkspacePath(
   }
 
   // Each source goes right after its own copy, so running a cut off move again finishes it.
-  const marked = new Set([...taken.keys(), ...existing]);
-  for (const { from, to } of moves) {
+  const marked = new Set([
+    ...taken.keys(),
+    ...existing,
+    // A marker that moves can have content, which an empty one written beside it would replace.
+    ...moves.map(({ to }) => to),
+  ]);
+  await forEachS3(moves, async ({ from, to }): Promise<void> => {
     const copy = taken.get(to);
     if (!copy) {
       await ensureS3DirectoryMarkers(
@@ -281,11 +290,10 @@ export async function renameWorkspacePath(
         to,
         target.access,
       );
-      marked.add(to);
     }
     await assertUnchanged(target, from, copy);
     await deleteS3Object(target.bucket, from.key, target.access);
-  }
+  });
 
   return moves.length;
 }
@@ -501,7 +509,11 @@ async function resolveTarget(ref: WorkspaceFsRef): Promise<WorkspaceFsTarget> {
   if (!storage?.bucket) {
     const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
 
-    return { bucket: filesystemBucketName(), prefix: `${namespace}/` };
+    return {
+      bucket: filesystemBucketName(),
+      prefix: `${namespace}/`,
+      access: { credentials: "platform" },
+    };
   }
   const auth = workspaceStorageOwnAuth(storage);
   if (!auth) throw new Error("Workspace storage has no credentials of its own");

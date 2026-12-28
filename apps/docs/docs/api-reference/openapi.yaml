@@ -5237,18 +5237,19 @@ paths:
         and storage that sends no ETags treats every taken name as a clash.
         A file over 5 GiB, or one whose new path would pass 1024 bytes with the storage prefix,
         cannot move: the call is refused with 400, names it, and moves nothing. A folder can move
-        into an existing folder when nothing clashes. A folder moves one file at a time, so a call
-        that fails halfway leaves the rest in place, and the same call again moves it, with two
-        exceptions. If it failed between the copy and the delete of a file over 16 MiB whose ETag
-        the copy changed, or of any file in storage that sends no ETags, the next call is refused
-        and names it: check both and delete one. If the path, or a name inside it, is both a file
-        and a folder, the next call can be refused because the new name is taken: rename what is
-        left to an unused name. The check runs before the move: a file another writer adds at the
-        destination meanwhile is overwritten. An edit to a file while it is being moved stops the
-        move with 409, and the file is at both names: check both. If they are equal, call again, or
-        delete one when that call is refused as above; if not, delete the one you do not want.
-        Deleting a name that is also a folder removes the whole folder: delete the single object in
-        the bucket itself. An edit in the moment right before the delete can still be lost.
+        into an existing folder when nothing clashes. A folder moves up to 16 files at a time, so a
+        call that fails halfway leaves the rest in place, and the same call again moves it, with two
+        exceptions. If it failed between the copy and the delete of files over 16 MiB whose ETag the
+        copy changed, or of any files in storage that sends no ETags, each next call is refused and
+        names one of them: check both copies, delete one and call again. If the path, or a name
+        inside it, is both a file and a folder, the next call can be refused because the new name is
+        taken: rename what is left to an unused name. The check runs before the move: a file another
+        writer adds at the destination meanwhile is overwritten. An edit to a file while it is being
+        moved stops the move with 409, and the file is at both names: check both. If they are equal,
+        call again, or delete one when that call is refused as above; if not, delete the one you do
+        not want. Deleting a name that is also a folder removes the whole folder: delete the single
+        object in the bucket itself. An edit in the moment right before the delete can still be
+        lost.
       security: [{ BearerAuth: [] }]
       parameters:
         - {

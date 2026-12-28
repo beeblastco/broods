@@ -133,9 +133,59 @@ test("a move in a customer bucket writes no folder above its own prefix", async 
   ]);
 });
 
+test("a folder moves 16 files at a time and writes each marker once", async () => {
+  const root = await fillFolder(40);
+  const link = slowLink();
+
+  expect(await renameWorkspacePath(REF, "src", "lib")).toBe(40);
+
+  expect(link.peak()).toBe(16);
+  expect(
+    mockSend.mock.calls.filter(
+      ([command]) => command instanceof PutObjectCommand,
+    ),
+  ).toHaveLength(4);
+  expect([...bucket.keys()].filter((key) => key.includes("/src/"))).toEqual([]);
+  expect(bucket.get(`${root}lib/d1/f39`)).toEqual(new Uint8Array([39]));
+});
+
+test("a refused copy stops the move with no call running, and a second try finishes it", async () => {
+  const root = await fillFolder(120);
+  const link = slowLink(`${root}lib/d0/f4`);
+
+  await expect(renameWorkspacePath(REF, "src", "lib")).rejects.toThrow(
+    "AccessDenied",
+  );
+  expect(link.running()).toBe(0);
+  const files = [...bucket].filter(([key]) => !key.endsWith("/"));
+  expect(new Set(files.map(([, bytes]) => bytes[0])).size).toBe(120);
+  expect(bucket.has(`${root}src/d0/f4`)).toBe(true);
+  expect(
+    [...bucket.keys()].filter((key) => key.includes("/src/")).length,
+  ).toBeGreaterThan(60);
+
+  slowLink();
+  await renameWorkspacePath(REF, "src", "lib");
+  expect([...bucket.keys()].filter((key) => key.includes("/src/"))).toEqual([]);
+  expect(bucket.get(`${root}lib/d0/f4`)).toEqual(new Uint8Array([4]));
+});
+
+test("a moved folder marker keeps its content while files move into that folder", async () => {
+  const root = await fillFolder(40);
+  bucket.set(`${root}src/d1/`, new Uint8Array([99]));
+  slowLink();
+
+  await renameWorkspacePath(REF, "src", "lib");
+
+  expect(bucket.get(`${root}lib/d1/`)).toEqual(new Uint8Array([99]));
+});
+
 test("a file stays when its equal copy is gone and a missing key answers 403", async () => {
   const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
-  for (const path of ["a/x", "a/y", "b/y"])
+  // 16 files move at a time, so the one after them is looked up after the first copies.
+  for (let index = 0; index < 16; index += 1)
+    bucket.set(`${root}a/x${index}`, new Uint8Array(1));
+  for (const path of ["a/y", "b/y"])
     bucket.set(`${root}${path}`, new Uint8Array(1));
   mockSend.mockImplementation(async (command) => {
     if (command instanceof CopyObjectCommand) bucket.delete(`${root}b/y`);
@@ -151,21 +201,39 @@ test("a file stays when its equal copy is gone and a missing key answers 403", a
 test("a move to a path of 400 folders looks them up a few at a time", async () => {
   const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
   bucket.set(`${root}x.txt`, new Uint8Array(1));
+  const link = slowLink();
+
+  await renameWorkspacePath(REF, "x.txt", `${"d/".repeat(400)}x.txt`);
+
+  expect(link.peak()).toBe(16);
+  expect(bucket.has(`${root}${"d/".repeat(400)}x.txt`)).toBe(true);
+});
+
+test("a refused last look at a copy leaves no look at its original running", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (const path of ["x", "y"])
+    bucket.set(`${root}${path}`, new Uint8Array(1));
+  let looks = 0;
   let running = 0;
-  let peak = 0;
   mockSend.mockImplementation(async (command) => {
+    if (!(command instanceof HeadObjectCommand)) return send(command);
+    looks += 1;
+    // The first two looks compare the files before the move starts.
+    if (looks > 2 && command.input.Key === `${root}y`)
+      throw new Error("AccessDenied");
     running += 1;
-    peak = Math.max(peak, running);
-    await new Promise((resolve) => setTimeout(resolve, 1));
+    await new Promise((resolve) => setTimeout(resolve, 5));
     running -= 1;
 
     return send(command);
   });
 
-  await renameWorkspacePath(REF, "x.txt", `${"d/".repeat(400)}x.txt`);
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "AccessDenied",
+  );
 
-  expect(peak).toBe(16);
-  expect(bucket.has(`${root}${"d/".repeat(400)}x.txt`)).toBe(true);
+  expect(running).toBe(0);
+  expect(bucket.has(`${root}x`)).toBe(true);
 });
 
 test("no lookup runs or starts after a refused one has ended the move", async () => {
@@ -298,3 +366,33 @@ test("a move into a folder leaves what is stored under its marker's name", async
 
   expect(kept.map((key) => bucket.get(key)?.byteLength)).toEqual([7, 7, 7]);
 });
+
+/** Files `f0`, `f1`, ... in the folders `src/d0` and `src/d1`, each with its number as content. */
+async function fillFolder(files: number): Promise<string> {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (let index = 0; index < files; index += 1)
+    bucket.set(`${root}src/d${index % 2}/f${index}`, new Uint8Array([index]));
+
+  return root;
+}
+
+/** Lets each call take a moment, and refuses the copy to `refused`. */
+function slowLink(refused?: string): {
+  peak: () => number;
+  running: () => number;
+} {
+  let running = 0;
+  let peak = 0;
+  mockSend.mockImplementation(async (command: object): Promise<object> => {
+    running += 1;
+    peak = Math.max(peak, running);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    running -= 1;
+    if (command instanceof CopyObjectCommand && command.input.Key === refused)
+      throw new Error("AccessDenied");
+
+    return send(command);
+  });
+
+  return { peak: () => peak, running: () => running };
+}
