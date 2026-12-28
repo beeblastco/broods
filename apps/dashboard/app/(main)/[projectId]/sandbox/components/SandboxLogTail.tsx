@@ -13,6 +13,8 @@ import { cn } from "@/app/lib/utils";
 import Link from "next/link";
 
 const BACKFILL = 200;
+// Every line is drawn, so fewer than the stream holds.
+const MAX_LINES = 2_000;
 // Core writes "-" for a run with no deployment scope (channel, cron).
 const UNSCOPED = "-";
 
@@ -86,7 +88,7 @@ export function SandboxLogTail({
         </span>
       </div>
       <TerminalLines
-        entries={entries.toReversed()}
+        entries={entries.slice(0, MAX_LINES).toReversed()}
         empty="No output yet. Guest stdout and stderr appear here a few seconds after the sandbox writes them."
       />
     </div>

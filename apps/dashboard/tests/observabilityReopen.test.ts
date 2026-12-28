@@ -6,6 +6,7 @@ import {
   StrictMode,
   useEffect,
   useLayoutEffect,
+  useRef,
 } from "react";
 import { createRoot } from "react-dom/client";
 import type {
@@ -13,6 +14,7 @@ import type {
   ObservabilitySpanRow,
   ObservabilitySubscribeMessage,
 } from "../../../packages/broods/src/observability-contracts";
+import { useLatestRef } from "../app/hooks/useLatestRef";
 import {
   historyEnd,
   useObservabilityStream,
@@ -23,6 +25,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const REPLAY_WINDOW = 30 * MINUTE;
 const PAGE_MS = 50;
+const NOTHING_OPEN: readonly string[] = [];
 const STUBBED = [
   "window",
   "document",
@@ -40,7 +43,7 @@ interface View {
   rangeMs?: number;
   window?: { from: number; to: number };
   /** What the viewer reads: a full list keeps it. */
-  open?: { current: readonly string[] };
+  open?: readonly string[];
   /** As `LoadMore` with the end of the list in view. */
   endInView?: boolean;
 }
@@ -361,22 +364,21 @@ test("new rows join an open list by themselves, and are there when it is reopene
 test("the rows someone scrolled to stay in a full list until the reader leaves them", () => {
   startStage(0);
   publishApart(200);
-  const open = { current: [] as string[] };
-  openList({ rangeMs: HOUR, open: open });
+  openList({ rangeMs: HOUR });
   advance(1_000);
   act(() => loadOlder());
   advance(PAGE_MS);
   const read = held.slice(-50).map(({ traceId }) => traceId);
   const isListed = (traceId: string): boolean =>
     held.some((row) => row.traceId === traceId);
-  open.current = read;
+  switchTo({ rangeMs: HOUR, open: read });
   // More rows than a whole list holds: only the ones in between make way.
   publishApart(5_200);
   advance(2_000);
   expect(read.filter(isListed)).toHaveLength(50);
   expect(held.length).toBeLessThanOrEqual(5_000 + 50 + 50);
 
-  open.current = [];
+  switchTo({ rangeMs: HOUR });
   publishApart(50);
   advance(2_000);
   expect(read.filter(isListed)).toHaveLength(0);
@@ -430,9 +432,7 @@ test.each([
   }
   advance(5_000);
   expect(endNote).toBeUndefined();
-  const ids = new Set(held.map((row) => row.spanId));
-  const wanted = isWindow ? published.slice(0, 200) : published;
-  expect(wanted.filter(({ row }) => !ids.has(row.spanId))).toEqual([]);
+  expect(missing(isWindow ? published.slice(0, 200) : published)).toEqual([]);
 });
 
 test("the note is there only while a cut row would be in the range", () => {
@@ -445,7 +445,7 @@ test("the note is there only while a cut row would be in the range", () => {
   advance(6_000);
   expect(endNote).toBeDefined();
   expect(hasOlder).toBe(false);
-  jest.setSystemTime(Date.now() + 8 * HOUR);
+  later(8 * HOUR);
   publish(5_000);
   advance(6_000);
   expect(held).toHaveLength(5_000);
@@ -505,6 +505,138 @@ test("dropping looked-up runs from before the range leaves its older pages", () 
   expect(hasOlder).toBe(true);
 });
 
+test("once the rows a full list cut are out of the range, its older pages load again", () => {
+  startStage(0);
+  publishApart(2_950);
+  openList({ rangeMs: HOUR });
+  advance(4_000);
+  unmount();
+  // Published while nobody looked, and out of the replay by the time someone does.
+  later(5 * MINUTE);
+  publishApart(100);
+  const missed = published.slice(-100);
+  later(35 * MINUTE);
+  publishApart(3_000);
+  openList({ backfill: 500, rangeMs: HOUR });
+  advance(6_000);
+  expect(endNote).toBeDefined();
+  expect(hasOlder).toBe(false);
+
+  later(22 * MINUTE);
+  publish(1);
+  advance(1_000);
+  expect(endNote).toBeUndefined();
+  expect(hasOlder).toBe(true);
+  switchTo({ backfill: 500, rangeMs: HOUR, endInView: true });
+  for (let page = 0; hasOlder && page < 20; page++) advance(PAGE_MS);
+  expect(missing(missed)).toEqual([]);
+});
+
+test("a late row that was cut and then left the range does not end the list", () => {
+  startStage(0);
+  publishApart(100);
+  later(40 * MINUTE);
+  publishApart(4_999);
+  openList({ rangeMs: HOUR });
+  advance(6_000);
+  publish(1, 45 * MINUTE);
+  publish(1);
+  advance(2_000);
+  expect(endNote).toBeDefined();
+
+  later(16 * MINUTE);
+  switchTo({ rangeMs: HOUR });
+  expect(endNote).toBeUndefined();
+  expect(hasOlder).toBe(true);
+});
+
+test("a chosen range keeps its own rows, however many the list held before", () => {
+  startStage(0);
+  publishApart(50);
+  const window = { from: NOW, to: Date.now() };
+  // A step of the window's last run, from after its end.
+  const step = { ...spanRow("step", 0), traceId: "trace-49", kind: "step" };
+  published.push({ at: Date.now(), row: step as ObservabilitySpanRow });
+  later(40 * MINUTE);
+  publishApart(5_200);
+  openList({ backfill: 500, rangeMs: HOUR, endInView: true });
+  advance(6_000);
+  for (let page = 0; hasOlder && page < 20; page++) advance(PAGE_MS);
+  expect(held).toHaveLength(5_251);
+
+  // Too many to take along into a range that shows them all: that one loads by itself.
+  switchTo({ rangeMs: 2 * HOUR });
+  expect(held).toHaveLength(0);
+  switchTo({ rangeMs: HOUR });
+  switchTo({ rangeMs: HOUR, window: window });
+  // On screen at once, without waiting for the gateway.
+  expect(held).toHaveLength(51);
+  advance(6_000);
+  expect(missing(published.slice(0, 51))).toEqual([]);
+  expect(endNote).toBeUndefined();
+});
+
+test("a longer range has as much room for new rows as the list it came from", () => {
+  startStage(0);
+  publishApart(200);
+  later(80 * MINUTE);
+  publishApart(2_000);
+  later(35 * MINUTE);
+  publishApart(100);
+  openList({ backfill: 500, rangeMs: HOUR, endInView: true });
+  advance(2_000);
+  for (let page = 0; hasOlder && page < 20; page++) advance(PAGE_MS);
+  expect(held).toHaveLength(2_100);
+
+  switchTo({ backfill: 50, rangeMs: 3 * HOUR });
+  expect(held).toHaveLength(2_100);
+  advance(1_000);
+  publish(3_500);
+  advance(5_000);
+  expect(endNote).toBeUndefined();
+  expect(hasOlder).toBe(true);
+});
+
+test("no older page is asked for between a cut and its render", () => {
+  startStage(0);
+  publishApart(200);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  expect(hasOlder).toBe(true);
+  const asked = subscribes.length;
+  publish(5_200);
+  act(() => {
+    jest.advanceTimersByTime(6_000);
+    loadOlder();
+  });
+  expect(endNote).toBeDefined();
+  expect(subscribes).toHaveLength(asked);
+});
+
+test("a frame that lands before the effects of a commit does not drop the row it opened", () => {
+  startStage(0);
+  publishApart(5_000);
+  openList({ rangeMs: HOUR });
+  advance(7_000);
+  const oldest = held.at(-1)!;
+  onCommit = (): void => {
+    onCommit = (): void => {};
+    const socket = sockets.at(-1)!;
+    socket.emit({ type: "span", entry: spanRow("new", 0), seq: "5001" });
+    // Any backfill frame lists the live rows that wait.
+    socket.emit({
+      type: "backfill",
+      stream: "traces",
+      range: subscribes.at(-1)?.range,
+      entries: [],
+      more: true,
+    });
+  };
+  switchTo({ rangeMs: HOUR, open: [oldest.traceId] });
+  expect(held[0]?.traceId).toBe("trace-new");
+  expect(held).toContain(oldest);
+});
+
 function advance(ms: number): void {
   act(() => {
     jest.advanceTimersByTime(ms);
@@ -512,10 +644,7 @@ function advance(ms: number): void {
 }
 
 function expectEveryRow(): void {
-  const ids = new Set(held.map((row) => row.spanId));
-  const missing = published.filter(({ row }) => !ids.has(row.spanId));
-
-  expect(missing).toEqual([]);
+  expect(missing(published)).toEqual([]);
 }
 
 // The little of a DOM node that react-dom reads to mount a component with no output.
@@ -533,10 +662,11 @@ function List({
   agentId,
   backfill = 50,
   endInView,
-  open,
+  open = NOTHING_OPEN,
   rangeMs,
   window: timeWindow,
 }: View): null {
+  const openRef = useRef<readonly string[]>([]);
   const list = useObservabilityStream({
     stream: "traces",
     projectSlug: "demo",
@@ -546,10 +676,11 @@ function List({
     rangeMs: rangeMs,
     window: timeWindow,
     agentId: agentId,
-    open: open,
+    open: openRef,
     shownFrom: timeWindow?.from ?? (rangeMs && Date.now() - rangeMs),
   });
   const end = historyEnd({ ...list, remaining: 0 });
+  useLatestRef(openRef, open);
   useLayoutEffect(() => onCommit());
   useEffect(() => {
     if (endInView && end.canLoad) list.loadOlder();
@@ -563,6 +694,17 @@ function List({
   refresh = list.refresh;
 
   return null;
+}
+
+// Time that passes without running the timers in between.
+function later(ms: number): void {
+  jest.setSystemTime(Date.now() + ms);
+}
+
+function missing(rows: Published[]): Published[] {
+  const ids = new Set(held.map((row) => row.spanId));
+
+  return rows.filter(({ row }) => !ids.has(row.spanId));
 }
 
 function openList(view: View): void {
