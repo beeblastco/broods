@@ -24,19 +24,38 @@ exec sleep 60`;
 const ENGINE_SCRIPT = `#!/bin/sh
 "$(dirname "$0")/../opencode-ai/bin/opencode.exe" "$@"
 exit $?`;
-// In place of OpenCode's own SDK. With COMES_UP its turn hangs, and the abort of that turn notes
-// whether the engine still ran.
+// In place of OpenCode's own SDK. With COMES_UP its turn hangs. Only the first abort waits for the
+// save, as in OpenCode, and the save notes whether the engine still ran.
 const ENGINE_SDK = `import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 const note = (name, text) => writeFileSync(process.env.HOME + "/" + name, text);
 let engine;
+let isStopping = false;
 export const createOpencodeClient = () => ({
+  event: {
+    subscribe: async (_, { signal }) => ({
+      stream: (async function* () {
+        await new Promise((resolve) => signal.addEventListener("abort", resolve));
+      })(),
+    }),
+  },
   mcp: { status: async () => ({}) },
   session: {
-    abort: async () => note("aborted", engine.killed ? "too late" : "first"),
+    abort: async () => {
+      if (isStopping) return {};
+      isStopping = true;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      note("saved", engine.killed ? "too late" : "in time");
+      return {};
+    },
     get: async () => ({}),
-    messages: () => new Promise(() => note("turn", "runs")),
+    messages: async () => ({ data: [] }),
+    promptAsync: async () => {
+      note("turn", "runs");
+      return {};
+    },
   },
+  v2: { session: { context: async () => ({}) } },
 });
 export const createOpencodeServer = ({ signal }) => new Promise((resolve, reject) => {
   engine = spawn("opencode", ["serve"]);
@@ -207,7 +226,9 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
         },
       } as never);
       if (awaited) {
+        const stop = new AbortController();
         const turn = await session.doPromptTurn({
+          abortSignal: stop.signal,
           emit: (): void => {},
           prompt: "go",
           skills: [],
@@ -221,15 +242,18 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
           if (Bun.file(`${home}/${awaited}`).size > 0) break;
           await Bun.sleep(20);
         }
+        expect(await Bun.file(`${home}/${awaited}`).exists()).toBe(true);
         engine = Number(await Bun.file(`${home}/engine`).text());
         expect(isRunning(engine)).toBe(true);
+        // Core aborts a stopped turn before it stops the session.
+        stop.abort(new Error("stopped by the user"));
       }
 
       const { data } = await session.doStop();
 
       expect(data).toMatchObject({ openCodeSessionId: "ses_1" });
       if (awaited === "turn") {
-        expect(await Bun.file(`${home}/aborted`).text()).toBe("first");
+        expect(await Bun.file(`${home}/saved`).text()).toBe("in time");
       }
       // The engine gets a signal but nothing waits for it.
       for (let i = 0; engine > 0 && isRunning(engine) && i < 40; i++) {
@@ -244,11 +268,15 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
   });
 });
 
-it("ends an opencode bridge that is stopped before core is connected", async () => {
+it.each([
+  ["the launch is held up", "launch"],
+  ["the address of the bridge is looked up", "address"],
+  ["core connects to the bridge", "connection"],
+])("a stop while %s leaves no opencode bridge", async (_what, held) => {
   const stop = new AbortController();
-  const connected = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
   // Takes the connection and never answers it.
-  const silent = createServer((): void => connected.resolve());
+  const silent = createServer((): void => reached.resolve());
   await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
   const { port } = silent.address() as { port: number };
   const ended = Promise.withResolvers<{ exitCode: number }>();
@@ -256,12 +284,21 @@ it("ends an opencode bridge that is stopped before core is connected", async () 
     ended.resolve({ exitCode: 143 });
   });
   const wait = mock(() => ended.promise);
-  const spawn = mock(async (_options: { abortSignal?: AbortSignal }) => ({
-    stdout: new Response('{"type":"bridge-ready","port":4321}\n').body,
-    stderr: new ReadableStream(),
-    wait: wait,
-    kill: kill,
-  }));
+  const spawn = mock(async ({ abortSignal }: { abortSignal: AbortSignal }) => {
+    if (held === "launch") {
+      reached.resolve();
+      await new Promise((_resolve, reject) =>
+        abortSignal.addEventListener("abort", () => reject(abortSignal.reason)),
+      );
+    }
+
+    return {
+      stdout: new Response('{"type":"bridge-ready","port":4321}\n').body,
+      stderr: new ReadableStream(),
+      wait: wait,
+      kill: kill,
+    };
+  });
   const launch = createOpenCode({ provider: "anthropic", auth: AUTH }).doStart({
     sessionId: "session-1",
     sessionWorkDir: "/work",
@@ -269,29 +306,30 @@ it("ends an opencode bridge that is stopped before core is connected", async () 
     sandboxSession: {
       id: "machine-1",
       ports: [4321],
-      getPortEndpoint: async () => ({ url: `ws://127.0.0.1:${port}` }),
+      getPortEndpoint: async () => {
+        if (held === "address") {
+          reached.resolve();
+          await new Promise(() => {});
+        }
+
+        return { url: `ws://127.0.0.1:${port}` };
+      },
       readTextFile: async () => null,
       writeTextFile: async (): Promise<void> => {},
       run: async () => ({ exitCode: 0, stdout: "/home/user", stderr: "" }),
       spawn: spawn,
     },
   } as never);
-  let waitsWhileRunning = 0;
-  void connected.promise.then(() => {
-    waitsWhileRunning = wait.mock.calls.length;
-    wait.mockClear();
-    stop.abort(new Error("stopped by the user"));
-  });
+  void reached.promise.then(() => stop.abort(new Error("stopped by the user")));
 
   try {
     await expect(launch).rejects.toThrow("stopped by the user");
-    expect(kill).toHaveBeenCalledTimes(1);
-    // Only a wait removes the files of a process, also of one that is left for an approval.
-    expect(waitsWhileRunning).toBe(1);
-    // Core suspends the machine next, so they have to be gone by now.
-    expect(wait).toHaveBeenCalledTimes(1);
-    // With the signal, a stop later in the turn would kill the bridge before it can save.
-    expect(spawn.mock.calls[0]?.[0].abortSignal).toBeUndefined();
+    const isLaunched = held !== "launch";
+    expect(kill).toHaveBeenCalledTimes(isLaunched ? 1 : 0);
+    // Only a wait removes the files of a process, and core suspends the machine next.
+    expect(wait).toHaveBeenCalledTimes(isLaunched ? 1 : 0);
+    // A signal that stays on would kill the bridge at a later stop, before it can save.
+    expect(spawn.mock.calls[0]![0].abortSignal.aborted).toBe(!isLaunched);
   } finally {
     silent.close();
   }
@@ -299,9 +337,7 @@ it("ends an opencode bridge that is stopped before core is connected", async () 
 
 it("launches no opencode bridge once the run is stopped", async () => {
   const stop = new AbortController();
-  const spawn = mock(async (): Promise<never> => {
-    throw new Error("launched");
-  });
+  const exec = mock(async () => ({ exitCode: 0, stdout: "", stderr: "" }));
   const launch = createOpenCode({ provider: "anthropic", auth: AUTH }).doStart({
     sessionId: "session-1",
     sessionWorkDir: "/work",
@@ -317,12 +353,17 @@ it("launches no opencode bridge once the run is stopped", async () => {
         throw stop.signal.reason;
       },
       run: async () => ({ exitCode: 0, stdout: "/home/user", stderr: "" }),
-      spawn: spawn,
+      spawn: (options: { command: string; abortSignal: AbortSignal }) =>
+        HarnessShellProcess.start({
+          ...options,
+          executor: { exec: exec },
+          workingDirectory: "/work",
+        }),
     },
   } as never);
 
   await expect(launch).rejects.toThrow("stopped by the user");
-  expect(spawn).not.toHaveBeenCalled();
+  expect(exec).not.toHaveBeenCalled();
 });
 
 type LeftOver = Bun.Subprocess<"pipe", "pipe", "inherit">;

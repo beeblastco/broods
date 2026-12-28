@@ -49,12 +49,13 @@ const LEFT_OVER_BRIDGE_FIX: [string, string][] = [
   ],
 ];
 // The bridge exits without its engine, which holds about 400 MB of the machine's memory. The abort
-// comes first: a command the engine runs has its own process group and would go on without it. The
-// signal also ends an engine that is still starting, or that would start after the stop.
+// comes first: a command the engine runs has its own process group and would go on without it. Only
+// the first abort waits for the save, and a stopped turn has sent that, so the stop waits for it.
+// The signal also ends an engine that is still starting, or that would start after the stop.
 const OPENCODE_ENGINE_FIX: [string, string][] = [
   [
-    "\tonStop: () => runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {}\n",
-    "\tonDestroy: endRuntime,\n\tonStop: async () => {\n\t\tawait endRuntime();\n\t\treturn runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {};\n\t}\n",
+    "\tonStart: runTurn,\n\tonStop: () => runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {}\n",
+    "\tonStart: (start, turn) => runtime.turn = runTurn(start, turn),\n\tonDestroy: () => endRuntime(),\n\tonStop: async () => {\n\t\tawait endRuntime(runtime.turn);\n\t\treturn runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {};\n\t}\n",
   ],
   [
     "const runtime = {\n",
@@ -66,7 +67,7 @@ const OPENCODE_ENGINE_FIX: [string, string][] = [
   ],
   [
     "function closeRuntime() {\n",
-    "async function endRuntime() {\n\tconst { client, sessionId } = runtime;\n\tif (client && sessionId) await Promise.race([legacySessionAbort({ client, sessionId }).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2e3))]);\n\tengineStop.abort();\n\tcloseRuntime();\n}\nfunction closeRuntime() {\n",
+    "async function endRuntime(turn) {\n\tconst { client, sessionId } = runtime;\n\tif (client && sessionId) await Promise.race([Promise.allSettled([legacySessionAbort({ client, sessionId }), turn]), new Promise((resolve) => setTimeout(resolve, 2e3))]);\n\tengineStop.abort();\n\tcloseRuntime();\n}\nfunction closeRuntime() {\n",
   ],
 ];
 // pnpm makes `.bin/opencode` a shell script that starts the engine as a child, so the stop signal
@@ -83,11 +84,15 @@ const OPENCODE_ENGINE_LINK_FIX: [string, string][] = [
 const OPENCODE_STOP_FIX: [string, string][] = [
   [
     "\t\t\tconst proc = await toolSafeSandboxSession.spawn({\n",
-    "\t\t\tstartOpts.abortSignal?.throwIfAborted();\n\t\t\tconst proc = await toolSafeSandboxSession.spawn({\n",
+    '\t\t\tconst { abortSignal = new AbortController().signal } = startOpts;\n\t\t\tconst launch = new AbortController();\n\t\t\tconst stopLaunch = () => launch.abort(abortSignal.reason);\n\t\t\tabortSignal.addEventListener("abort", stopLaunch);\n\t\t\tif (abortSignal.aborted) stopLaunch();\n\t\t\tconst proc = await toolSafeSandboxSession.spawn({\n',
   ],
   [
     "\t\t\t\tenv,\n\t\t\t\tabortSignal: startOpts.abortSignal\n\t\t\t});\n\t\t\tconst stderrTail = [];\n",
-    "\t\t\t\tenv\n\t\t\t});\n\t\t\tvoid proc.wait().catch(() => {});\n\t\t\ttry {\n\t\t\tconst stderrTail = [];\n",
+    '\t\t\t\tenv,\n\t\t\t\tabortSignal: launch.signal\n\t\t\t});\n\t\t\tabortSignal.removeEventListener("abort", stopLaunch);\n\t\t\ttry {\n\t\t\tconst stderrTail = [];\n',
+  ],
+  [
+    "\t\t\tconst bridgeEndpoint = await resolveBridgeEndpoint({\n\t\t\t\tsandboxSession,\n\t\t\t\tport: boundPort,\n\t\t\t\tportEndpointOverride: settings.portEndpoint\n\t\t\t});\n",
+    '\t\t\tconst bridgeEndpoint = await Promise.race([resolveBridgeEndpoint({\n\t\t\t\tsandboxSession,\n\t\t\t\tport: boundPort,\n\t\t\t\tportEndpointOverride: settings.portEndpoint\n\t\t\t}), new Promise((_, reject) => {\n\t\t\t\tif (abortSignal.aborted) reject(abortSignal.reason);\n\t\t\t\tabortSignal.addEventListener("abort", () => reject(abortSignal.reason));\n\t\t\t})]);\n',
   ],
   [
     "\t\t\t});\n\t\t}\n\t};\n}\nfunction validateBuiltinToolFiltering(",
