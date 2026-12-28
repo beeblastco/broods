@@ -9,6 +9,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { observeResize } from "@/app/lib/observeResize";
 
 // Newer rows are drawn this far before the top of the drawn ones scrolls into view: a fast scroll
 // that hits the top jumps to the newest row.
@@ -121,6 +122,14 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
     };
   });
 
+  // Another height can bring the open row into view, or take the held one out of it.
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- ResizeObserver
+  useEffect(() => {
+    const box = scroller.current;
+
+    return box ? observeResize(box, hold) : undefined;
+  }, [hold]);
+
   const settledKeyRef = useRef(openKey);
   const settle = useCallback(
     (rowsChanged: boolean): void => {
@@ -189,6 +198,27 @@ export function useVisibleRows<T>({
     setDrawn({ from: 0, to: pageSize });
   }
 
+  const show = useCallback((index: number): void => {
+    setDrawn(({ from, to }) => ({
+      from: Math.min(from, index),
+      to: Math.max(to, index + 1),
+    }));
+  }, []);
+  const showMore = useCallback((): void => {
+    setDrawn(({ from, to }) => ({ from: from, to: to + pageSize }));
+  }, [pageSize]);
+  const visible = useMemo(
+    () => rows.slice(drawn.from, drawn.to),
+    [rows, drawn],
+  );
+  const settledRef = useRef(visible);
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- moves the DOM scroll before paint
+  useLayoutEffect(() => {
+    settle(settledRef.current !== visible);
+    settledRef.current = visible;
+  });
+
+  // After the scroll is settled, which decides how near the top it is.
   // Listens only while it has rows to add: React keeps an update that changes nothing queued, and
   // then drops what a later render adds to `drawn`.
   const newerHidden = drawn.from > 0;
@@ -214,26 +244,6 @@ export function useVisibleRows<T>({
 
     return () => box?.removeEventListener("scroll", showNewer);
   }, [newerHidden, scroller, pageSize, isGoingToTop]);
-
-  const show = useCallback((index: number): void => {
-    setDrawn(({ from, to }) => ({
-      from: Math.min(from, index),
-      to: Math.max(to, index + 1),
-    }));
-  }, []);
-  const showMore = useCallback((): void => {
-    setDrawn(({ from, to }) => ({ from: from, to: to + pageSize }));
-  }, [pageSize]);
-  const visible = useMemo(
-    () => rows.slice(drawn.from, drawn.to),
-    [rows, drawn],
-  );
-  const settledRef = useRef(visible);
-  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- moves the DOM scroll before paint
-  useLayoutEffect(() => {
-    settle(settledRef.current !== visible);
-    settledRef.current = visible;
-  });
 
   return {
     ...drawn,

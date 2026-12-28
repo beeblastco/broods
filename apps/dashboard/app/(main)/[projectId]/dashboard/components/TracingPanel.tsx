@@ -1145,23 +1145,27 @@ export function TracingPanel({
       ) {
         return;
       }
+      const step = event.key === "j" ? 1 : -1;
+      const isOpen = (group: SpanGroup): boolean =>
+        selectedGroup !== null &&
+        (group === selectedGroup || group.subagents.includes(selectedGroup));
       const listed = listRows.findIndex((row) => row.group === selectedGroup);
       const index =
-        listed !== -1
-          ? listed
-          : listRows.findIndex(
-              (row) =>
-                selectedGroup !== null &&
-                row.group.subagents.includes(selectedGroup),
-            );
-      const nextIndex = Math.min(
-        listRows.length - 1 + (remaining > 0 ? 1 : 0),
-        Math.max(0, index + (event.key === "j" ? 1 : -1)),
-      );
+        listed !== -1 ? listed : listRows.findIndex((row) => isOpen(row.group));
+      const nextIndex = index + step;
+      // The next task may not be drawn, and neither may the open one.
+      let undrawn = -1;
+      if (index === -1) {
+        const at = groups.findIndex(isOpen);
+        if (at !== -1)
+          undrawn = Math.min(groups.length - 1, Math.max(0, at + step));
+      } else if (nextIndex < 0) undrawn = visibleFrom - 1;
+      else if (nextIndex >= listRows.length) undrawn = visibleTo;
       event.preventDefault();
-      const paged = nextIndex >= listRows.length;
-      if (paged) show(visibleTo);
-      const next = paged ? groups[visibleTo] : listRows[nextIndex]?.group;
+      if (groups[undrawn]) show(undrawn);
+      const next =
+        groups[undrawn] ??
+        listRows[Math.min(listRows.length - 1, Math.max(0, nextIndex))]?.group;
       if (!next) return;
       pickTask(next.root);
       requestAnimationFrame(() =>
@@ -1173,7 +1177,7 @@ export function TracingPanel({
     window.addEventListener("keydown", onKeyDown);
 
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [groups, listRows, remaining, selectedGroup, visibleTo, show, pickTask]);
+  }, [groups, listRows, selectedGroup, visibleFrom, visibleTo, show, pickTask]);
 
   const toggle = (key: string): void => {
     setToggled((current) => flipped(current, key));

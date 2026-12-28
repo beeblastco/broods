@@ -155,6 +155,34 @@ for (const isPicked of [false, true]) {
   });
 }
 
+test("j steps on from an open run that is no longer drawn", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    traces: Array.from({ length: 80 }, (_, index) =>
+      spanRow(index + 1, NOW_MS - (index + 1) * 60_000),
+    ),
+  });
+  await page.goto("/ui-gallery?tab=tracing&range=30d");
+  const list = page.locator("[data-scroll-pane]").first();
+  const rows = list.locator("[data-row-key]");
+  await expect(rows).toHaveCount(50);
+  const open = page.locator(`#task-${traceId(70)}`);
+  await expect(async () => {
+    await list.evaluate((pane) => pane.scrollTo(0, pane.scrollHeight));
+    await expect(open).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await open.click();
+  await expect(open).toHaveAttribute("aria-current", "true");
+  await list.evaluate((pane) => pane.scrollTo(0, 0));
+  await expect(rows).toHaveCount(50);
+
+  await page.keyboard.press("j");
+  const next = page.locator(`#task-${traceId(71)}`);
+  await expect(next).toHaveAttribute("aria-current", "true");
+  await expect(next).toBeInViewport();
+});
+
 test("refreshing during a lookup by id asks for the trace again", async ({
   page,
 }) => {
