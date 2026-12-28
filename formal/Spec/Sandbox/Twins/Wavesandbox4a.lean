@@ -356,7 +356,8 @@ def awsClient (call : Json) : Prog Json := do
   Prog.setState "module.defaultClient" client
   return client
 
-/-- `HarnessShellProcess.kill`, with its private `#kill` inlined. A failed kill is not remembered. -/
+/-- `HarnessShellProcess.kill`, with its private `#kill` and `#lookNow` inlined. A failed kill is not
+remembered. -/
 def harnessKill (call : Json) : Prog Json := do
   let self := Twin.self call
   if !isUndef (Twin.field self "#killPromise") then
@@ -380,6 +381,7 @@ def harnessKill (call : Json) : Prog Json := do
   if field result "exitCode" != toJson (0 : Nat) then
     let error ← Prog.effect "shellProcessError" [toJson "kill command", result]
     return ← Prog.fail error
+  Prog.setChanged "self.#lastActiveAt" (Twin.field self "#lastActiveAt") (← Prog.effect "Date.now")
   Prog.setState "self.#killPromise" (Json.mkObj [("$opaque", toJson "Promise")])
   return undef
 
