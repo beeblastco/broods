@@ -3216,6 +3216,21 @@ describe("POST /v1/runs/stop", () => {
     expect((await stop(byRun, key("runs:write"), own)).stopped).toEqual([
       "evt-1",
     ]);
+    expect(
+      (
+        await stop(
+          { agentId: TEST_AGENT.agentId, eventId: "my-event" },
+          key("runs:write"),
+          own,
+        )
+      ).stopped,
+    ).toEqual([
+      scopedDirectEventId(
+        TEST_ACCOUNT.accountId,
+        TEST_AGENT.agentId,
+        "bsu:#key_1:my-event",
+      ),
+    ]);
     expect(await stop(byRun, key("runs:read"), own)).toMatchObject({
       statusCode: 403,
       stopped: [],

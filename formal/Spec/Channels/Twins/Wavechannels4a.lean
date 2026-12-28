@@ -260,7 +260,7 @@ private def loadRun (c : Json) : Prog Json := do
   let byEvent := !isUndef (get target "eventId")
   if byEvent && kind == "deployment" && !live (get auth "stageTicket") then
     return ← Prog.throwError "Error" "A runtime key stops a run by its runId"
-  let run ← Prog.effect "findRun" [target, get (get auth "account") "accountId", context]
+  let run ← Prog.effect "findRun" [target, auth, context]
   let reaches ←
     if live run && kind == "role" then Prog.effect "roleReachesRun" [get auth "role", run]
     else pure (.bool (live run))
@@ -273,13 +273,18 @@ private def loadRun (c : Json) : Prog Json := do
 
 private def findRun (c : Json) : Prog Json := do
   let target := a c 0
-  let accountId := a c 1
+  let auth := a c 1
+  let accountId := get (get auth "account") "accountId"
   let named := get target "runId"
   let ingress ←
     if isUndef named then do
       let parsed ← Prog.effect "parseAccountAgentScopedKey" [get target "eventId"]
-      let eventId ← if live parsed then pure (get target "eventId") else
-        Prog.effect "scopedDirectEventId" [accountId, get target "agentId", get target "eventId"]
+      let eventId ← if live parsed then pure (get target "eventId") else do
+        let own ← if get auth "kind" == .str "role" then do
+            let user ← Prog.effect "roleNamespace" [get auth "role"]
+            Prog.effect "userScopedEventId" [user, get target "eventId"]
+          else pure (get target "eventId")
+        Prog.effect "scopedDirectEventId" [accountId, get target "agentId", own]
       Prog.effect "context.ingressStatusByEventIdLoader" [obj
         [("accountId", accountId), ("agentId", get target "agentId"), ("eventId", eventId)]]
     else do

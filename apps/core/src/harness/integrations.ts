@@ -2532,7 +2532,7 @@ async function loadRun(
   if ("eventId" in target && auth.kind === "deployment" && !auth.stageTicket) {
     throw new Error("A runtime key stops a run by its runId");
   }
-  const run = await findRun(target, auth.account.accountId, context);
+  const run = await findRun(target, auth, context);
   // Another caller's run answers like a missing one, so a role learns nothing of it.
   if (
     !run ||
@@ -2550,9 +2550,10 @@ async function loadRun(
 
 async function findRun(
   target: z.infer<typeof STOP_BODY>,
-  accountId: string,
+  auth: Exclude<AuthContext, { kind: "admin" }>,
   context: HttpRoutingContext,
 ): Promise<StatusInboundEvent | null> {
+  const { accountId } = auth.account;
   const ingress =
     "runId" in target
       ? await context.ingressStatusLoader({
@@ -2565,7 +2566,13 @@ async function findRun(
           // A trace shows the scoped id, a run's status the caller's own.
           eventId: parseAccountAgentScopedKey(target.eventId)
             ? target.eventId
-            : scopedDirectEventId(accountId, target.agentId, target.eventId),
+            : scopedDirectEventId(
+                accountId,
+                target.agentId,
+                auth.kind === "role"
+                  ? userScopedEventId(roleNamespace(auth.role), target.eventId)
+                  : target.eventId,
+              ),
         });
   const runId = "runId" in target ? target.runId : ingress?.runId;
   if (!ingress || !runId) return null;

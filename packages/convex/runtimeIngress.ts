@@ -48,6 +48,11 @@ const MAX_HARNESS_RESUME_STATE_BYTES = 64 * 1_024;
 // Terminal rows keep a stale expiresAt through retention; scanning them rereads every payload.
 const EXPIRABLE_STATUSES = ["queued", "processing"] as const;
 
+// What core and `/mcp` add to a run's event id for the run that carries it on.
+const HAND_BACK = /:(?:approval|async-(?:bg|question|subagent|tools)(?::.*)?)$/;
+
+const MAX_CARRIED_RUNS = 20;
+
 const MAX_DRAIN_ENVELOPES = 100;
 
 // Past a lease's end, so core's 30-second recovery sweep promotes the queue before it expires.
@@ -1114,7 +1119,11 @@ export const stopOwner = internalMutation({
       !coordinator ||
       !hasActiveOwner(coordinator, now) ||
       (args.expectedOwnerEventId !== undefined &&
-        !carriesOn(coordinator.ownerEventId, args.expectedOwnerEventId)) ||
+        !(await carriesOn(
+          ctx,
+          coordinator.ownerEventId,
+          args.expectedOwnerEventId,
+        ))) ||
       (args.expectedOwnerTaskId !== undefined &&
         coordinator.ownerTaskId !== args.expectedOwnerTaskId)
     ) {
@@ -1198,12 +1207,70 @@ export const takeNext = internalMutation({
   },
 });
 
-// Whether the owner is that run, or one core or `/mcp` started from it once its input arrived.
-function carriesOn(ownerEventId: string | undefined, eventId: string): boolean {
+// Whether the owner is that run, or went on from it.
+async function carriesOn(
+  ctx: QueryCtx,
+  ownerEventId: string | undefined,
+  eventId: string,
+): Promise<boolean> {
+  let current = ownerEventId && (await envelopeRow(ctx, ownerEventId));
+  for (let step = 0; current && step < MAX_CARRIED_RUNS; step += 1) {
+    if (current.eventId === eventId) return true;
+    current = await carriedFrom(ctx, current);
+  }
+
+  return false;
+}
+
+// The run this one went on from: the one that asked, that waits on the approval, or whose id it
+// extends. It must be older, so an id that a caller picked later to look like one never counts.
+async function carriedFrom(
+  ctx: QueryCtx,
+  row: Doc<"runtimeIngressEnvelopes">,
+): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
+  const { conversationKey, eventId, sequence } = row;
+  const asked = await asyncToolResultRow(ctx, row.toolResultId);
+  const approvals = asked ? [] : await promptsOwnerAnswers(ctx, eventId);
+  const extended = eventId.replace(HAND_BACK, "");
+  const earlier = approvals.length
+    ? await runWaitingOn(ctx, conversationKey, approvals)
+    : asked || extended !== eventId
+      ? await envelopeRow(ctx, asked?.parentEventId ?? extended)
+      : null;
+
+  return earlier?.conversationKey === conversationKey &&
+    earlier.sequence < sequence
+    ? earlier
+    : null;
+}
+
+async function envelopeRow(
+  ctx: QueryCtx,
+  eventId: string,
+): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
+  return await ctx.db
+    .query("runtimeIngressEnvelopes")
+    .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+    .first();
+}
+
+async function runWaitingOn(
+  ctx: QueryCtx,
+  conversationKey: string,
+  approvalIds: string[],
+): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
+  const settled = await ctx.db
+    .query("runtimeIngressEnvelopes")
+    .withIndex("by_conversationKey_and_status_and_sequence", (q) =>
+      q.eq("conversationKey", conversationKey).eq("status", "completed"),
+    )
+    .order("desc")
+    .take(MAX_CARRIED_RUNS);
+
   return (
-    ownerEventId === eventId ||
-    ownerEventId?.startsWith(`${eventId}:async-`) === true ||
-    ownerEventId?.startsWith(`${eventId}:approval`) === true
+    settled.find(({ result }) =>
+      pausedPromptIds(result)?.some((id) => approvalIds.includes(id)),
+    ) ?? null
   );
 }
 
@@ -1212,10 +1279,7 @@ async function promptsOwnerAnswers(
   ctx: QueryCtx,
   ownerEventId: string,
 ): Promise<string[]> {
-  const owner = await ctx.db
-    .query("runtimeIngressEnvelopes")
-    .withIndex("by_eventId", (q) => q.eq("eventId", ownerEventId))
-    .first();
+  const owner = await envelopeRow(ctx, ownerEventId);
   const toolResult = await asyncToolResultRow(ctx, owner?.toolResultId);
   if (toolResult) {
     return toolResult.toolName === "ask_questions" ? [toolResult.resultId] : [];
