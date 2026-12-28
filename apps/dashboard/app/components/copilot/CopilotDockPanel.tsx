@@ -92,7 +92,7 @@ export function CopilotDockPanel({
                   {message.text ? (
                     <Streamdown
                       components={MARKDOWN_COMPONENTS}
-                      className="min-w-0 wrap-break-word text-sm text-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_code]:text-sm [&_pre]:max-w-full [&_pre]:overflow-x-auto"
+                      className="markdown-lists min-w-0 wrap-break-word text-sm text-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_code]:text-sm [&_pre]:max-w-full [&_pre]:overflow-x-auto"
                     >
                       {message.text}
                     </Streamdown>

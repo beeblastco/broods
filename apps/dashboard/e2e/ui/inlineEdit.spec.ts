@@ -227,6 +227,30 @@ test.describe("a project card", () => {
     await expect(page).not.toHaveURL(/opened=/);
   });
 
+  test("opening the field moves no cell, and the pencil shows only on hover", async ({
+    page,
+  }) => {
+    const section = fixture(page, "inline-edit-project");
+    const cells = section.locator("td");
+    const boxes = (): Promise<string[]> =>
+      cells.evaluateAll((all) =>
+        all.map((cell) => JSON.stringify(cell.getBoundingClientRect())),
+      );
+    const pencil = section.getByRole("button", { name: "Rename alpha" });
+    await page.mouse.move(0, 0);
+    await expect(pencil.locator("..")).toHaveCSS("opacity", "0");
+    const before = await boxes();
+
+    await section.getByRole("button", { name: "Open alpha" }).hover();
+    await expect(pencil.locator("..")).toHaveCSS("opacity", "1");
+    await pencil.click();
+    await expect(
+      section.getByRole("textbox", { name: "Rename alpha" }),
+    ).toBeFocused();
+
+    expect(await boxes()).toEqual(before);
+  });
+
   test("a refused rename goes back to the old name and says why", async ({
     page,
   }) => {

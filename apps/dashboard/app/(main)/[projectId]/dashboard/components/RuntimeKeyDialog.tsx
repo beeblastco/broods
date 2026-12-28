@@ -348,7 +348,7 @@ function ConnectionHelp(): React.JSX.Element {
 function KeyRow({ apiKey }: { apiKey: string }): React.JSX.Element {
   return (
     <div className="flex min-w-0 items-center gap-1">
-      <div className="min-w-0 max-w-64 flex-1 font-mono">
+      <div className="w-64 min-w-0 font-mono">
         <RevealValue
           label="runtime key"
           load={async (): Promise<string> => apiKey}

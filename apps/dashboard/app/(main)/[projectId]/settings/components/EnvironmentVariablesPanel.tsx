@@ -255,7 +255,7 @@ export function EnvironmentVariablesPanel({
                   </DataTableCell>
                   <DataTableCell className="font-mono">
                     {canWrite && stageId ? (
-                      <div className="max-w-96">
+                      <div className="w-96">
                         <RevealValue
                           key={`${stageId}:${v.updatedAt}`}
                           label={v.name}
