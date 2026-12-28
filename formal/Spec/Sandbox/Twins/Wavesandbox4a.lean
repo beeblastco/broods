@@ -684,6 +684,7 @@ private def driverSession (self options reservation : Json) : Prog Json := do
        ("defaultWorkingDirectory", orElse (field driver "defaultWorkingDirectory") (toJson "/workspace")),
        ("env", env),
        ("ports", orElse (field driver "ports") (.arr #[])),
+       ("bridge", toJson (field driver "bridge" == toJson true)),
        ("shared", toJson (field driver "shared" == toJson true))]]
   let _ ← Prog.effect "reportSandboxUsage"
     [session, field driver "onUsage", field options "abortSignal"]

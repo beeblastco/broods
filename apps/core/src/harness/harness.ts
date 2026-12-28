@@ -1808,22 +1808,19 @@ export async function runAgentLoop(
         reservationKey: harnessTurn.reservationKey,
         openApprovals: harnessStream?.openApprovals() ?? [],
         settled: settled,
-        successful: finalizationError === undefined,
         type: agentConfig.harness!.type,
       });
     } catch (error) {
       const message = errorMessage(error);
       finalizationError ??= error instanceof Error ? error : new Error(message);
-      if (finishObserved) {
-        logError(
-          "Harness checkpoint not saved; the next turn resumes from the last saved one",
-          {
-            eventId: session.eventId,
-            conversationKey: session.conversationKey,
-            error: recordedError(error, message),
-          },
-        );
-      }
+      logError(
+        "Harness checkpoint not saved; the next turn resumes from the last saved one",
+        {
+          eventId: session.eventId,
+          conversationKey: session.conversationKey,
+          error: recordedError(error, message),
+        },
+      );
     } finally {
       activeHarnessSession = undefined;
     }

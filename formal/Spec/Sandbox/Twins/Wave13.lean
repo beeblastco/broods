@@ -1058,7 +1058,7 @@ private def postRoute (cfg request id endpoint : Json) (budgetMs : Int) : M Json
   let left := readyBy - (← nowMs)
   whileWarming id (if left < 0 then 0 else left)
     (post id endpoint (str (field request "path")) (field request "body")
-      (intOf (field request "timeoutMs")) abort false (routeParse cfg id))
+      (intOf (field request "timeoutMs")) abort false (routeParse cfg id) (field request "sendSignal"))
 
 /-- `postReserved`. -/
 def postReserved (call : Json) : Prog Json :=

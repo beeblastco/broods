@@ -25,9 +25,13 @@ import {
   openAiSdkHarnessSession,
   streamHarnessTurn,
 } from "../src/harness/ai-sdk-harness/session.ts";
-import type { AgentLoopStream } from "../src/harness/harness.ts";
+import type {
+  AgentLoopStream,
+  AgentReplyHooks,
+} from "../src/harness/harness.ts";
 import type { AgentLifecycleEvent } from "../src/harness/lifecycle.ts";
 import * as toolExecute from "../src/harness/tool-execute.ts";
+import * as log from "../src/shared/log.ts";
 import * as webhook from "../src/shared/webhook.ts";
 
 interface HarnessStreamCall {
@@ -41,6 +45,7 @@ interface HarnessTurnOptions {
   steeredBy?: unknown[];
   appendIngressEvents?: (events: unknown) => Promise<[]>;
   messages?: ModelMessage[];
+  onErrorText?: AgentReplyHooks["onErrorText"];
 }
 
 const V1_TYPES = new Set<AiSdkHarnessType>(["deepagents", "opencode"]);
@@ -50,6 +55,7 @@ let callbacks: HarnessStepCallbacks | undefined;
 let openApprovals: string[] = [];
 const steeredTexts: string[] = [];
 let steerFailure: Error | null = null;
+let parkFailure: Error | null = null;
 let streamResult: unknown;
 let streamTurn: (() => Promise<unknown>) | undefined;
 
@@ -84,7 +90,9 @@ await mock.module("../src/harness/ai-sdk-harness/index.ts", () => ({
     openApprovals: openApprovals,
     sandboxSession: { destroy: async (): Promise<void> => {} },
   }),
-  parkAiSdkHarnessSession: async () => {},
+  parkAiSdkHarnessSession: async () => {
+    if (parkFailure) throw parkFailure;
+  },
   streamHarnessTurn: streamHarnessTurn,
 }));
 
@@ -93,6 +101,7 @@ beforeEach((): void => {
   steeredTexts.length = 0;
   openApprovals = [];
   steerFailure = null;
+  parkFailure = null;
   streamResult = undefined;
   streamTurn = undefined;
 });
@@ -305,6 +314,30 @@ it("reports a harness-v2 tool call when it starts, not when its step ends", asyn
   } finally {
     parts.resolve();
     fire.mockRestore();
+  }
+});
+
+it("ends a finished turn as an error, and logs it, when its session was not saved", async () => {
+  parkFailure = new Error("deepagents session s1 was not saved: ENOSPC");
+  streamResult = {
+    consumeStream: async (): Promise<void> => {},
+    fullStream: (async function* (): AsyncGenerator<unknown> {})(),
+    text: Promise.resolve("the answer"),
+  };
+  const errors: string[] = [];
+  const logged = spyOn(log, "logError");
+  try {
+    const turn = (await startHarnessTurn("deepagents", async () => null, {
+      onErrorText: async (text): Promise<void> => void errors.push(text),
+    })) as { consumeStream: () => Promise<void> };
+    await turn.consumeStream();
+
+    expect(errors).toEqual([parkFailure.message]);
+    expect(logged.mock.calls.map(([message]) => message)).toContain(
+      "Harness checkpoint not saved; the next turn resumes from the last saved one",
+    );
+  } finally {
+    logged.mockRestore();
   }
 });
 
@@ -593,7 +626,9 @@ async function startHarnessTurn(
         ],
       },
     },
-    undefined,
+    options.onErrorText
+      ? ({ onErrorText: options.onErrorText } as AgentReplyHooks)
+      : undefined,
     {
       hooks: {
         hasHooksFor: (): boolean => false,

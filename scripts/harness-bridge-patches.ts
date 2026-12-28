@@ -90,9 +90,85 @@ const OPENCODE_STOP_FIX: [string, string][] = [
     '\t\t\t\t\t...latestOpenCodeSessionId ? { openCodeSessionId: latestOpenCodeSessionId } : {},\n\t\t\t\t\t...data != null && typeof data === "object" && !Array.isArray(data) ? { ...data } : {},\n',
   ],
 ];
+// Without these a stop reports success before the bridge has saved the chat, or when it could not.
+const DEEPAGENTS_STOP_REPLY_FIX: [string, string][] = [
+  [
+    '\t\t\t\tsendControl(ws, {\n\t\t\t\t\ttype: "bridge-stop",\n\t\t\t\t\tdata: await onStop?.() ?? {}\n\t\t\t\t});\n',
+    '\t\t\t\ttry {\n\t\t\t\t\tsendControl(ws, {\n\t\t\t\t\t\ttype: "bridge-stop",\n\t\t\t\t\t\tdata: await onStop?.() ?? {}\n\t\t\t\t\t});\n\t\t\t\t} catch (error) {\n\t\t\t\t\tsendControl(ws, { type: "bridge-stop", data: { error: String(error) } });\n\t\t\t\t\treturn;\n\t\t\t\t}\n',
+  ],
+  [
+    "\tonStop: async () => {\n\t\tawait closeMcpClient();\n",
+    "\tonStop: async () => {\n\t\tawait closeMcpClient().catch(() => {});\n",
+  ],
+];
+const DEEPAGENTS_STOP_WAIT_FIX: [string, string][] = [
+  // The turn's stop signal would kill the bridge that still has to save the chat.
+  [
+    "\t\t\t\tenv,\n\t\t\t\tabortSignal: startOpts.abortSignal\n\t\t\t});\n\t\t\tconst stderrTail = [];\n",
+    "\t\t\t\tenv\n\t\t\t});\n\t\t\ttry {\n\t\t\tconst stderrTail = [];\n",
+  ],
+  [
+    "\t\t\t});\n\t\t}\n\t};\n}\nfunction createSession(",
+    "\t\t\t});\n\t\t\t} catch (error) {\n\t\t\t\tawait Promise.resolve(proc.kill()).then(() => proc.wait()).catch(() => {});\n\t\t\t\tthrow error;\n\t\t\t}\n\t\t}\n\t};\n}\nfunction createSession(",
+  ],
+  // The command of a stopped turn outlives the bridge, which exits as soon as it has saved.
+  [
+    "\tlet stopped = false;\n\tconst wireTurn",
+    "\tlet stopped = false;\n\tlet turnStopped = false;\n\tconst wireTurn",
+  ],
+  [
+    '\t\t\tif (isSettled) return;\n\t\t\ttry {\n\t\t\t\tchannel.send({ type: "abort" });',
+    '\t\t\tif (isSettled) return;\n\t\t\tturnStopped = true;\n\t\t\ttry {\n\t\t\t\tchannel.send({ type: "abort" });',
+  ],
+  [
+    '\t\t\tawait teardown({\n\t\t\t\tchannel,\n\t\t\t\tproc,\n\t\t\t\toperation: "stop"\n\t\t\t});\n',
+    `\t\t\ttry {
+\t\t\t\tawait saveAndStop({ channel, sessionId });
+\t\t\t} catch (error) {
+\t\t\t\tawait Promise.resolve(proc?.kill()).then(() => proc?.wait()).catch(() => {});
+\t\t\t\tchannel.close();
+\t\t\t\tthrow error;
+\t\t\t}
+\t\t\tif (turnStopped) await Promise.resolve(proc?.kill()).catch(() => {});
+\t\t\tawait teardown({ channel, proc }).catch(() => {});
+`,
+  ],
+  [
+    "async function teardown({ channel, proc, operation }) {\n\tchannel.beginClose();\n\ttry {\n\t\tif (!channel.isClosed())",
+    `async function saveAndStop({ channel, sessionId }) {
+\tconst { promise, resolve, reject } = Promise.withResolvers();
+\tconst fail = (why) => reject(/* @__PURE__ */ new Error(\`deepagents session \${sessionId} was not saved: \${why}\`));
+\tconst timer = setTimeout(() => fail("no answer to stop within 30s"), 3e4);
+\tconst unsubscribe = channel.on("bridge-stop", ({ data }) => {
+\t\tchannel.beginClose();
+\t\tif (data?.error) fail(data.error);
+\t\telse resolve();
+\t});
+\tchannel.onClose(() => fail("the bridge closed the connection"));
+\ttry {
+\t\tchannel.send({ type: "stop" });
+\t\tawait promise;
+\t} finally {
+\t\tclearTimeout(timer);
+\t\tunsubscribe();
+\t}
+}
+async function teardown({ channel, proc, operation }) {
+\tchannel.beginClose();
+\ttry {
+\t\tif (operation && !channel.isClosed())`,
+  ],
+];
 const BRIDGE_FIXES: Record<string, [string, string][]> = {
-  "@ai-sdk/harness-deepagents": DEEPAGENTS_MEMORY_FIX,
+  "@ai-sdk/harness-deepagents": [
+    ...DEEPAGENTS_MEMORY_FIX,
+    ...DEEPAGENTS_STOP_REPLY_FIX,
+  ],
   "@ai-sdk/harness-opencode": OPENCODE_ENGINE_FIX,
+};
+const STOP_FIXES: Record<string, [string, string][]> = {
+  "@ai-sdk/harness-deepagents": DEEPAGENTS_STOP_WAIT_FIX,
+  "@ai-sdk/harness-opencode": OPENCODE_STOP_FIX,
 };
 const BRIDGE_ASSET = /new URL\("\.\/bridge\/([^"]+)", import\.meta\.url\)/g;
 
@@ -150,7 +226,7 @@ async function adapterPatch(name: string, version: string): Promise<string> {
         : embedBridgeAssets(
             applyFixes(source, [
               ...LEFT_OVER_BRIDGE_FIX,
-              ...(name === "@ai-sdk/harness-opencode" ? OPENCODE_STOP_FIX : []),
+              ...(STOP_FIXES[name] ?? []),
             ]),
           ),
     );

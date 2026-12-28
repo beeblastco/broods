@@ -261,7 +261,6 @@ describe("openAiSdkHarnessSession", () => {
           machine: machine,
           reservationKey: "conversation",
           settled: true,
-          successful: true,
           type: type,
         });
 
@@ -618,30 +617,34 @@ describe("prepareHarnessTurn", () => {
 
 describe("parkAiSdkHarnessSession", () => {
   function parked(overrides: {
-    detach?: () => Promise<unknown>;
-    save?: () => Promise<void>;
+    load?: () => Promise<unknown>;
+    save?: (state: unknown) => Promise<void>;
     stop?: () => Promise<unknown>;
   }) {
     const native = {
       sessionId: "native-session",
       destroy: mock(async (): Promise<void> => {}),
-      detach: mock(overrides.detach ?? (async () => RESUME_STATE)),
       stop: mock(overrides.stop ?? (async () => RESUME_STATE)),
     };
     const machine = {
       destroy: mock(async (): Promise<void> => {}),
       stop: mock(async (): Promise<void> => {}),
     };
-    const save = mock(overrides.save ?? (async (): Promise<void> => {}));
+    const save = mock(
+      overrides.save ?? (async (_state: unknown): Promise<void> => {}),
+    );
 
     return {
       native: native,
       machine: machine,
       save: save,
-      park: (turn: { successful: boolean; type: "deepagents" | "opencode" }) =>
+      park: (turn: { type: "deepagents" | "opencode" }) =>
         parkAiSdkHarnessSession({
           agent: {} as never,
-          broodsSession: { saveHarnessSession: save } as never,
+          broodsSession: {
+            loadHarnessSession: overrides.load ?? (async () => null),
+            saveHarnessSession: save,
+          } as never,
           nativeSession: native as never,
           openApprovals: [],
           settled: true,
@@ -653,41 +656,24 @@ describe("parkAiSdkHarnessSession", () => {
     };
   }
 
-  it("detaches successful Deep Agents sessions before saving and leaves the machine running", async () => {
-    const { native, machine, save, park } = parked({});
-    await park({ successful: true, type: "deepagents" });
+  it.each(["deepagents", "opencode"] as const)(
+    "stops a %s session and its machine, then saves",
+    async (type) => {
+      const { native, machine, save, park } = parked({});
+      await park({ type: type });
 
-    expect(native.detach).toHaveBeenCalledTimes(1);
-    expect(native.stop).not.toHaveBeenCalled();
-    expect(machine.stop).not.toHaveBeenCalled();
-    expect(machine.destroy).not.toHaveBeenCalled();
-    expect(save).toHaveBeenCalledWith({
-      harnessType: "deepagents",
-      sessionId: "native-session",
-      resumeState: RESUME_STATE,
-      reservationKey: "acct:a:agent:b:sandbox",
-      machine: "workdir:machine",
-    });
-  });
-
-  it("stops snapshot-backed adapters and their machine after successful turns", async () => {
-    const { native, machine, park } = parked({});
-    await park({ successful: true, type: "opencode" });
-
-    expect(native.detach).not.toHaveBeenCalled();
-    expect(native.stop).toHaveBeenCalledTimes(1);
-    expect(machine.stop).toHaveBeenCalledTimes(1);
-    expect(machine.destroy).not.toHaveBeenCalled();
-  });
-
-  it("stops failed sessions instead of leaving live compute", async () => {
-    const { native, machine, park } = parked({});
-    await park({ successful: false, type: "deepagents" });
-
-    expect(native.detach).not.toHaveBeenCalled();
-    expect(native.stop).toHaveBeenCalledTimes(1);
-    expect(machine.stop).toHaveBeenCalledTimes(1);
-  });
+      expect(native.stop).toHaveBeenCalledTimes(1);
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+      expect(machine.destroy).not.toHaveBeenCalled();
+      expect(save).toHaveBeenCalledWith({
+        harnessType: type,
+        sessionId: "native-session",
+        resumeState: RESUME_STATE,
+        reservationKey: "acct:a:agent:b:sandbox",
+        machine: "workdir:machine",
+      });
+    },
+  );
 
   it("stops the machine even when the native stop fails", async () => {
     const { machine, save, park } = parked({
@@ -696,26 +682,33 @@ describe("parkAiSdkHarnessSession", () => {
       },
     });
 
-    await expect(park({ successful: true, type: "opencode" })).rejects.toThrow(
-      "stop failed",
-    );
+    await expect(park({ type: "opencode" })).rejects.toThrow("stop failed");
     expect(machine.stop).toHaveBeenCalledTimes(1);
     expect(machine.destroy).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("destroys the session and its machine when the detach fails", async () => {
-    const { native, machine, park } = parked({
-      detach: async (): Promise<never> => {
-        throw new Error("detach failed");
+  it("drops the answered approval from the row when the save fails, so the next message is taken", async () => {
+    const row = {
+      harnessType: "deepagents",
+      sessionId: "native-session",
+      machine: "workdir:machine",
+    };
+    const { save, park } = parked({
+      load: async () => ({
+        ...row,
+        resumeState: {
+          ...RESUME_STATE,
+          continueFrom: { ...RESUME_STATE, type: "continue-turn" },
+        },
+      }),
+      stop: async (): Promise<never> => {
+        throw new Error("not saved");
       },
     });
 
-    await expect(
-      park({ successful: true, type: "deepagents" }),
-    ).rejects.toThrow("detach failed");
-    expect(native.destroy).toHaveBeenCalledTimes(1);
-    expect(machine.destroy).toHaveBeenCalledTimes(1);
+    await expect(park({ type: "deepagents" })).rejects.toThrow("not saved");
+    expect(save.mock.calls).toEqual([[{ ...row, resumeState: RESUME_STATE }]]);
   });
 
   it("keeps a parked machine when the owner-fenced save is refused", async () => {
@@ -725,9 +718,7 @@ describe("parkAiSdkHarnessSession", () => {
       },
     });
 
-    await expect(
-      park({ successful: true, type: "deepagents" }),
-    ).rejects.toThrow("stale owner");
+    await expect(park({ type: "deepagents" })).rejects.toThrow("stale owner");
     expect(machine.destroy).not.toHaveBeenCalled();
   });
 });
@@ -747,7 +738,6 @@ describe("parkAiSdkHarnessSession on harness-v2", () => {
         reservationKey: "acct:a:agent:b:sandbox",
         sandboxSession: { stop: stop } as never,
         settled: settled,
-        successful: true,
         type: "codex",
       });
 

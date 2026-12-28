@@ -132,7 +132,6 @@ export interface ParkAiSdkHarnessSessionOptions extends OpenedHarnessSession {
   machine: string;
   reservationKey: string;
   settled: boolean;
-  successful: boolean;
   type: AiSdkHarnessType;
 }
 
@@ -235,20 +234,13 @@ export async function parkAiSdkHarnessSession(
 
     return;
   }
-  // A detached or stopped session ignores destroy(), so only a failed detach tears down.
-  const resumeState =
-    options.successful && harnessSessionParking(options.type) === "detach"
-      ? await nativeSession
-          .detach()
-          .catch(async (error: unknown): Promise<never> => {
-            await destroyHarnessSession(options);
-            throw error;
-          })
-      : await nativeSession
-          .stop()
-          .finally(() =>
-            Promise.resolve(sandboxSession.stop()).catch(() => {}),
-          );
+  const resumeState = await nativeSession
+    .stop()
+    .catch(async (error: unknown): Promise<never> => {
+      await forgetEndedTurn(options.broodsSession).catch(() => {});
+      throw error;
+    })
+    .finally(() => Promise.resolve(sandboxSession.stop()).catch(() => {}));
   // The save is owner-fenced: a stale run's write is refused there.
   await options.broodsSession.saveHarnessSession({
     ...bound,
@@ -631,6 +623,14 @@ function startHarnessLeaseMonitor(
   timer.unref();
 
   return stop;
+}
+
+// The stored turn has ended, though its end was not saved: left in, it refuses every new message.
+async function forgetEndedTurn(session: Session): Promise<void> {
+  const stored = await session.loadHarnessSession();
+  if (!stored?.resumeState?.continueFrom) return;
+  const { continueFrom: _ended, ...resumeState } = stored.resumeState;
+  await session.saveHarnessSession({ ...stored, resumeState: resumeState });
 }
 
 // The requests the SDK did not answer itself.

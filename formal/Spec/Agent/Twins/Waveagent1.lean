@@ -1345,6 +1345,15 @@ private def listSkillSourceFiles (call : Json) : Prog Json := do
         ("size", if nullish size then toJson (5242880 : Nat) else size)]]
   return .arr (← sortBundleFiles files).toArray
 
+private def forgetEndedTurn (call : Json) : Prog Json := do
+  let stored ← Prog.effect "session.loadHarnessSession"
+  let resumeState := field stored "resumeState"
+  if !truth (field resumeState "continueFrom") then return Twin.undefinedJson
+  let ended := Json.mkObj ((fields resumeState).filter (·.1 != "continueFrom"))
+  let _ ← Prog.effect "session.saveHarnessSession"
+    [merge stored (Json.mkObj [("resumeState", ended)])]
+  return Twin.undefinedJson
+
 private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
   let opts := Twin.callArg call 0
   let native := field opts "nativeSession"
@@ -1360,27 +1369,16 @@ private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
       [obj (bound ++ [("checkpoint",
         obj [("openApprovals", field opts "openApprovals"), ("state", state)])])]
     return Twin.undefinedJson
-  let detach ←
-    if truth (field opts "successful") then
-      pure ((← Prog.effect "harnessSessionParking" [kind]) == toJson "detach")
-    else pure false
-  let resumeState ←
-    if detach then
-      match ← Prog.attempt "nativeSession .detach" with
-      | .ok value => pure value
-      | .threw error _ =>
-        let _ ← Prog.effect "destroyHarnessSession" [opts]
-        (.fail error : Prog Json)
-      | .pending => Prog.unsupported "detach never settled"
-    else
-      let stopped ← Prog.attempt "nativeSession .stop"
-      match ← Prog.attempt "sandboxSession.stop" with
-      | .threw error true => (.fail error : Prog Unit)
-      | _ => pure ()
-      match stopped with
-      | .ok value => pure value
-      | .threw error _ => (.fail error : Prog Json)
-      | .pending => Prog.unsupported "stop never settled"
+  let stopped ← Prog.attempt "nativeSession .stop"
+  if let .threw _ _ := stopped then
+    let _ ← Prog.attempt "forgetEndedTurn" [field opts "broodsSession"]
+  match ← Prog.attempt "sandboxSession.stop" with
+  | .threw error true => (.fail error : Prog Unit)
+  | _ => pure ()
+  let resumeState ← match stopped with
+    | .ok value => pure value
+    | .threw error _ => (.fail error : Prog Json)
+    | .pending => Prog.unsupported "stop never settled"
   let _ ← Prog.effect "options.broodsSession.saveHarnessSession"
     [obj (bound ++ [("resumeState", resumeState)])]
   pure Twin.undefinedJson
@@ -1492,6 +1490,7 @@ private def batch2Twins : List Twin :=
    Twin.traced "apps/core/src/harness/skills.ts#deleteStaleStagedSkillFiles" deleteStaleStagedSkillFiles,
    Twin.traced "apps/core/src/harness/skills.ts#listSkillSourceFiles" listSkillSourceFiles,
    Twin.traced "apps/core/src/harness/ai-sdk-harness/session.ts#parkAiSdkHarnessSession" parkAiSdkHarnessSession,
+   Twin.traced "apps/core/src/harness/ai-sdk-harness/session.ts#forgetEndedTurn" forgetEndedTurn,
    Twin.traced (provider ++ "withToolImagesMoved") withToolImagesMoved,
    Twin.traced "apps/core/src/shared/env.ts#requireSecretsEnv" requireSecretsEnv,
    Twin.traced (provider ++ "withoutUserMedia") withoutUserMedia,
