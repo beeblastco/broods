@@ -124,7 +124,7 @@ export interface Box {
 
 export interface LimitUse {
   limit: number;
-  /** Everything counted against the limit, this project included. */
+  /** What counts against the limit: on Pro only the use made while on Pro. */
   used: number;
   percent: number;
   /** The day the limit is reached at the last week's rate, when that is this month. */
