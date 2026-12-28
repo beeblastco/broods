@@ -372,9 +372,11 @@ export function useObservabilityStream(
     if (batch.length === 0 && kept.length === listed.length) return;
     if (kept.length < listed.length && range) {
       const left = new Set(kept);
+      // A run comes back by the start of its root, however late its steps are.
       const newest = listed.find(
         (entry) =>
           !left.has(entry) &&
+          (!("spanId" in entry) || isRootSpanKind(entry.kind)) &&
           isInRange(entry) &&
           entryTime(entry) >= (nextToRef.current ?? 0),
       );
@@ -556,6 +558,8 @@ export function useObservabilityStream(
           loadedRef.current = Math.max(loadedRef.current, newestPageRows);
         } else loadedRef.current += entriesRef.current.length - before;
         setEntries(entriesRef.current);
+        if (!msg.more)
+          commitTimerRef.current ??= setTimeout(flushLive, STREAM_COMMIT_MS);
 
         return;
       }

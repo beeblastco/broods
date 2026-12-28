@@ -385,6 +385,10 @@ test("a newest page of long runs stays whole when live runs come", () => {
   later(35 * MINUTE);
   openList(view);
   advance(3_000);
+  unmount();
+  later(MINUTE);
+  openList(view);
+  advance(3_000);
   expect(held).toHaveLength(50 * 120);
   for (let run = 0; run < 5; run++) {
     publishRun(120);
@@ -495,6 +499,22 @@ test("a full list that cut rows says so and asks for no older page", () => {
   expect(pages()).toBe(walked);
   expect(held.length).toBeLessThanOrEqual(5_200);
   expect(endNote).toBe("Choose a time range to see older rows");
+
+  // It has only a part of these rows, so another range does not start from them.
+  const window = { from: NOW, to: published[3_000].at };
+  switchTo({ rangeMs: HOUR, window: window });
+  expect(held).toHaveLength(0);
+  switchTo({ rangeMs: HOUR });
+  advance(2_000);
+  publishApart(5_200);
+  advance(2_000);
+  expect(endNote).toBeDefined();
+  // Out of the replay, so the history comes at once.
+  later(31 * MINUTE);
+  act(() => refresh());
+  advance(2_000);
+  expect(endNote).toBeUndefined();
+  expect(hasOlder).toBe(true);
 });
 
 test.each([
@@ -566,10 +586,10 @@ test("a list whose end is in view loads its whole range, also when it is full an
   startStage(0);
   publishApart(150);
   advance(40 * MINUTE);
-  publishApart(5_100);
-  openList({ backfill: 500, rangeMs: HOUR, endInView: true });
+  publishApart(5_400);
+  openList({ backfill: 250, rangeMs: HOUR, endInView: true });
   advance(6_000);
-  for (let page = 0; hasOlder && page < 20; page++) {
+  for (let page = 0; hasOlder && page < 30; page++) {
     publish(1);
     advance(PAGE_MS);
   }
@@ -579,7 +599,7 @@ test("a list whose end is in view loads its whole range, also when it is full an
 
   // Full again, it makes room for the rows that came meanwhile and no more.
   advance(5_000);
-  expect(held.length).toBeGreaterThanOrEqual(150 + 5_100);
+  expect(held.length).toBeGreaterThanOrEqual(150 + 5_400);
 });
 
 test("dropping looked-up runs from before the range leaves its older pages", () => {
@@ -597,6 +617,20 @@ test("dropping looked-up runs from before the range leaves its older pages", () 
   expect(held).toHaveLength(5_052);
   expect(endNote).toBeUndefined();
   expect(hasOlder).toBe(true);
+
+  // Also with the whole range loaded, when a dropped row of the range would never come back.
+  pageBack({ rangeMs: HOUR });
+  switchTo({ rangeMs: HOUR });
+  advance(2_000);
+  act(() => expect(fetchTrace("old-3")).toBe(true));
+  publish(2);
+  advance(2_000);
+  expect(held.some(({ traceId }) => traceId === "trace-old-3")).toBe(false);
+  expectEveryRow();
+  expect(endNote).toBeUndefined();
+  publish(1);
+  advance(2_000);
+  expect(endNote).toBeDefined();
 });
 
 test("rows that came while nobody looked are in the older pages of a full list", () => {
@@ -686,8 +720,24 @@ test("a longer range has as much room for new rows as the list it came from", ()
   advance(1_000);
   publish(3_500);
   advance(5_000);
+  expect(held).toHaveLength(2_100 + 3_500);
   expect(endNote).toBeUndefined();
   expect(hasOlder).toBe(true);
+});
+
+test("another list does not take over the room of the one before it", () => {
+  const other = { agentId: "other", rangeMs: HOUR } as const;
+  startStage(0);
+  publishApart(5_200);
+  openList(other);
+  advance(7_000);
+  switchTo({ backfill: 500, rangeMs: HOUR });
+  advance(7_000);
+  expect(held).toHaveLength(5_200);
+  switchTo(other);
+  publish(500);
+  advance(3_000);
+  expect(held).toHaveLength(5_050);
 });
 
 test("a reopened long list makes room and still pages back through every row", () => {
@@ -765,14 +815,15 @@ test("no older page is asked for between a cut and its render", () => {
 
 test("a frame that lands before the effects of a commit does not drop the row it opened", () => {
   startStage(0);
-  publishApart(5_000);
+  publishApart(5_200);
   openList({ rangeMs: HOUR });
   advance(7_000);
-  const oldest = held.at(-1)!;
+  const [opened, next] = held.toReversed();
   onCommit = (): void => {
     onCommit = (): void => {};
     const socket = sockets.at(-1)!;
-    socket.emit({ type: "span", entry: spanRow("new", 0), seq: "5001" });
+    for (const id of ["new", "newer"])
+      socket.emit({ type: "span", entry: spanRow(id, 0), seq: "5201" });
     // Any backfill frame lists the live rows that wait.
     socket.emit({
       type: "backfill",
@@ -782,9 +833,69 @@ test("a frame that lands before the effects of a commit does not drop the row it
       more: true,
     });
   };
-  switchTo({ rangeMs: HOUR, open: [oldest.traceId] });
-  expect(held[0]?.traceId).toBe("trace-new");
-  expect(held).toContain(oldest);
+  switchTo({ rangeMs: HOUR, open: [opened.traceId] });
+  expect(held[0]?.traceId).toBe("trace-newer");
+  expect(held).toContain(opened);
+  expect(held).not.toContain(next);
+});
+
+test("a dropped run that began before the loaded page comes back with the next one", () => {
+  startStage(0);
+  publish(1);
+  const [{ row: early }] = published;
+  advance(MINUTE);
+  publishApart(20);
+  // Tempo's pages start a moment before their oldest run: a step of an earlier run fits between.
+  const step: ObservabilitySpanRow = {
+    ...spanRow("step", -1),
+    traceId: early.traceId,
+    kind: "model",
+    name: "model.step",
+  };
+  publish(1, -2);
+  advance(10);
+  publishApart(49);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  sockets.at(-1)!.emit({ type: "span", entry: step, seq: "71" });
+  advance(100);
+  expect(held).toHaveLength(72);
+  publish(5_000);
+  advance(6_000);
+  expect(held).toHaveLength(5_050);
+  expect(endNote).toBeUndefined();
+  expect(hasOlder).toBe(true);
+  act(() => loadOlder());
+  advance(2 * PAGE_MS);
+  expectEveryRow();
+});
+
+test("a last page that ends in its own message leaves no list over its limit", () => {
+  const view = { minLevel: "DEBUG", rangeMs: HOUR } as const;
+  startStage(0);
+  publishApart(5_200);
+  openList(view);
+  advance(7_000);
+  expect(held).toHaveLength(5_050);
+  switchTo({ ...view, apiKey: "renewed" });
+  const socket = sockets.at(-1)!;
+  // Logs come so: a page and its end in one message, here with rows that never came live.
+  socket.send = (raw): void => {
+    const { range } = JSON.parse(raw) as ObservabilitySubscribeMessage;
+    const entries = Array.from({ length: 50 }, (_, row) =>
+      spanRow(`stored-${row}`, 0),
+    );
+    socket.emit({ type: "ready", seq: "5200" });
+    socket.emit({
+      type: "backfill",
+      stream: "traces",
+      range: range,
+      entries: entries,
+    });
+  };
+  advance(3_000);
+  expect(historyStatus).toBe("loaded");
+  expect(held).toHaveLength(5_050);
 });
 
 function advance(ms: number): void {
