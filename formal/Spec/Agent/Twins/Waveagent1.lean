@@ -364,13 +364,9 @@ private def startHarnessSession (call : Json) : Prog Json := do
     [merge start (obj [("sandboxSession", sandbox), ("abortSignal", field options "abortSignal")])]
   match outcome with
   | .ok native =>
-    let stored := field options "stored"
-    let saved := field (field stored "checkpoint") "openApprovals"
-    let pending := field (field (field stored "resumeState") "continueFrom") "pendingToolApprovals"
-    let waiting := if !truth (field start "resumeFrom") then toJson ([] : List Json)
-      else if undef saved || saved == Json.null then
-        toJson ((arr pending).map fun approval => field approval "approvalId")
-      else saved
+    let waiting := field (field (field options "stored") "checkpoint") "openApprovals"
+    let waiting := if !truth (field start "resumeFrom") || undef waiting || waiting == Json.null
+      then toJson ([] : List Json) else waiting
     pure (obj [("nativeSession", native), ("openApprovals", waiting), ("sandboxSession", sandbox)])
   | .threw err _ =>
     let _ ← Prog.attempt "sandboxSession.stop"
@@ -466,7 +462,8 @@ private def assertSafeGitHubSegment (call : Json) : Prog Json := do
 private def destroyHarnessSession (call : Json) : Prog Json := do
   if undef (field (field (Twin.callArg call 0) "nativeSession") "runId") then
     let _ ← Prog.attempt "session.nativeSession.destroy"
-  let _ ← Prog.attempt "session.sandboxSession.destroy"
+  let _ ← Prog.attempt
+    (if truth (Twin.callArg call 1) then "sandboxSession.stop" else "sandboxSession.destroy")
   pure Twin.undefinedJson
 
 private def requireHarnessSandbox (call : Json) : Prog Json := do
@@ -1373,7 +1370,7 @@ private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
       match ← Prog.attempt "nativeSession .detach" with
       | .ok value => pure value
       | .threw error _ =>
-        let _ ← Prog.effect "destroyHarnessSession" [opts]
+        let _ ← Prog.effect "destroyHarnessSession" [opts, field opts "isStored"]
         (.fail error : Prog Json)
       | .pending => Prog.unsupported "detach never settled"
     else
@@ -1538,11 +1535,12 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
     Prog.throwError "Error" s!"Conversation is already bound to the {str (field stored "harnessType")} harness; clear it before switching to {str kind}"
   let sandbox := field opts "sandbox"
   let create := field sandbox "createSession"
-  let id ← Prog.effect "crypto.randomUUID"
-  let fresh := Prog.effect "startHarnessSession" [opts, create, obj [("sessionId", id)]]
   let parking ← Prog.effect "harnessSessionParking" [kind]
   let resumeFrom := if parking == toJson "checkpoint"
     then field (field stored "checkpoint") "state" else field stored "resumeState"
+  let id ← if hasStored && resumeFrom == Json.null
+    then pure (field stored "sessionId") else Prog.effect "crypto.randomUUID"
+  let fresh := Prog.effect "startHarnessSession" [opts, create, obj [("sessionId", id)]]
   if !hasStored || !truth resumeFrom then
     return ← fresh
   let resume := field sandbox "resumeSession"

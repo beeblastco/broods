@@ -9,7 +9,6 @@ import {
   type HarnessTurnStream,
   type OpenedHarnessSession,
   type PrepareHarnessTurnOptions,
-  type StreamHarnessTurnOptions,
 } from "../src/harness/ai-sdk-harness/session.ts";
 import type { HarnessCheckpoint } from "../src/harness/harness-checkpoint.ts";
 import { sandboxNeighbours } from "../src/harness/sandbox/live-status.ts";
@@ -66,12 +65,7 @@ describe("openAiSdkHarnessSession", () => {
   it("resumes a harness-v1 session from its resume state", async () => {
     const createSession = mock(async () => ({ sessionId: "native-session" }));
 
-    const waiting = {
-      ...RESUME_STATE,
-      continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
-    } as never;
-
-    const opened = await openAiSdkHarnessSession({
+    await openAiSdkHarnessSession({
       abortSignal: new AbortController().signal,
       machine: "workdir:machine",
       agent: { createSession: createSession } as never,
@@ -79,16 +73,40 @@ describe("openAiSdkHarnessSession", () => {
       stored: {
         harnessType: "opencode",
         sessionId: "native-session",
-        resumeState: waiting,
+        resumeState: RESUME_STATE,
         machine: "workdir:machine",
       },
       type: "opencode",
     });
 
     expect(createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ resumeFrom: waiting }),
+      expect.objectContaining({ resumeFrom: RESUME_STATE }),
     );
-    expect(opened.openApprovals).toEqual(["approval-1"]);
+  });
+
+  it("starts again under the same id when the stored session lost its turn", async () => {
+    const createSession = mock(async () => ({ sessionId: "native-session" }));
+
+    await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
+      agent: { createSession: createSession } as never,
+      sandbox: { createSession: async () => ({}) } as never,
+      stored: {
+        harnessType: "deepagents",
+        sessionId: "native-session",
+        resumeState: null,
+        machine: "workdir:machine",
+      },
+      type: "deepagents",
+    });
+
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "native-session" }),
+    );
+    expect(createSession).not.toHaveBeenCalledWith(
+      expect.objectContaining({ resumeFrom: expect.anything() }),
+    );
   });
 
   // A core without this field ran the session on a machine under another key.
@@ -265,6 +283,7 @@ describe("openAiSdkHarnessSession", () => {
               stored = state;
             },
           } as never,
+          isStored: stored !== null,
           machine: machine,
           reservationKey: "conversation",
           settled: true,
@@ -440,38 +459,18 @@ describe("prepareHarnessTurn", () => {
     }
   });
 
-  it.each([
-    { type: "opencode" as const, native: { stop: async () => RESUME_STATE } },
-    { type: "codex" as const, native: { runId: "run-1" } },
-  ])(
-    "keeps the machine of a stored $type conversation when the turn does not start",
-    async ({ type, native }) => {
-      const machine = {
-        destroy: mock(async (): Promise<void> => {}),
-        stop: mock(async (): Promise<void> => {}),
-      };
-      const save = mock(async (_row: unknown): Promise<void> => {});
-      const options = turnOptions({
-        agentConfig: { harness: { type: type } } as never,
-        createAgent: (): AiSdkHarnessRuntime =>
-          ({ agent: { exportCheckpoint: async () => ({}) } }) as never,
-        openSession: async (): Promise<OpenedHarnessSession> =>
-          ({
-            nativeSession: { sessionId: "native-session", ...native },
-            openApprovals: [],
-            sandboxSession: machine,
-          }) as never,
-      });
-      Object.assign(options.session, {
-        loadHarnessSession: async (): Promise<StoredHarnessSession> => ({
-          harnessType: type,
-          sessionId: "native-session",
-        }),
-        saveHarnessSession: save,
-      });
+  it.each(["opencode", "codex"] as const)(
+    "keeps the machine of a stored %s conversation when the turn does not start",
+    async (type) => {
+      const { machine, options, save } = storedTurn(type);
       const turn = await prepareHarnessTurn(options);
+      const log = spyOn(process.stdout, "write").mockReturnValue(true);
       await turn.dispose();
+      const logged = log.mock.calls.length;
+      log.mockRestore();
 
+      expect(logged).toBe(0);
+      expect(turn.isStored).toBe(true);
       expect(machine.destroy).not.toHaveBeenCalled();
       expect(machine.stop).toHaveBeenCalledTimes(1);
       expect(save.mock.calls.map(([row]) => row)).toMatchObject(
@@ -479,6 +478,72 @@ describe("prepareHarnessTurn", () => {
       );
     },
   );
+
+  it("hides no failure of the turn when the stored session cannot be parked", async () => {
+    const { machine, options } = storedTurn("opencode");
+    options.session.saveHarnessSession = async (): Promise<never> => {
+      throw new Error("stale owner");
+    };
+    const turn = await prepareHarnessTurn(options);
+    await turn.dispose();
+
+    expect(machine.destroy).not.toHaveBeenCalled();
+  });
+
+  it("refuses a new message while a harness-v1 approval waits, and still takes the answer", async () => {
+    const { native, open, options, save } = storedTurn("opencode", {
+      ...RESUME_STATE,
+      continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
+    } as never);
+    const answer = {
+      role: "tool" as const,
+      content: [
+        {
+          type: "tool-approval-response" as const,
+          approvalId: "approval-1",
+          approved: true,
+        },
+      ],
+    };
+    const message = { role: "user" as const, content: "never mind" };
+
+    for (const messages of [[message], [answer, message]]) {
+      options.turnContext.messages = messages;
+      await expect(prepareHarnessTurn(options)).rejects.toThrow(
+        "An approval is still waiting.",
+      );
+    }
+    expect(open).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+
+    options.turnContext.messages = [message, answer];
+    await prepareHarnessTurn(options);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(native.destroy).not.toHaveBeenCalled();
+
+    // On another machine the session starts again, so nothing waits there.
+    options.turnContext.messages = [message];
+    options.createAgent = () =>
+      ({ agent: {}, reservationKey: "other-key" }) as never;
+    native.hasUnfinishedTurn = (): boolean => false;
+    await prepareHarnessTurn(options);
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("ends a cut off harness-v1 turn at the next message and keeps the files", async () => {
+    const { machine, native, options, save } = storedTurn("opencode");
+    options.turnContext.messages = [{ role: "user", content: "go on" }];
+
+    await expect(prepareHarnessTurn(options)).rejects.toThrow(
+      "The last turn was interrupted and cannot go on.",
+    );
+    expect(native.destroy).toHaveBeenCalledTimes(1);
+    expect(machine.stop).toHaveBeenCalledTimes(1);
+    expect(machine.destroy).not.toHaveBeenCalled();
+    expect(save.mock.calls).toMatchObject([
+      [{ sessionId: "native-session", resumeState: null }],
+    ]);
+  });
 
   it("renews the lease while the session is still opening", async () => {
     const calls: string[] = [];
@@ -602,6 +667,52 @@ describe("prepareHarnessTurn", () => {
     } as never;
   }
 
+  // A turn of a conversation whose stored session has an unfinished turn.
+  function storedTurn(
+    type: "codex" | "opencode",
+    resumeState: StoredHarnessSession["resumeState"] = RESUME_STATE,
+  ) {
+    const native = {
+      sessionId: "native-session",
+      ...(type === "codex" ? { runId: "run-1" } : {}),
+      destroy: mock(async (): Promise<void> => {}),
+      hasUnfinishedTurn: (): boolean => true,
+      stop: async () => resumeState,
+    };
+    const machine = {
+      destroy: mock(async (): Promise<void> => {}),
+      stop: mock(async (): Promise<void> => {}),
+    };
+    const open = mock(
+      async (): Promise<OpenedHarnessSession> =>
+        ({
+          nativeSession: native,
+          openApprovals: [],
+          sandboxSession: machine,
+        }) as never,
+    );
+    const save = mock(async (_row: StoredHarnessSession): Promise<void> => {});
+    const options = turnOptions({
+      agentConfig: { harness: { type: type } } as never,
+      openSession: open,
+    });
+    options.session.loadHarnessSession = async () => ({
+      harnessType: type,
+      sessionId: "native-session",
+      resumeState: resumeState,
+      machine: "lambda:machine-key",
+    });
+    options.session.saveHarnessSession = save;
+
+    return {
+      machine: machine,
+      native: native,
+      open: open,
+      options: options,
+      save: save,
+    };
+  }
+
   function turnOptions(
     overrides: Partial<PrepareHarnessTurnOptions> & {
       calls?: string[];
@@ -657,7 +768,7 @@ describe("prepareHarnessTurn", () => {
       } as never,
       stopMessage: "stopped",
       tools: {},
-      turnContext: { system: [] } as never,
+      turnContext: { messages: [], system: [] } as never,
       ...options,
     };
   }
@@ -685,9 +796,14 @@ describe("parkAiSdkHarnessSession", () => {
       native: native,
       machine: machine,
       save: save,
-      park: (turn: { successful: boolean; type: "deepagents" | "opencode" }) =>
+      park: (turn: {
+        isStored?: boolean;
+        successful: boolean;
+        type: "deepagents" | "opencode";
+      }) =>
         parkAiSdkHarnessSession({
           agent: {} as never,
+          isStored: false,
           broodsSession: { saveHarnessSession: save } as never,
           nativeSession: native as never,
           openApprovals: [],
@@ -751,19 +867,23 @@ describe("parkAiSdkHarnessSession", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("destroys the session and its machine when the detach fails", async () => {
-    const { native, machine, park } = parked({
-      detach: async (): Promise<never> => {
-        throw new Error("detach failed");
-      },
-    });
+  it.each([true, false])(
+    "ends the session when the detach fails, and keeps the machine of a stored one: %p",
+    async (isStored) => {
+      const { native, machine, park } = parked({
+        detach: async (): Promise<never> => {
+          throw new Error("detach failed");
+        },
+      });
 
-    await expect(
-      park({ successful: true, type: "deepagents" }),
-    ).rejects.toThrow("detach failed");
-    expect(native.destroy).toHaveBeenCalledTimes(1);
-    expect(machine.destroy).toHaveBeenCalledTimes(1);
-  });
+      await expect(
+        park({ isStored: isStored, successful: true, type: "deepagents" }),
+      ).rejects.toThrow("detach failed");
+      expect(native.destroy).toHaveBeenCalledTimes(1);
+      expect(machine.destroy).toHaveBeenCalledTimes(isStored ? 0 : 1);
+      expect(machine.stop).toHaveBeenCalledTimes(isStored ? 1 : 0);
+    },
+  );
 
   it("keeps a parked machine when the owner-fenced save is refused", async () => {
     const { machine, park } = parked({
@@ -790,6 +910,7 @@ describe("parkAiSdkHarnessSession on harness-v2", () => {
         broodsSession: { saveHarnessSession: save } as never,
         nativeSession: { runId: "run-1", sessionId: "native-session" } as never,
         openApprovals: CHECKPOINT.openApprovals,
+        isStored: true,
         machine: "workdir:machine",
         reservationKey: "acct:a:agent:b:sandbox",
         sandboxSession: { stop: stop } as never,
@@ -814,6 +935,31 @@ describe("parkAiSdkHarnessSession on harness-v2", () => {
       expect(stop).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe("streamHarnessTurn on harness-v1", () => {
+  it.each([
+    [
+      "HarnessAgent cannot continue turn because tool 'crm__find' is no longer available.",
+      "A tool this conversation was using is not available.",
+    ],
+    ["bridge down", "bridge down"],
+  ])("names a way out only for a missing tool: %s", async (thrown, shown) => {
+    const streamed = streamHarnessTurn({
+      abortSignal: new AbortController().signal,
+      agent: {
+        stream: async (): Promise<never> => {
+          throw new Error(thrown);
+        },
+      } as never,
+      approvalAnswers: [],
+      messages: [],
+      nativeSession: {} as never,
+      openApprovals: [],
+    });
+
+    await expect(streamed).rejects.toThrow(shown);
+  });
 });
 
 describe("streamHarnessTurn on harness-v2", () => {
@@ -920,88 +1066,6 @@ describe("streamHarnessTurn on harness-v2", () => {
     expect(early).toBeNull();
     expect(await settled).toBe(true);
     expect(calls.map(([name]) => name)).toEqual(["cancel", "stream", "cancel"]);
-  });
-});
-
-describe("streamHarnessTurn on harness-v1", () => {
-  const user = [{ role: "user" as const, content: "never mind" }];
-  const answer = (approvalId: string, approved: boolean) => ({
-    type: "tool-approval-response" as const,
-    approvalId: approvalId,
-    approved: approved,
-  });
-
-  // `asksAgain` is how often the refused model asks for something else.
-  async function streamed(
-    overrides: Partial<StreamHarnessTurnOptions>,
-    asksAgain = 0,
-  ): Promise<unknown[]> {
-    const calls: unknown[] = [];
-    await streamHarnessTurn({
-      abortSignal: new AbortController().signal,
-      agent: {
-        continueStream: async (call: {
-          toolApprovalContinuations: unknown;
-        }) => {
-          calls.push(call.toolApprovalContinuations);
-          const content =
-            calls.length > asksAgain
-              ? []
-              : [
-                  {
-                    type: "tool-approval-request",
-                    approvalId: `again-${calls.length}`,
-                  },
-                ];
-
-          return { steps: Promise.resolve([{ content: content }]) };
-        },
-        stream: async (call: { messages: unknown }) => {
-          calls.push(call.messages);
-        },
-      } as never,
-      approvalAnswers: [],
-      messages: user,
-      nativeSession: {} as never,
-      openApprovals: ["approval-1"],
-      ...overrides,
-    });
-
-    return calls;
-  }
-
-  it("refuses an open approval before it sends a new message", async () => {
-    expect(await streamed({})).toMatchObject([
-      [answer("approval-1", false)],
-      user,
-    ]);
-    expect(await streamed({ openApprovals: [] })).toEqual([user]);
-  });
-
-  it("passes on an answer that came with the new message", async () => {
-    const approved = answer("approval-1", true);
-
-    expect(await streamed({ approvalAnswers: [approved] })).toEqual([
-      [approved],
-      user,
-    ]);
-  });
-
-  it("refuses what the model asks next, three times at most", async () => {
-    expect(await streamed({}, 1)).toMatchObject([
-      [answer("approval-1", false)],
-      [answer("again-1", false)],
-      user,
-    ]);
-    expect(await streamed({}, 9)).toHaveLength(4);
-  });
-
-  it("leaves a plain answer to the SDK", async () => {
-    const messages = [
-      { role: "tool" as const, content: [answer("approval-1", true)] },
-    ];
-
-    expect(await streamed({ messages: messages })).toEqual([messages]);
   });
 });
 

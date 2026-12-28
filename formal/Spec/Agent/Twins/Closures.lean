@@ -518,24 +518,32 @@ private def leaseMonitorStop (call : Json) : Prog Json := do
   let _ ← Prog.effect "clearInterval" [Twin.moduleValue call "timer"]
   return Twin.undefinedJson
 
-/-- `dispose` of `prepareHarnessTurn`: stops the lease monitor, then destroys a new session or
-parks one the conversation had stored. -/
+/-- `dispose` of `prepareHarnessTurn`: stops the lease monitor, then destroys a new session. One the
+conversation had stored is parked, or on harness-v2 only stopped, and a failure of that is logged. -/
 private def harnessDispose (call : Json) : Prog Json := do
   let harnessSession := Twin.moduleValue call "harnessSession"
   let _ ← Prog.effect "stopLeaseMonitor"
   if !truthy (Twin.moduleValue call "stored") then
-    let _ ← Prog.effect "destroyHarnessSession" [harnessSession]
+    let _ ← Prog.effect "destroyHarnessSession" [harnessSession, toJson false]
     return Twin.undefinedJson
   let parked := [
     ("agent", field (Twin.moduleValue call "runtime") "agent"),
-    ("broodsSession", Twin.moduleValue call "session"),
+    ("broodsSession", Twin.moduleValue call "session"), ("isStored", toJson true),
     ("machine", Twin.moduleValue call "machine"),
     ("reservationKey", Twin.moduleValue call "reservationKey"),
     ("settled", toJson false), ("successful", toJson false),
     ("type", Twin.moduleValue call "harnessType")]
-  let _ ← Prog.attempt "parkAiSdkHarnessSession"
-    [parked.foldl (fun (acc : Json) entry => withField acc entry.1 entry.2) harnessSession]
-  return Twin.undefinedJson
+  let outcome ←
+    if undef (field (field harnessSession "nativeSession") "runId") then
+      Prog.attempt "parkAiSdkHarnessSession"
+        [parked.foldl (fun (acc : Json) entry => withField acc entry.1 entry.2) harnessSession]
+    else Prog.attempt "sandboxSession.stop"
+  match outcome with
+  | .ok _ => return Twin.undefinedJson
+  | .threw error _ =>
+    let _ ← Prog.effect "toErrorMessage" [error]
+    return Twin.undefinedJson
+  | .pending => Prog.unsupported "parking never settled"
 
 /-! ### harness.ts: `runAgentLoop` -/
 
