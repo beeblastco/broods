@@ -3096,7 +3096,10 @@ test.each(["hang", "throw", "end"] as const)(
     const startedAt = Date.now();
     await client.subscribe(live.nats);
     // Only a replay that hangs is held, until the next subscribe replaces it.
-    if (failure === "hang") await client.subscribe(live.nats);
+    if (failure === "hang") {
+      await Bun.sleep(50);
+      await client.subscribe(live.nats);
+    }
     await waitForCondition(
       () => client.seen.includes("closer") && client.seen.includes("r1"),
     );
@@ -3301,6 +3304,94 @@ test("a list replaced while a running task waits for room does not hold up the n
   expect(client.seen.filter((what) => what === "trace")).toHaveLength(3);
 });
 
+test("a running task stops waiting for room as soon as its list is replaced", async () => {
+  jest.useFakeTimers();
+  const client = tracesClient({});
+  client.fullUntil = Infinity;
+  let looks = 0;
+  Object.assign(client.socket, {
+    getBufferedAmount: (): number => {
+      looks += 1;
+
+      return Infinity;
+    },
+  });
+  const task = { traceId: "open", spanId: "open", kind: "task" as const };
+  await client.subscribe(
+    liveTraceStream([{ ...task, status: "running" }]).nats,
+  );
+  await settleMicrotasks();
+  await client.subscribe(liveTraceStream([]).nats, { backfill: 0 });
+  await settleMicrotasks();
+  jest.advanceTimersByTime(100);
+  await settleMicrotasks();
+  looks = 0;
+  for (let step = 0; step < 10; step += 1) {
+    await settleMicrotasks();
+    jest.advanceTimersByTime(100);
+  }
+
+  expect(looks).toBe(0);
+});
+
+test("a list closed halfway through the running tasks and the replay goes on where it was", async () => {
+  const task = (traceId: string): Partial<ObservabilitySpanRow> => ({
+    traceId: traceId,
+    spanId: traceId,
+    kind: "task",
+    status: "running",
+  });
+  const key = cursorKey("secret", TEST_SCOPE);
+  const ids = ["r1", "r2", "r3", "r4"];
+  for (let closeAfter = 1; closeAfter <= 8; closeAfter += 1) {
+    const live = liveTraceStream(ids.map(task));
+    const first = tracesClient({
+      key: key,
+      took: (): void => {
+        if (first.seen.length === closeAfter) first.socket.close();
+      },
+    });
+    await first.subscribe(live.nats, { backfill: 1 });
+    await waitForCondition(() => first.seen.length >= closeAfter);
+    // As the dashboard does: the last cursor it got, or the one of the start.
+    const cursor = first.sent
+      .slice(0, closeAfter + 1)
+      .findLast(({ seq }) => typeof seq === "string")?.seq;
+    const next = tracesClient({ key: key });
+    await next.subscribe(live.nats, { afterSeq: cursor, backfill: 1 });
+    await waitForCondition(() => next.seen.includes("r4"));
+    const rows = [...first.sent.slice(0, closeAfter + 1), ...next.sent];
+
+    expect(
+      rows
+        .filter(({ type, seq }) => type === "span" && seq)
+        .map(({ entry }) => (entry as ObservabilitySpanRow).traceId),
+    ).toEqual(ids);
+  }
+});
+
+test("a replaced list whose lookups all fail stops asking Tempo", async () => {
+  let lookups = 0;
+  const search = tempoFetch(tempoSearchHits(36));
+  const client = tracesClient({
+    tempo: (async (input: RequestInfo | URL): Promise<Response> => {
+      if (requestUrl(input).includes("/api/search")) return search(input);
+      lookups += 1;
+      await Bun.sleep(5);
+
+      return new Response(null, { status: 503 });
+    }) as typeof fetch,
+  });
+  const { nats } = liveTraceStream([], 0);
+  await client.subscribe(nats, { backfill: 36 });
+  await waitForCondition(() => lookups > 0);
+  await client.subscribe(nats, { backfill: 0 });
+  await Bun.sleep(100);
+
+  // The batch that was on its way, and none after it.
+  expect(lookups).toBe(12);
+});
+
 test("a running task that finds no room ahead of the replay does not stop the cursors", async () => {
   jest.useFakeTimers();
   const rows = ["r1", "r2", "r3"].map((traceId) => ({
@@ -3383,6 +3474,8 @@ test("a queued replay that takes long to read is held for 2 seconds at most", as
 });
 
 test("a replay is held up to about 16 MB, and a task that starts after that waits its turn", async () => {
+  // The clock stands still while it reads: a busy machine would run into the 2 seconds.
+  jest.useFakeTimers();
   const running = (
     id: string,
     startTimeMs: number,
@@ -3449,9 +3542,7 @@ test("no two senders use the same room when large traces and rows wake together"
   let taken = 0;
   let sharedRoom = 0;
   const client = tracesClient({
-    took: (what): void => {
-      // The closing message is small and does not wait.
-      if (what === "closer") return;
+    took: (): void => {
       if (taken > 0) sharedRoom += 1;
       taken += 1;
       client.fullUntil = Infinity;
@@ -5027,6 +5118,7 @@ function liveTraceStream(
     const connection = zeroBufferConnection(
       async () => {
         let stopped = false;
+        const halted = Promise.withResolvers<void>();
         pulls += 1;
         const broken = pulls === 1 ? failure : undefined;
 
@@ -5035,7 +5127,7 @@ function liveTraceStream(
             for (let seq = start; !stopped;) {
               if (broken && seq >= start + failAfter) {
                 if (broken === "throw") throw new Error("NATS is down");
-                if (broken === "hang") await new Promise(() => {});
+                if (broken === "hang") await halted.promise;
 
                 return;
               }
@@ -5062,6 +5154,7 @@ function liveTraceStream(
           close: async () => {},
           stop: () => {
             stopped = true;
+            halted.resolve();
           },
         };
       },

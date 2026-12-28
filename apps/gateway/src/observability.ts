@@ -798,6 +798,7 @@ async function sendBackfill(
         range,
         dreams,
       )) {
+        if (isReplaced()) return;
         failures += chunk.failures;
         nextTo = chunk.nextTo ?? nextTo;
         const traces = new Map<string, ObservabilitySpanRow[]>();
