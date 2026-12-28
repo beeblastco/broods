@@ -487,6 +487,7 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 - `mount` runs until Ctrl-C: it waits for `file-system` to send what the mount still holds, then removes the token file, and the folder if it made it, and revokes the token. A `<dir>` with files in it is refused.
 - `put` and `append` take up to 64 MiB a call; `cat` and `link` serve any size.
 - Without a name, checkpoint `create` names the checkpoint `checkpoint-<UTC time>`. `--folder agent/fs-…` works on the checkpoints of an isolated agent's or user's folder instead of the shared files'. `changes` marks a renamed path `R <old> -> <new>`. `fork` makes a new workspace in the same project and stage with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it. A workspace in your own bucket has no checkpoints. See [Checkpoints](../guides/workspaces.md#checkpoints).
+- `mv` refuses a name that is taken. Pick another name, or check what is there and delete it first.
 
 ## sandbox
 
