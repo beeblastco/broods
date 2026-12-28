@@ -206,11 +206,11 @@ test.describe("a project card", () => {
     await openGallery(page, "inline-edit");
   });
 
-  test("renames from its pencil, and Enter hands focus back to the pencil", async ({
+  test("renames from a double-click on its name, and Enter hands focus back to the name", async ({
     page,
   }) => {
     const section = fixture(page, "inline-edit-project");
-    await section.getByRole("button", { name: "Rename alpha" }).click();
+    await section.getByRole("button", { name: "Rename alpha" }).dblclick();
     const field = section.getByRole("textbox", { name: "Rename alpha" });
     await expect(field).toBeFocused();
 
@@ -227,7 +227,7 @@ test.describe("a project card", () => {
     await expect(page).not.toHaveURL(/opened=/);
   });
 
-  test("opening the field moves no cell, and the pencil shows only on hover", async ({
+  test("a double-click on the name opens the field and moves no cell; delete shows only on hover", async ({
     page,
   }) => {
     const section = fixture(page, "inline-edit-project");
@@ -236,14 +236,15 @@ test.describe("a project card", () => {
       cells.evaluateAll((all) =>
         all.map((cell) => JSON.stringify(cell.getBoundingClientRect())),
       );
-    const pencil = section.getByRole("button", { name: "Rename alpha" });
+    const remove = section.getByRole("button", { name: "Delete alpha" });
     await page.mouse.move(0, 0);
-    await expect(pencil.locator("..")).toHaveCSS("opacity", "0");
+    await expect(remove.locator("..")).toHaveCSS("opacity", "0");
     const before = await boxes();
 
     await section.getByRole("button", { name: "Open alpha" }).hover();
-    await expect(pencil.locator("..")).toHaveCSS("opacity", "1");
-    await pencil.click();
+    await expect(remove.locator("..")).toHaveCSS("opacity", "1");
+    await section.getByRole("button", { name: "Rename alpha" }).dblclick();
+    await expect(page).not.toHaveURL(/opened=/);
     await expect(
       section.getByRole("textbox", { name: "Rename alpha" }),
     ).toBeFocused();
@@ -251,11 +252,23 @@ test.describe("a project card", () => {
     expect(await boxes()).toEqual(before);
   });
 
+  test("a single click on the name still opens the project", async ({
+    page,
+  }) => {
+    const section = fixture(page, "inline-edit-project");
+    await section.getByRole("button", { name: "Rename alpha" }).click();
+
+    await expect(page).toHaveURL(/opened=/);
+    await expect(
+      section.getByRole("textbox", { name: "Rename alpha" }),
+    ).toHaveCount(0);
+  });
+
   test("a refused rename goes back to the old name and says why", async ({
     page,
   }) => {
     const section = fixture(page, "inline-edit-project");
-    await section.getByRole("button", { name: "Rename beta" }).click();
+    await section.getByRole("button", { name: "Rename beta" }).dblclick();
     await section.getByRole("textbox", { name: "Rename beta" }).fill("taken");
     await page.keyboard.press("Enter");
 
@@ -265,7 +278,7 @@ test.describe("a project card", () => {
     ).toBeVisible();
   });
 
-  test("a reader has no pencil", async ({ page }) => {
+  test("a reader cannot rename", async ({ page }) => {
     const section = fixture(page, "inline-edit-project");
     await expect(
       section.getByRole("button", { name: "Open gamma" }),

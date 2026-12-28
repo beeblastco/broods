@@ -7,9 +7,13 @@ import { Button } from "@/app/components/ui/button";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { toErrorMessage } from "@/app/lib/errors";
+import { cn } from "@/app/lib/utils";
 import type { Doc } from "@broods/convex/_generated/dataModel";
-import { Folder, Pencil, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { Folder, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
+
+// How long a click on the name waits for a second one before it opens the project.
+const DOUBLE_CLICK_MS = 250;
 
 type RowStage = Pick<Doc<"stages">, "_id" | "name" | "kind">;
 
@@ -40,7 +44,8 @@ export function ProjectRow({
   /** Opens the caller's confirmation; the row never deletes on its own. */
   onDelete?: () => void;
 }): React.JSX.Element {
-  const { handlers } = useRouteIntent();
+  const { handlers, navigate, warm } = useRouteIntent();
+  const openTimer = useRef<number | undefined>(undefined);
   const [renaming, setRenaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,9 +63,31 @@ export function ProjectRow({
           <Folder className="size-4 shrink-0 text-muted-foreground" />
           {/* The name keeps its place under the field, so a rename never resizes the column. */}
           <span className="relative flex min-w-0 flex-1">
-            <span className={renaming ? "invisible truncate" : "truncate"}>
-              {name}
-            </span>
+            {canWrite ? (
+              <button
+                type="button"
+                aria-label={`Rename ${name}`}
+                tabIndex={renaming ? -1 : 0}
+                className={cn(
+                  "relative cursor-pointer truncate rounded-sm font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+                  renaming && "pointer-events-none opacity-0",
+                )}
+                onPointerDown={() => warm(href)}
+                onClick={(event) => {
+                  window.clearTimeout(openTimer.current);
+                  if (event.detail === 1) {
+                    openTimer.current = window.setTimeout(
+                      () => navigate(href),
+                      DOUBLE_CLICK_MS,
+                    );
+                  } else setRenaming(true);
+                }}
+              >
+                {name}
+              </button>
+            ) : (
+              <span className="truncate">{name}</span>
+            )}
             {renaming && (
               <InlineEdit
                 value={name}
@@ -121,30 +148,18 @@ export function ProjectRow({
         {updated}
       </DataTableCell>
       <DataTableCell align="right">
-        {canWrite && (
-          <span className="relative inline-flex gap-1 opacity-0 group-hover:opacity-100 has-focus-visible:opacity-100 pointer-coarse:opacity-100">
+        {canWrite && onDelete && (
+          <span className="relative inline-flex opacity-0 group-hover:opacity-100 has-focus-visible:opacity-100 pointer-coarse:opacity-100">
             <Button
               variant="ghost"
               size="icon-xs"
-              tone="muted"
-              aria-label={`Rename ${name}`}
+              tone="muted-destructive"
+              aria-label={`Delete ${name}`}
               className="cursor-pointer"
-              onClick={() => setRenaming(true)}
+              onClick={onDelete}
             >
-              <Pencil />
+              <Trash2 />
             </Button>
-            {onDelete && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                tone="muted-destructive"
-                aria-label={`Delete ${name}`}
-                className="cursor-pointer"
-                onClick={onDelete}
-              >
-                <Trash2 />
-              </Button>
-            )}
           </span>
         )}
       </DataTableCell>
