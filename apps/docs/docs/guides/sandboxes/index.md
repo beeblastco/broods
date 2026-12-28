@@ -147,7 +147,7 @@ A provider that cannot enforce a mode rejects the config instead of quietly gran
 | `medium` | 2    | 4 GB   | 16 GB | paid |
 | `large`  | 4    | 8 GB   | 32 GB | paid |
 
-`size` sizes the machine on `sandbox` and `cloudflare` only. Every other provider sizes its machines its own way. Without a `size`, `cloudflare` starts an `xsmall`, and `sandbox` takes the default of the workdir host: 1 vCPU, 2 GB and 8 GB. An image that needs more, such as `browser`, is refused without a `size`. The dashboard shows a size only when it is known to be true: the provider reported it, or Broods set it itself. Anything else shows as `?`, never a guess; hover it to see why.
+`size` sizes the machine on `sandbox` and `cloudflare` only. Every other provider sizes its machines its own way. Without a `size`, `cloudflare` starts an `xsmall`, and the workdir host behind `sandbox` gives 1 vCPU, 2 GB and 8 GB. On `sandbox`, `options.cpu`, `memoryMb` and `diskGb` each replace that part of the size. Workdir refuses an image that needs more than the size it gets, such as `browser` (2 vCPU, 4 GB, 16 GB). The dashboard shows a size only when it is known to be true: the provider reported it, or Broods set it itself. Anything else shows as `?`, never a guess; hover it to see why.
 
 | Provider     | What `size` does                                                                             | Size the dashboard shows                                                      |
 | ------------ | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |

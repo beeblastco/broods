@@ -521,12 +521,16 @@ describe("WorkdirSandboxExecutor.run", () => {
     await run();
     hostCpu = "0.5 shared vCPU";
     await run();
+    hostCpu = "2 shared vCPU";
+    await executor.resumeHarnessReservation({ reservationKey: "box-1" });
+    await drainInFlight();
 
     expect(
       upsertSandboxInstanceMock.mock.calls.map((call: unknown[]) => call[5]),
     ).toMatchObject([
       { specs: { vcpu: 1, memoryMb: 2048, storageGb: 8 } },
       { specs: { vcpu: 0.5, memoryMb: 2048, storageGb: 8 } },
+      { specs: { vcpu: 2, memoryMb: 2048, storageGb: 8 } },
     ]);
   });
 

@@ -88,10 +88,12 @@ export const CONFIGURED_SIZE_PROVIDERS: ReadonlySet<SandboxProvider> = new Set([
 ]);
 
 const DEFAULT_SIZE: SandboxSize = "xsmall";
+// What a workdir host gives for each part of the size its create leaves out.
+const WORKDIR_DEFAULT_SIZE: SandboxSize = "small";
 
 const WORKDIR_CPU_CHOICES: readonly number[] = [0.5, 1, 2, 4];
 
-// A guess for daytona, e2b, vercel and sandbox: their executors mirror what the provider reports.
+// For daytona, e2b and vercel this is a guess: their executors mirror what the provider reports.
 export function resolveSandboxSpecs(input: {
   provider?: SandboxProvider;
   size?: SandboxSize;
@@ -100,11 +102,12 @@ export function resolveSandboxSpecs(input: {
   const base = SANDBOX_SIZES[DEFAULT_SIZE];
   if (input.provider === "sandbox") {
     const resources = workdirResources(input);
+    const given = SANDBOX_SIZES[WORKDIR_DEFAULT_SIZE];
 
     return {
-      vcpu: resources?.cpu ?? base.vcpu,
-      memoryMb: resources?.memoryMb ?? base.memoryMb,
-      storageGb: resources?.diskGb ?? base.storageGb,
+      vcpu: resources?.cpu ?? given.vcpu,
+      memoryMb: resources?.memoryMb ?? given.memoryMb,
+      storageGb: resources?.diskGb ?? given.storageGb,
     };
   }
   if (input.provider === "lambda") {

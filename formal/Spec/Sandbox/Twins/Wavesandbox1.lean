@@ -1770,7 +1770,6 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    Twin.traced (sandbox "microvm-websocket-proxy" "sendUpstreamMessage") sendUpstreamMessage,
    plain (sandbox "utils" "configuredSandboxSpecs") (fun a =>
      let cfg := Twin.arg a 0
-     if text (get cfg "provider") == "sandbox" && !truthy (get cfg "size") then .null else
      if ["cloudflare", "lambda", "sandbox"].contains (text (get cfg "provider")) then
        fallback (get (get cfg "controlPlane") "specs") .null else .null),
    Twin.traced (sandbox "daytona-executor" "daytonaSpecs") daytonaSpecs,

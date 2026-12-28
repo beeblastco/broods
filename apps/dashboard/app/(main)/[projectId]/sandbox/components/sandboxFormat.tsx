@@ -44,8 +44,6 @@ const UNKNOWN_SIZE: Record<string, string> = {
     "A V8 Worker has no machine: each command runs in a V8 isolate with 128 MB of memory, and nothing runs between commands.",
   machine:
     "Your own computer: its broods CLI predates hardware reporting. Update broods and restart `broods machine` to see it.",
-  sandbox:
-    "Workdir fixes the size when it creates the VM, and this one was created before Broods recorded it. It stays unknown until the sandbox is recreated.",
   vercel:
     "Vercel sizes this sandbox itself and has not reported its size. It shows once Vercel reports it.",
 };
