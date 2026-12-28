@@ -1150,8 +1150,9 @@ export function TracingPanel({
           : (rows[at + (event.key === "j" ? 1 : -1)] ?? rows[at]);
       if (!next) return;
       const index = groups.indexOf(next.parent ?? next.group);
-      show(index);
-      // A row that lands before the scroll below must not push it out again.
+      // A page on either side: a row that lands before the scroll below must not push it out, and
+      // the very top of the drawn rows jumps to the newest ones.
+      show(Math.max(0, index - PAGE_SIZE));
       show(index + PAGE_SIZE);
       const { root } = next.group;
       pickTask(root);

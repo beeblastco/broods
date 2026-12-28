@@ -40,7 +40,8 @@ interface SteadyScroll {
   scroller: RefObject<HTMLDivElement | null>;
   /** The list is scrolled, or the open row is in view. */
   reading: boolean;
-  /** Home was just pressed for this list: moving it would stop the browser on its way there. */
+  /** The list goes to its newest row: from now on, and until that is drawn, no row is held. */
+  goToTop: () => void;
   isGoingToTop: () => boolean;
   /** Runs after each render, before paint. The held row goes back to its place when the drawn rows
    * or the open one changed, and only then. */
@@ -69,6 +70,9 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
   const [reading, setReading] = useState(false);
   const toTopUntil = useRef(0);
   const isPressedInside = useRef(false);
+  const goToTop = useCallback((): void => {
+    toTopUntil.current = performance.now() + TO_TOP_MS;
+  }, []);
   const isGoingToTop = useCallback(
     (): boolean => performance.now() < toTopUntil.current,
     [],
@@ -103,10 +107,10 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
       // Without a focus, keys scroll the box that was pressed last.
       const isForList =
         target === document.body ? isPressedInside.current : isInside(target);
-      toTopUntil.current =
-        isToTop && isForList && !defaultPrevented && box?.scrollTop
-          ? performance.now() + TO_TOP_MS
-          : 0;
+      toTopUntil.current = 0;
+      // Moving the list would stop the browser on its way there.
+      if (isToTop && isForList && !defaultPrevented && box?.scrollTop)
+        goToTop();
     };
     box?.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("keydown", onKeyDown);
@@ -162,6 +166,7 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
   return {
     scroller: scroller,
     reading: reading,
+    goToTop: goToTop,
     isGoingToTop: isGoingToTop,
     settle: settle,
   };
@@ -174,7 +179,7 @@ export function useVisibleRows<T>({
   keyOf,
   pageSize,
   view,
-  steady: { isGoingToTop, reading, scroller, settle },
+  steady: { goToTop, isGoingToTop, reading, scroller, settle },
 }: VisibleRowsOptions<T>): VisibleRows<T> {
   const [drawn, setDrawn] = useState<RowWindow>({ from: 0, to: pageSize });
   const [previous, setPrevious] = useState({
@@ -229,6 +234,7 @@ export function useVisibleRows<T>({
     const box = scroller.current;
     const showNewer = (): void => {
       const top = box?.scrollTop ?? 0;
+      if (top <= 0) goToTop();
       if (top <= 0 || (top < NEAR_TOP_PX && !isGoingToTop())) {
         setDrawn((current) => windowNearTop(current, top, pageSize));
       }
@@ -244,7 +250,7 @@ export function useVisibleRows<T>({
     box?.addEventListener("scroll", showNewer, { passive: true });
 
     return () => box?.removeEventListener("scroll", showNewer);
-  }, [newerHidden, scroller, pageSize, isGoingToTop]);
+  }, [newerHidden, scroller, pageSize, goToTop, isGoingToTop]);
 
   return {
     ...drawn,
