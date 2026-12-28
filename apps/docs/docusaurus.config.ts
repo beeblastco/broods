@@ -239,7 +239,6 @@ const themeConfig: Preset.ThemeConfig = {
 
 const config: Config = {
   title: "Broods Docs",
-  tagline: "Write an AI agent in TypeScript and deploy it with broods deploy.",
   favicon: "img/broods-favicon.ico",
 
   url: "https://docs.broods.app",
