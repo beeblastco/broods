@@ -109,15 +109,16 @@ test("a full list drops whole runs, so a run still listed keeps the row that nam
 });
 
 test("a full list never drops a run that is still going, or what the viewer has open", () => {
+  const now = Date.now();
   const run = (
     traceId: string,
     status: ObservabilitySpanRow["status"],
   ): ObservabilitySpanRow[] =>
-    [span("step", 20), span("root", 10, status)].map((row) => ({
+    [span("step", now - 20), span("root", now - 30, status)].map((row) => ({
       ...row,
       traceId: traceId,
     }));
-  const newest = { ...span("root", 90), traceId: "newest" };
+  const newest = { ...span("root", now), traceId: "newest" };
   const going = run("going", "running");
   const opened = run("opened", "ok");
   const listed = [newest, ...going, ...opened, ...run("old", "ok")];
@@ -132,6 +133,29 @@ test("a full list never drops a run that is still going, or what the viewer has 
     lines[0],
     lines[2],
   ]);
+});
+
+test("a full list holds a run without an end only as long as a run can last", () => {
+  const now = Date.now();
+  const minutesAgo = (
+    spanId: string,
+    minutes: number,
+    status: ObservabilitySpanRow["status"],
+  ): ObservabilitySpanRow => ({
+    ...span(spanId, now - minutes * 60_000, status),
+    traceId: "long",
+  });
+  const newest = { ...span("root", now), traceId: "newest" };
+  const dream = minutesAgo("root", 29, "running");
+  const crashed = minutesAgo("root", 32, "running");
+  const lostStep = [
+    minutesAgo("step", 32, "running"),
+    minutesAgo("root", 33, "ok"),
+  ];
+
+  expect(keepNewest([newest, dream], 1, [])).toEqual([newest, dream]);
+  expect(keepNewest([newest, crashed], 1, [])).toEqual([newest]);
+  expect(keepNewest([newest, ...lostStep], 1, [])).toEqual([newest]);
 });
 
 test("a full list keeps a task that still waits for the user, with every run it is made of", () => {

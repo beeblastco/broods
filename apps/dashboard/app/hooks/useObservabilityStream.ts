@@ -102,6 +102,8 @@ const REVOKED_CLOSE_CODE = 4401;
 const MAX_ENTRIES = 5_000;
 // Longer than a list whose end is in view takes to ask for its next page.
 const PAGE_GAP_MS = 1_000;
+// Longer than the longest run at core's default limits, a 30 minute dream.
+const RUNNING_HELD_MS = 31 * 60 * 1000;
 const WAITING_STATUSES: ReadonlySet<ObservabilitySpanRow["status"]> = new Set([
   "waiting",
   "needs_input",
@@ -759,7 +761,7 @@ export function mergeBackfill<
   return combined;
 }
 
-/** The newest `limit` rows, whatever is `open`, running or waiting for someone, and the rest of
+/** The newest `limit` rows, whatever is `open`, still going or waiting for someone, and the rest of
  * each task kept: its first row names it. */
 export function keepNewest<
   T extends ObservabilityLogEntry | ObservabilitySpanRow,
@@ -768,11 +770,13 @@ export function keepNewest<
   const taskOf = tasksByRun(listed);
   const kept = new Set(open.map(taskOf));
   const answered = new Set<string>();
+  const heldFrom = Date.now() - RUNNING_HELD_MS;
   listed.forEach((entry, index) => {
     const task = taskOf(runKey(entry));
     if (index < limit) kept.add(task);
     if (!("spanId" in entry)) return;
-    if (entry.status === "running") kept.add(task);
+    if (entry.status === "running" && entry.startTimeMs > heldFrom)
+      kept.add(task);
     if (!isRootSpanKind(entry.kind)) return;
     // A run that asked keeps its status after the answer, which is a newer run of the same task,
     // or of the same conversation for a subagent: each of its runs is a task of its own.
