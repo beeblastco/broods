@@ -6,6 +6,7 @@
 ^packages/convex/(auth[^/]*|access|apiKeys|accountApiKeys|deployKeys|environmentVariables)\.ts$
 ^packages/convex/account/
 ^packages/convex/modelPrices/
+^packages/convex/model/(planLimits|extraUsageRates)\.ts$
 ^apps/core/src/shared/(auth|run-token)\.ts$
 ^apps/core/src/harness/mcp/(oauth|authkit)\.ts$
 ^apps/core/opa/

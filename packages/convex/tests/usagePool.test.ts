@@ -203,20 +203,28 @@ test("back on Pro in the same month, the limit continues where it stopped, and H
   const { accountId } = await seedOrg(t, PAYER, "free", "A");
   const egress = async (): Promise<number | undefined> =>
     (await status(t, accountId))?.shares.egressGb;
-  await record(t, accountId, { egressGb: 3 });
+  const onHobby = HOBBY_EGRESS * 0.2;
+  const onPro = PRO_EGRESS * 0.4;
+  await record(t, accountId, { egressGb: onHobby });
   await setPlan(t, PAYER, "pro");
-  await record(t, accountId, { egressGb: 12 });
-  expect(await egress()).toBe(40);
+  await record(t, accountId, { egressGb: onPro });
+  expect(await egress()).toBeCloseTo(40);
 
   await setPlan(t, PAYER, "free");
-  expect(await egress()).toBe(100);
-  await record(t, accountId, { egressGb: 3 });
-  expect(await egress()).toBe(120);
+  expect(await egress()).toBeCloseTo(
+    ((onHobby + onPro) / HOBBY_EGRESS) * 100,
+    1,
+  );
+  await record(t, accountId, { egressGb: onHobby });
+  expect(await egress()).toBeCloseTo(
+    ((2 * onHobby + onPro) / HOBBY_EGRESS) * 100,
+    1,
+  );
 
   await setPlan(t, PAYER, "pro");
-  expect(await egress()).toBe(40);
-  await record(t, accountId, { egressGb: 3 });
-  expect(await egress()).toBe(50);
+  expect(await egress()).toBeCloseTo(40);
+  await record(t, accountId, { egressGb: PRO_EGRESS * 0.1 });
+  expect(await egress()).toBeCloseTo(50);
 });
 
 test("an earlier month with no use recorded on Pro still shows its whole use", async () => {
@@ -245,11 +253,11 @@ test("the 80% warning on Pro waits for 80% of use made on Pro", async () => {
   vi.useFakeTimers({ now: NOW });
   const t = poolTest();
   const { accountId } = await seedOrg(t, PAYER, "free", "A");
-  await record(t, accountId, { egressGb: 11 });
+  await record(t, accountId, { egressGb: HOBBY_EGRESS });
   await setPlan(t, PAYER, "pro");
-  await record(t, accountId, { egressGb: 15 });
+  await record(t, accountId, { egressGb: PRO_EGRESS * 0.5 });
   const early = await claim(t, accountId);
-  await record(t, accountId, { egressGb: 9 });
+  await record(t, accountId, { egressGb: PRO_EGRESS * 0.3 });
 
   expect([early, await claim(t, accountId)]).toEqual([false, true]);
 });
@@ -326,12 +334,13 @@ test("the owner's accounts' storage snapshots sum in the pool, and carry into th
   // A's next snapshot replaces A's size, not the pool's.
   await record(t, a.accountId, { storageGbMonths: 5 / 30 });
   expect(await stored()).toBe(15);
-  expect((await status(t, b.accountId))?.shares.storageGb).toBe(30);
+  const share = (15 / PLAN_LIMITS.pro.caps.storageGb) * 100;
+  expect((await status(t, b.accountId))?.shares.storageGb).toBe(share);
 
   vi.setSystemTime(Date.UTC(2026, 9, 1, 0, 30));
   expect(await status(t, b.accountId)).toMatchObject({
     month: "2026-10",
-    shares: { storageGb: 30 },
+    shares: { storageGb: share },
   });
 });
 

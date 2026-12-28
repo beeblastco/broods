@@ -48,6 +48,13 @@ const LEFT_OVER_BRIDGE_FIX: [string, string][] = [
     `command: \`\${coords ? "" : \`( for p in /proc/[0-9]*/cmdline; do { IFS= read -rd "" a; IFS= read -rd "" b; } <$p && [ "$a" = node ] && [ "$b" = \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} ] && kill -KILL -- "-$(cut -d' ' -f5 $(dirname $p)/stat)" && for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done ) 2>/dev/null; \`}node \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} --workdir `,
   ],
 ];
+// A turn that fails to start hands the promise of its end to nobody, and that one still rejects.
+const TURN_END_FIX: [string, string][] = [
+  [
+    "\t\tconst done = new Promise((resolve, reject) => {\n\t\t\tpendingResolve = resolve;\n\t\t\tpendingReject = reject;\n\t\t});\n",
+    "\t\tconst done = new Promise((resolve, reject) => {\n\t\t\tpendingResolve = resolve;\n\t\t\tpendingReject = reject;\n\t\t});\n\t\tdone.catch(() => {});\n",
+  ],
+];
 // The bridge exits without its engine, which holds about 400 MB of the machine's memory. The abort
 // comes first: a command the engine runs has its own process group and would go on without it. Only
 // the first abort waits for the save, and a stopped turn has sent that, so the stop waits for it.
@@ -292,6 +299,7 @@ async function adapterPatch(name: string, version: string): Promise<string> {
         : embedBridgeAssets(
             applyFixes(source, [
               ...LEFT_OVER_BRIDGE_FIX,
+              ...TURN_END_FIX,
               ...(CORE_FIXES[name] ?? []),
             ]),
           ),

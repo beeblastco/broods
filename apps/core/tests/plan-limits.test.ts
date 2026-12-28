@@ -174,7 +174,7 @@ describe("admitRun", () => {
     const { refusal } = await admitRun(ACCOUNT_ID);
 
     expect(refusal?.message).toBe(
-      "This account has reached its storage limit of 50 GB of workspaces and files and one of its monthly resource caps for 2026-09 on the pro plan. Delete files, then wait for next month, to keep running agents; storage is measured once a day.",
+      "This account has reached its storage limit of 250 GB of workspaces and files and one of its monthly resource caps for 2026-09 on the pro plan. Delete files, then wait for next month, to keep running agents; storage is measured once a day.",
     );
   });
 
@@ -224,7 +224,7 @@ describe("admitRun", () => {
     const { refusal } = await admitRun(ACCOUNT_ID);
 
     expect(refusal?.message).toBe(
-      "A payment for this account's extra usage failed, and it has reached its storage limit of 50 GB of workspaces and files and one of its monthly resource caps for 2026-09 on the pro plan. Pay the open invoice in Billing to keep running agents.",
+      "A payment for this account's extra usage failed, and it has reached its storage limit of 250 GB of workspaces and files and one of its monthly resource caps for 2026-09 on the pro plan. Pay the open invoice in Billing to keep running agents.",
     );
   });
 

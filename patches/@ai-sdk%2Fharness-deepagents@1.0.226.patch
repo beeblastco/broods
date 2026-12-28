@@ -118,7 +118,7 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..393c493b108083ca39675c5fee58a10d
  	const client = mcpClient;
  	mcpClient = void 0;
 diff --git a/dist/index.js b/dist/index.js
-index a6be6f885e39b5acabf1949749e858e28a08f0c2..499a2d4e43e3df8a64d5fb608988439dd53e558e 100644
+index a6be6f885e39b5acabf1949749e858e28a08f0c2..d759e0954e8ac23a04db46684cbad2ed760dcb18 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1,3 +1,6 @@
@@ -200,7 +200,15 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..499a2d4e43e3df8a64d5fb608988439d
  function createSession({ sessionId, channel, proc, thinking, effort, bridgePort, bridgePrivateKey, sandboxId, sandboxCredentialEnvironment, isResume, sandbox, homeDir, skillsPaths, permissionMode, builtinToolFiltering, recursionLimit, mcpServers, headers }) {
  	let stopped = false;
  	const wireTurn = (turnOpts) => {
-@@ -644,11 +668,14 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
+@@ -450,6 +474,7 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
+ 			pendingResolve = resolve;
+ 			pendingReject = reject;
+ 		});
++		done.catch(() => {});
+ 		const unsubs = [];
+ 		const forward = (event) => {
+ 			try {
+@@ -644,11 +669,14 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
  		doStop: async () => {
  			if (stopped) throw new Error(`deepagents session ${sessionId} is already stopped; cannot stop.`);
  			stopped = true;
@@ -220,7 +228,7 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..499a2d4e43e3df8a64d5fb608988439d
  			return {
  				type: "resume-session",
  				harnessId: "deepagents",
-@@ -667,10 +694,30 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
+@@ -667,10 +695,30 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
  		}
  	};
  }
@@ -252,7 +260,7 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..499a2d4e43e3df8a64d5fb608988439d
  	} catch {}
  	let stopTimer;
  	try {
-@@ -680,9 +727,7 @@ async function teardown({ channel, proc, operation }) {
+@@ -680,9 +728,7 @@ async function teardown({ channel, proc, operation }) {
  		})]);
  	} finally {
  		if (stopTimer) clearTimeout(stopTimer);
