@@ -1,3 +1,9 @@
+---
+title: "Core concepts: stages, resources, runs and keys"
+description: "Learn how Broods organizes organizations, projects, stages, define* resources, conversations, runtime keys, account keys and the config plane."
+sidebar_label: Concepts
+---
+
 # Concepts
 
 Every other page assumes the ideas on this one. Read it once after the [Quickstart](quickstart.md).

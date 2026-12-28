@@ -1,5 +1,7 @@
 ---
-title: Notion
+title: Notion AI agent channel for page comments
+description: Connect a Broods AI agent to Notion pages using an internal integration so it answers comments that address the agent in the same discussion.
+sidebar_label: Notion
 ---
 
 # Notion

@@ -1,5 +1,7 @@
 ---
-title: Discord
+title: Discord AI agent bot for channels and threads
+description: Run a TypeScript AI agent in Discord guild channels and threads with slash command webhooks, managed Gateway message forwarding and media replies.
+sidebar_label: Discord
 ---
 
 # Discord

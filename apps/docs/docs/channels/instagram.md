@@ -1,5 +1,7 @@
 ---
-title: Instagram
+title: Instagram DM AI agent channel setup
+description: Connect a Broods AI agent to direct messages on an Instagram Business or Creator account via the Instagram API with Instagram Login, no Page needed.
+sidebar_label: Instagram
 ---
 
 # Instagram

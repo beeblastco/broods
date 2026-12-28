@@ -266,6 +266,15 @@ def namespaceOfKey (key : String) : String :=
       then name else key
   | _ => key
 
+/-- `isWorkspaceKey` (`utils.ts`): the first hash ends at a folder or at the sandbox config. -/
+def isWorkspaceKey (key : String) : Bool :=
+  let name := namespaceOfKey key
+  match name.splitOn "/" with
+  | root :: folders =>
+    name != key && root.length > 3 && !root.any ([':', '@'].contains ·) &&
+      (folders.isEmpty || !("/".intercalate folders).isEmpty)
+  | [] => false
+
 /-- `VercelSandboxExecutor.release`. -/
 def vercelRelease (call : Json) : Prog Json := do
   let request := Twin.callArg call 0

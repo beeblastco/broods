@@ -1,3 +1,9 @@
+---
+title: Configure AI agents, models and prompts
+description: Configure AI SDK model providers, reasoning levels, timeouts, structured JSON output, system prompts, session history and access with defineAgent.
+sidebar_label: Agents
+---
+
 # Agents
 
 An agent is a model plus everything it may use, such as a system prompt, tools, sandboxes, workspaces, channels, skills, subagents and hooks. This page covers the model and prompt side. Each capability has its own guide, linked at the end.

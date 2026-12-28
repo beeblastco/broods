@@ -1,5 +1,7 @@
 ---
-title: TypeScript SDK
+title: TypeScript SDK reference for Broods AI agents
+description: Use BroodsClient, WebSocketClient, BroodsAccountClient and registerBroodsTools from the broods TypeScript SDK to run, steer and manage agents.
+sidebar_label: TypeScript SDK
 ---
 
 # TypeScript SDK reference

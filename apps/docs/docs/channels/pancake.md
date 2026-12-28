@@ -1,5 +1,7 @@
 ---
-title: Pancake
+title: Pancake customer support inbox AI agent
+description: Automate Pancake customer service inbox messages and post comments with a Broods AI agent, including webhook setup and human handoff controls.
+sidebar_label: Pancake
 ---
 
 # Pancake

@@ -1,3 +1,9 @@
+---
+title: Schedule AI agent cron jobs in TypeScript
+description: Run AI agents on a cron schedule with defineCron, create jobs dynamically from the SDK, deliver outputs to chat channels or let agents schedule work.
+sidebar_label: Scheduling
+---
+
 # Scheduling
 
 Run an agent on a schedule with a cron job. Declare it in code, create it at runtime from the SDK, or let the agent schedule its own work.

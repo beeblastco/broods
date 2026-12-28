@@ -1,3 +1,9 @@
+---
+title: Multi-agent subagents and parallel child runs
+description: Delegate parallel research and specialist work to child agents with run_subagent, configure inherited context and stream live subagent runs.
+sidebar_label: Subagents
+---
+
 # Subagents
 
 A subagent is a child run the parent agent starts with `run_subagent`. The parent hands off independent work, keeps going, and continues once the results arrive. Use it for parallel research, a second opinion from a specialist agent, or long side tasks.

@@ -1,5 +1,7 @@
 ---
-title: Twilio SMS
+title: Twilio SMS and MMS AI agent channel setup
+description: Connect a Broods AI agent to a Twilio phone number to answer SMS and MMS text conversations with Account SID and Auth Token webhook validation.
+sidebar_label: Twilio SMS
 ---
 
 # Twilio SMS

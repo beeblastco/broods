@@ -1,5 +1,7 @@
 ---
-title: Google Chat
+title: Google Chat AI agent app for spaces and DMs
+description: Connect a Broods AI agent to Google Chat direct messages and mentions in spaces using a Google Cloud service account and HTTP Chat app endpoint.
+sidebar_label: Google Chat
 ---
 
 # Google Chat
