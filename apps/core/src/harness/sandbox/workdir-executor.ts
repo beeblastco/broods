@@ -573,9 +573,13 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const options = this.#options();
     const mounts = this.#s3Mounts(request);
 
-    const startup: Record<string, unknown> = {};
     const network = workdirNetwork(this.#config.network);
-    if (network) startup.network = network;
+    // The host mounts from inside the sandbox and goes on without the mount when that fails.
+    if (mounts && network.egress === "none")
+      throw new ClientError(
+        "This sandbox has no internet, so it cannot reach its workspace's bucket: set network.mode to allow-all, or to restricted with the bucket's host in allowDomains",
+      );
+    const startup: Record<string, unknown> = { network: network };
     if (mounts) startup.secrets = s3SecretNames(options);
 
     const image = configString(this.#config.snapshot);
@@ -602,7 +606,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             ),
           }
         : {}),
-      ...(Object.keys(startup).length > 0 ? { startup: startup } : {}),
+      startup: startup,
     };
   }
 
@@ -1090,9 +1094,9 @@ function workdirClient(config: SandboxExecutorConfig): Client {
 }
 
 function workdirNetwork(
-  network: SandboxNetworkConfig | undefined,
-): Record<string, unknown> | undefined {
-  if (!network) return undefined;
+  config: SandboxNetworkConfig | undefined,
+): Record<string, unknown> {
+  const network = config ?? { mode: "deny-all" as const };
   if (network.mode === "allow-all") return { egress: "default" };
   if (network.mode === "deny-all") return { egress: "none" };
   const allow = [
