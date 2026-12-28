@@ -1531,6 +1531,36 @@ describe("runtime ingress", () => {
     ).toMatchObject({ status: "failed", stoppedByUser: true });
   });
 
+  test.each(["run:async-tools:q1", "run:approval"])(
+    "a stop on a run reaches %s, which carries it on",
+    async (ownerEventId) => {
+      const t = runtimeTest();
+      const accountId = await createActiveAccount(t);
+      const conversationKey = conversationKeyFor(accountId);
+      await t.mutation(
+        internal.runtimeIngress.accept,
+        admission({
+          accountId: accountId,
+          conversationKey: conversationKey,
+          eventId: ownerEventId,
+          mode: "reject",
+        }),
+      );
+      const stop = async (eventId: string): Promise<boolean> =>
+        (
+          await t.mutation(internal.runtimeIngress.stopOwner, {
+            accountId: accountId,
+            agentId: "test-agent",
+            conversationKey: conversationKey,
+            expectedOwnerEventId: eventId,
+          })
+        ).stopped;
+
+      expect(await stop("ru")).toBe(false);
+      expect(await stop("run")).toBe(true);
+    },
+  );
+
   test("a subagent its parent stopped is not flagged stoppedByUser", async () => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);

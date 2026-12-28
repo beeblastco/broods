@@ -3059,7 +3059,7 @@ describe("POST /v1/runs/stop", () => {
         ingressStatusLoader: async ({ runId }) =>
           ingressStatus("evt-1", conversationKey, TEST_AGENT.agentId, runId),
         ingressStatusByEventIdLoader: async ({ agentId, eventId }) =>
-          eventId === CHANNEL_EVENT
+          eventId === CHANNEL_EVENT || eventId.endsWith(":my-event")
             ? {
                 ...ingressStatus(eventId, conversationKey, agentId),
                 publicDeploymentIngress: undefined,
@@ -3091,6 +3091,10 @@ describe("POST /v1/runs/stop", () => {
 
     expect((await stop(byRun, account)).stopped).toEqual(["evt-1"]);
     expect((await stop(byEvent, account)).stopped).toEqual([CHANNEL_EVENT]);
+    const own = { agentId: TEST_AGENT.agentId, eventId: "my-event" };
+    expect((await stop(own, account)).stopped).toEqual([
+      scopedDirectEventId(TEST_ACCOUNT.accountId, own.agentId, own.eventId),
+    ]);
     expect((await stop(byRun, ticket)).stopped).toEqual(["evt-1"]);
     expect((await stop(byEvent, ticket)).stopped).toEqual([CHANNEL_EVENT]);
     expect((await stop(byRun, DEPLOYMENT)).stopped).toEqual(["evt-1"]);

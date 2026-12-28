@@ -2562,7 +2562,10 @@ async function findRun(
       : await context.ingressStatusByEventIdLoader({
           accountId: accountId,
           agentId: target.agentId,
-          eventId: target.eventId,
+          // A trace shows the scoped id, a run's status the caller's own.
+          eventId: parseAccountAgentScopedKey(target.eventId)
+            ? target.eventId
+            : scopedDirectEventId(accountId, target.agentId, target.eventId),
         });
   const runId = "runId" in target ? target.runId : ingress?.runId;
   if (!ingress || !runId) return null;

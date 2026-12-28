@@ -276,9 +276,12 @@ private def findRun (c : Json) : Prog Json := do
   let accountId := a c 1
   let named := get target "runId"
   let ingress ←
-    if isUndef named then
+    if isUndef named then do
+      let parsed ← Prog.effect "parseAccountAgentScopedKey" [get target "eventId"]
+      let eventId ← if live parsed then pure (get target "eventId") else
+        Prog.effect "scopedDirectEventId" [accountId, get target "agentId", get target "eventId"]
       Prog.effect "context.ingressStatusByEventIdLoader" [obj
-        [("accountId", accountId), ("agentId", get target "agentId"), ("eventId", get target "eventId")]]
+        [("accountId", accountId), ("agentId", get target "agentId"), ("eventId", eventId)]]
     else do
       let runId ← Prog.effect "assertRunId" [named]
       Prog.effect "context.ingressStatusLoader" [obj [("accountId", accountId), ("runId", runId)]]

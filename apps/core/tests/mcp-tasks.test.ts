@@ -460,7 +460,12 @@ describe("handleMcpRequest", () => {
     };
 
     const always = ["list_agents", "ask_agent"];
-    expect(await names({})).toEqual([...always, "get_run", "continue_run"]);
+    expect(await names({})).toEqual([
+      ...always,
+      "get_run",
+      "continue_run",
+      "stop_run",
+    ]);
     expect(await names(TASKS)).toEqual(always);
   });
 
@@ -761,6 +766,25 @@ describe("handleMcpRequest", () => {
         body: '{"runId":"run_1"}',
       },
     ]);
+  });
+
+  it("stops a run for a client without tasks through the same route", async () => {
+    const replay = replayOf({ run_1: run({ runId: "run_1" }) });
+    const { result } = await rpc(
+      mcpRequest(
+        "tools/call",
+        { name: "stop_run", arguments: { runId: "run_1" } },
+        { capabilities: {} },
+      ),
+      replay,
+    );
+
+    expect(replay.posts).toMatchObject([
+      { path: "/v1/runs/stop", body: '{"runId":"run_1"}' },
+    ]);
+    expect(result).toMatchObject({
+      content: [{ type: "text", text: '{"runId":"run_1"}' }],
+    });
   });
 
   it("reports a refused cancel", async () => {

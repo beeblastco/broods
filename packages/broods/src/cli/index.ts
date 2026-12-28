@@ -3419,7 +3419,7 @@ async function runs(args: string[]): Promise<void> {
       sessionToken: auth.token,
     }).openRunSession(configured);
     const stopped = await new BroodsClient(session).stopRun(
-      agent
+      agent && !id.startsWith("run_")
         ? {
             agentId: await deployedAgentId(auth, configured, agent),
             eventId: id,

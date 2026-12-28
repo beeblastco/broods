@@ -155,6 +155,20 @@ const SERVER_INFO = { name: "broods", version: "1.0.0" };
 // Under the 60 second default request timeout most MCP clients apply.
 const SYNC_WAIT_MS = 50_000;
 const SYNC_FIRST_POLL_MS = 250;
+const STOP_PATH = `${RUN_PATH}/stop`;
+const STOP_TOOL = "stop_run";
+const STOP_TOOL_DEFINITION: ToolV2 = {
+  name: STOP_TOOL,
+  description:
+    "Stop a run at its next model step. stopping false means nothing was stopped, and status says why.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      runId: { type: "string", description: "The runId you were given." },
+    },
+    required: ["runId"],
+  },
+};
 const TASK_CAPABILITY = { extensions: { [TASKS_EXTENSION_ID_V2]: {} } };
 const TASK_PARAMS = GetTaskRequestV2Schema.shape.params;
 const TOOL_CALL_PARAMS = z.object({
@@ -298,7 +312,11 @@ function createTaskServer(caller: McpCaller): Server {
         // A client with tasks reads and answers a run through `tasks/*` instead.
         ...(declaresTasks(ctx)
           ? []
-          : [GET_RUN_TOOL_DEFINITION, CONTINUE_TOOL_DEFINITION]),
+          : [
+              GET_RUN_TOOL_DEFINITION,
+              CONTINUE_TOOL_DEFINITION,
+              STOP_TOOL_DEFINITION,
+            ]),
       ],
     }),
   );
@@ -316,6 +334,9 @@ function createTaskServer(caller: McpCaller): Server {
       }
       if (direct && params.name === GET_RUN_TOOL) {
         return await getRun(caller, params.arguments);
+      }
+      if (direct && params.name === STOP_TOOL) {
+        return await stopRun(caller, params.arguments);
       }
       if (params.name !== ASK_TOOL) {
         throw new ProtocolError(
@@ -508,6 +529,21 @@ async function nextRun(
   return null;
 }
 
+async function stopRun(
+  caller: McpCaller,
+  args: Record<string, unknown>,
+): Promise<CallToolResultV2> {
+  const input = RUN_ARGS.safeParse(args);
+  if (!input.success) return toolResult(z.prettifyError(input.error), true);
+  const response = await caller.replay(
+    runRequest(caller, "POST", STOP_PATH, { runId: input.data.runId }),
+  );
+
+  return response.ok
+    ? toolResult(await response.text(), false)
+    : toolResult(await errorText(response), true);
+}
+
 /** Every tool call waiting on approval as one checkbox of a single form. */
 function approvalRequest(approvals: ToolApprovalSummary[]): ElicitRequestV2 {
   return {
@@ -538,7 +574,7 @@ async function cancelTask(caller: McpCaller, taskId: string): Promise<void> {
   const { current } = await resolveTask(caller, taskId);
   if (FINISHED_STATUSES.has(current.status)) return;
   const response = await caller.replay(
-    runRequest(caller, "POST", `${RUN_PATH}/stop`, { runId: current.runId }),
+    runRequest(caller, "POST", STOP_PATH, { runId: current.runId }),
   );
   if (!response.ok) {
     throw new ProtocolError(

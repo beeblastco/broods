@@ -2322,7 +2322,7 @@ async function handleChannelContext(event: ChannelContextEvent): Promise<void> {
   });
 }
 
-/** Like `/stop`, but only while the named run itself holds its conversation. */
+/** Like `/stop`, but only while the named run, or one that carries it on, is the live one. */
 async function handleStopRequest(event: StatusInboundEvent): Promise<Response> {
   const { stopped } = await runtime.mutate("stopIngressOwner", {
     accountId: event.accountId,

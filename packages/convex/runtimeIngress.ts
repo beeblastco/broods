@@ -1114,7 +1114,7 @@ export const stopOwner = internalMutation({
       !coordinator ||
       !hasActiveOwner(coordinator, now) ||
       (args.expectedOwnerEventId !== undefined &&
-        coordinator.ownerEventId !== args.expectedOwnerEventId) ||
+        !carriesOn(coordinator.ownerEventId, args.expectedOwnerEventId)) ||
       (args.expectedOwnerTaskId !== undefined &&
         coordinator.ownerTaskId !== args.expectedOwnerTaskId)
     ) {
@@ -1197,6 +1197,15 @@ export const takeNext = internalMutation({
     return promoted;
   },
 });
+
+// Whether the owner is that run, or one core or `/mcp` started from it once its input arrived.
+function carriesOn(ownerEventId: string | undefined, eventId: string): boolean {
+  return (
+    ownerEventId === eventId ||
+    ownerEventId?.startsWith(`${eventId}:async-`) === true ||
+    ownerEventId?.startsWith(`${eventId}:approval`) === true
+  );
+}
 
 // The approval ids or ask_questions status ids the owner's turn answers, which name the paused run.
 async function promptsOwnerAnswers(

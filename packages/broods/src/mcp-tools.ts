@@ -777,7 +777,7 @@ function registerRuns(
     "agent-run",
     {
       description:
-        "Run a deployed agent. ask needs agent and prompt, and is a real run on the agent's own model key: it waits up to 50 seconds for the answer, then gives a runId. continue takes that runId and waits again, or answers what the run asked; an answer that names continue_run means this action. stop ends a run at its next model step: give the runId, or for any other run its agentId (as agent) and eventId from list-runs. stopping false means nothing was stopped, and status says why: a queued run will still run, and one with a joinedRunId is part of that run.",
+        "Run a deployed agent. ask needs agent and prompt, and is a real run on the agent's own model key: it waits up to 50 seconds for the answer, then gives a runId. continue takes that runId and waits again, or answers what the run asked; an answer that names continue_run means this action. stop ends a run at its next model step: give the runId, or for any other run its agentId (as agent) and eventId from list-runs. A scoped key or role session stops only runs it started. stopping false means nothing was stopped, and status says why: a queued run will still run, and one with a joinedRunId is part of that run.",
       inputSchema: {
         action: z.enum(["ask", "continue", "stop"]),
         agent: z
