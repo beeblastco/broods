@@ -576,6 +576,32 @@ test("a chosen range keeps its own rows, however many the list held before", () 
   expect(endNote).toBeUndefined();
 });
 
+test("another range takes along every run of a task it shows a part of", () => {
+  startStage(0);
+  const run = (id: string, attributes: Record<string, string>): number => {
+    const row = { ...spanRow(id, 0), attributes: attributes };
+    published.push({ at: Date.now(), row: row });
+
+    return Date.now();
+  };
+  const askedAt = run("asked", { "task.id": "task-1" });
+  later(20 * MINUTE);
+  const resumedAt = run("resumed", { "task.root_id": "task-1" });
+  later(MINUTE);
+  publish(1);
+  for (const at of [askedAt, resumedAt]) {
+    openList({ rangeMs: HOUR });
+    advance(1_000);
+    expect(held).toHaveLength(3);
+    switchTo({ rangeMs: HOUR, window: { from: at - 1, to: at + MINUTE / 2 } });
+    expect(held.map(({ spanId }) => spanId)).toEqual([
+      "span-resumed",
+      "span-asked",
+    ]);
+    unmount();
+  }
+});
+
 test("a longer range has as much room for new rows as the list it came from", () => {
   startStage(0);
   publishApart(200);

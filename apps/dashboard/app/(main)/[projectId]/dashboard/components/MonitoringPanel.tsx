@@ -223,13 +223,14 @@ export function MonitoringPanel({
     view: `${stageSlug}|${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
     steady: steady,
   });
-  // While someone reads, a full list keeps the drawn lines too.
+  // While someone reads or filters, a full list keeps the drawn lines too.
+  const keepsDrawn = steady.reading || deferredFilter !== "";
   const openKeys = useMemo(
     () => [
       ...(selectedKey ? [selectedKey] : []),
-      ...(steady.reading ? visible.map(entryKey) : []),
+      ...(keepsDrawn ? visible.map(entryKey) : []),
     ],
-    [selectedKey, steady.reading, visible],
+    [selectedKey, keepsDrawn, visible],
   );
   useLatestRef(openRef, openKeys);
   const loadMore = useCallback((): void => {

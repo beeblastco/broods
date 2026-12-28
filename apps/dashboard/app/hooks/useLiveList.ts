@@ -145,8 +145,8 @@ export function useVisibleRows<T>({
         setDrawn((current) => windowNearTop(current, top, pageSize));
       }
     };
-    // Nothing to scroll to yet, as with an open row at the very top: a page above it is.
-    if (box?.scrollTop === 0) {
+    // Too little to scroll to yet, as with an open row near the very top: a page above it is.
+    if (box && box.scrollTop < NEAR_TOP_PX) {
       // oxlint-disable-next-line react/set-state-in-effect -- only the DOM knows where it is scrolled
       setDrawn(({ from, to }) => ({
         from: Math.max(0, from - pageSize),

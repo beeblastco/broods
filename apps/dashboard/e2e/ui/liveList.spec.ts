@@ -9,7 +9,8 @@ const LISTS = [
   {
     name: "Tracing",
     path: "/ui-gallery?tab=tracing&range=30d",
-    row: (id: number): ObservabilitySpanRow => ({
+    pageSize: 50,
+    row: (id: number, text = `row ${id}`): ObservabilitySpanRow => ({
       traceId: id.toString(16).padStart(32, "0"),
       spanId: "0000000000000001",
       name: "agent.task",
@@ -18,25 +19,26 @@ const LISTS = [
       endTimeMs: NOW_MS - 99_500 + id * 250,
       durationMs: 500,
       status: "ok",
-      attributes: { "task.id": `row ${id}`, "task.input": `row ${id}` },
+      attributes: { "task.id": text, "task.input": text },
     }),
     pane: "[data-scroll-pane]",
   },
   {
     name: "Logs",
     path: "/ui-gallery?tab=monitoring",
-    row: (id: number): ObservabilityLogEntry => ({
+    pageSize: 100,
+    row: (id: number, text = `row ${id}`): ObservabilityLogEntry => ({
       ts: NOW_MS - 100_000 + id * 250,
       level: "INFO",
       eventType: "agent.run",
-      message: `row ${id}`,
+      message: text,
       service: "core",
     }),
     pane: '[data-slot="resizable-panel"]',
   },
 ];
 
-for (const { name, pane, path, row } of LISTS) {
+for (const { name, pageSize, pane, path, row } of LISTS) {
   test(`${name}: new rows join the top by themselves and never move the row being read`, async ({
     page,
   }) => {
@@ -152,7 +154,7 @@ for (const { name, pane, path, row } of LISTS) {
     expect(await scrollTop(list)).toBe(0);
   });
 
-  test(`${name}: rows landing over an open row at the very top are one scroll up`, async ({
+  test(`${name}: rows landing over an open row at the very top are drawn right above it`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 700 });
@@ -167,19 +169,17 @@ for (const { name, pane, path, row } of LISTS) {
     await expect(rows.first()).toContainText("row 299");
     // Draws a second page, so the next row to land finds the list as long as it gets.
     await list.evaluate((box) => box.scrollTo(0, box.scrollHeight));
-    await expect(rows.nth(100)).toBeAttached();
+    await expect(rows.nth(2 * pageSize - 1)).toBeAttached();
     await list.evaluate((box) => box.scrollTo(0, 0));
     await expect(rows.first()).toContainText("row 299");
     const open = rows.nth(2);
     await open.getByText("row 297").click();
     await expectStill(open, async () => {
-      send(row(300));
-      send(row(301));
-      await expect.poll(() => scrollTop(list)).toBeGreaterThan(0);
+      for (const id of [300, 301, 302]) {
+        send(row(id));
+        await expect(rows.first()).toContainText(`row ${id}`);
+      }
     });
-
-    await list.evaluate((box) => box.scrollTo(0, 0));
-    await expect(rows.first()).toContainText("row 301");
   });
 
   test(`${name}: a full list does not drop the rows being read`, async ({
@@ -214,6 +214,37 @@ for (const { name, pane, path, row } of LISTS) {
       await page.waitForTimeout(1_000);
     });
     await expect(rows.filter({ hasText: /row 0\b/ }).first()).toBeAttached();
+  });
+
+  test(`${name}: a full list does not drop the rows a filter shows for the ones it hides`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 700 });
+    const history = Array.from({ length: 40 }, (_, index) =>
+      row(index, index < 5 ? `quiet ${index}` : undefined),
+    );
+    const send = await answerObservabilitySocket(page, {
+      logs: history.filter((entry) => "ts" in entry),
+      traces: history.filter((entry) => "spanId" in entry),
+    });
+    await page.goto(`${path}&q=quiet`);
+    const list = page.locator(pane).first();
+    const rows = list.locator("[data-row-key]");
+    await expect(rows).toHaveCount(5);
+    // Nothing leaves a list in the second after a page of history.
+    await page.clock.setFixedTime(NOW_MS + 5_000);
+
+    for (let index = 0; index < 5_200; index += 1) {
+      const at = NOW_MS - 80_000 + index * 10;
+      const entry = row(40 + index);
+      send(
+        "ts" in entry
+          ? { ...entry, ts: at }
+          : { ...entry, startTimeMs: at, endTimeMs: at },
+      );
+    }
+    await expect(list).toContainText("Choose a time range to see older rows");
+    await expect(rows).toHaveCount(5);
   });
 }
 

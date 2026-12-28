@@ -915,7 +915,9 @@ export function TracingPanel({
   ) {
     setShown({ key: shownKey, view: listView });
   }
-  // While someone reads, a full list keeps the drawn tasks too: one trace names its whole task.
+  // While someone reads or filters, a full list keeps the drawn tasks too: one trace names its
+  // whole task.
+  const keepsDrawn = steady.reading || deferredFilter !== "";
   const openTraces = useMemo(
     () => [
       ...(selectedGroup
@@ -923,9 +925,9 @@ export function TracingPanel({
             taskRuns(group).map(({ traceId }) => traceId),
           )
         : []),
-      ...(steady.reading ? visibleGroups.map(({ root }) => root.traceId) : []),
+      ...(keepsDrawn ? visibleGroups.map(({ root }) => root.traceId) : []),
     ],
-    [selectedGroup, steady.reading, visibleGroups],
+    [selectedGroup, keepsDrawn, visibleGroups],
   );
   useLatestRef(openRef, openTraces);
   // Counts each time the viewer opens a run, so opening one again retries its failed calls.
@@ -957,12 +959,24 @@ export function TracingPanel({
       ]),
     [visibleGroups, selectedGroup, stackChoices],
   );
+  // The open task too, also when newer ones pushed it out of the drawn rows.
+  const pricedGroups = useMemo(() => {
+    const open = anyStatusGroups.find(
+      (group) =>
+        group === selectedGroup ||
+        group.subagents.some((subagent) => subagent === selectedGroup),
+    );
+
+    return open && !visibleGroups.includes(open)
+      ? [...visibleGroups, open]
+      : visibleGroups;
+  }, [visibleGroups, anyStatusGroups, selectedGroup]);
   const { rates, loading: ratesLoading } = useModelRates(
-    listedModels(visibleGroups),
+    listedModels(pricedGroups),
   );
   const costs = useMemo(
-    () => taskCosts(visibleGroups, rates, ratesLoading),
-    [visibleGroups, rates, ratesLoading],
+    () => taskCosts(pricedGroups, rates, ratesLoading),
+    [pricedGroups, rates, ratesLoading],
   );
   const selectedSpan =
     selectedGroup?.spans.find((span) => spanKey(span) === selectedKey) ?? null;

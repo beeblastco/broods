@@ -241,7 +241,7 @@ export function useObservabilityStream(
     // What the new range also shows stays on screen, unless a full list would leave it no room.
     const inRange =
       previousConnection.scope === streamScopeKey && !isCut
-        ? rowsOfRunsIn(entries, {
+        ? rowsOfTasksIn(entries, {
             from: shownFrom,
             to: timeWindow?.to ?? Number.POSITIVE_INFINITY,
           })
@@ -859,21 +859,22 @@ function failedLookup(
   return lookup?.loading ? { loading: false, error: error } : lookup;
 }
 
-/** Every row of each run with a row in the range. */
-function rowsOfRunsIn(
+/** Every row of each task with a row in the range. */
+function rowsOfTasksIn(
   listed: (ObservabilityLogEntry | ObservabilitySpanRow)[],
   range: { from: number; to: number },
 ): (ObservabilityLogEntry | ObservabilitySpanRow)[] {
-  const runs = new Set(
+  const taskOf = tasksByRun(listed);
+  const tasks = new Set(
     listed
       .filter(
         (entry) =>
           entryTime(entry) >= range.from && entryTime(entry) < range.to,
       )
-      .map(runKey),
+      .map((entry) => taskOf(runKey(entry))),
   );
 
-  return listed.filter((entry) => runs.has(runKey(entry)));
+  return listed.filter((entry) => tasks.has(taskOf(runKey(entry))));
 }
 
 /** Finds the task a run is listed under, as `groupSpans` groups them. */
