@@ -1,3 +1,9 @@
+---
+title: Persistent workspaces and shared agent files
+description: Mount persistent object-storage workspaces into AI agent sandboxes, partition files per user, share folders across agents or bring your own S3 bucket.
+sidebar_label: Workspaces
+---
+
 # Workspaces
 
 A workspace is a persistent folder of files. It lives in object storage, and each run mounts it into a sandbox. Everything the agent writes there survives the sandbox, including notes, generated files, `memory/` and staged skills. Agents that attach the same workspace share the same files.

@@ -1,3 +1,9 @@
+---
+title: "Quickstart: deploy a TypeScript AI agent"
+description: Install the Broods CLI and SDK, deploy a TypeScript AI agent with a Lambda sandbox in five minutes, chat in the terminal and call it from code.
+sidebar_label: Quickstart
+---
+
 # Quickstart
 
 Deploy an agent, chat with it, and call it from code. This takes about five minutes on the managed service at `gateway.broods.app`. To run Broods on your own AWS account instead, start with [Self-hosting](internals/self-hosting.md) and come back here.

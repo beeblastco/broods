@@ -1,5 +1,7 @@
 ---
-title: Gmail
+title: Gmail AI agent channel for inbox threads
+description: Run a Broods AI agent when email arrives in Gmail via Pub/Sub watch renewals and reply in the same thread as reviewable drafts or with autoSend.
+sidebar_label: Gmail
 ---
 
 # Gmail

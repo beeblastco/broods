@@ -1,3 +1,9 @@
+---
+title: Manage conversations, steering and live runs
+description: "Control busy AI agent conversations in Broods: steer active turns, queue follow-ups, stop or resume runs and handle retries with idempotency keys."
+sidebar_label: Conversations
+---
+
 # Conversations
 
 A conversation is the history a set of runs share, keyed by `conversationKey`. This page covers what happens when you message an agent that is still working, how to stop it, and how to resume a run that stopped short.

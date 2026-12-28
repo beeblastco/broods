@@ -1,3 +1,9 @@
+---
+title: Agent tools, MCP servers and tool approvals
+description: Give Broods agents provider tools, Streamable HTTP MCP servers with OAuth, tool approvals, sandbox stand-in tools and built-in agent tools.
+sidebar_label: Tools and MCP
+---
+
 # Tools
 
 An agent gets tools from four places:

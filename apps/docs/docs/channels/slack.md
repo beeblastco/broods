@@ -1,5 +1,7 @@
 ---
-title: Slack
+title: Slack AI agent bot setup in TypeScript
+description: Connect a TypeScript AI agent to Slack channels, private groups and DMs with defineSlackConnection, webhooks, mention rules and media replies.
+sidebar_label: Slack
 ---
 
 # Slack
