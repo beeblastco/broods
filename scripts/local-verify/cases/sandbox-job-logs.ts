@@ -22,6 +22,10 @@ interface JobRow {
   status: string;
 }
 
+interface MachineRow {
+  specs: { memoryMb: number; vcpu: number };
+}
+
 // `up --perf` with WORKDIR_URL on a free loopback port, OTEL_EXPORTER_OTLP_ENDPOINT at a Loki's
 // /otlp and LOKI_URL at the same Loki; any ANTHROPIC_API_KEY, the model is faked in process.
 export async function sandboxJobLogs(context: VerifyContext): Promise<void> {
@@ -137,6 +141,20 @@ async function jobLogs(
     "the turn ended with its job still running",
     job?.status === "processing",
     JSON.stringify({ started: started, job: job }),
+  );
+
+  const machines = convexResult(
+    context,
+    "sandbox/instances:listForAccount",
+    { accountId: accountId },
+    "read the machine's row",
+  ) as MachineRow[];
+  assertStep(
+    "a machine with no size set is billed at the size its host gave",
+    machines.length === 1 &&
+      machines[0]?.specs.vcpu === 1 &&
+      machines[0].specs.memoryMb === 2048,
+    JSON.stringify(machines),
   );
 
   const texts = (rows: ObservabilityLogEntry[]): string[] =>

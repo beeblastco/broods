@@ -14,6 +14,7 @@ import { logWarn } from "../../shared/log.ts";
 import { stripTrailingSlashes } from "../../shared/paths.ts";
 import {
   type SandboxRunMetadata,
+  type SandboxSpecs,
   workdirResources,
 } from "../../shared/sandbox-sizes.ts";
 import {
@@ -69,7 +70,6 @@ import type {
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
   assertSnapshotBootable,
-  configuredSandboxSpecs,
   configString,
   isSandboxGoneError,
   mergeSandboxEnv,
@@ -106,6 +106,12 @@ type WorkdirHttpRequest = (
   path: string,
   body?: unknown,
 ) => Promise<unknown>;
+
+interface WorkdirRecord {
+  error?: unknown;
+  /** `cpu` is a label: "0.5 shared vCPU". */
+  resources?: { cpu?: string; disk_gb?: number; memory_mb?: number };
+}
 
 interface WorkdirPtyToken {
   token: string;
@@ -197,6 +203,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       reservationKey: request.reservationKey,
       externalId: externalId,
       metadata: request.metadata,
+      options: { specs: workdirSpecs(sandbox) },
     });
     request.abortSignal?.throwIfAborted();
 
@@ -220,7 +227,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           "sandbox",
           sandbox.id,
           request.metadata,
-          () => configuredSandboxSpecs(this.#config),
+          () => workdirSpecs(sandbox),
         );
 
     try {
@@ -674,6 +681,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           reservationKey: ns,
           externalId: externalId,
           metadata: "metadata" in request ? request.metadata : undefined,
+          options: { specs: workdirSpecs(sandbox) },
         });
 
         return { sandbox: sandbox, isFirstCreate: false };
@@ -690,7 +698,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         reservationKey: ns,
         externalId: created.id,
         metadata: "metadata" in request ? request.metadata : undefined,
-        options: { specs: configuredSandboxSpecs(this.#config) },
+        options: { specs: workdirSpecs(created) },
       });
     };
     try {
@@ -1148,11 +1156,28 @@ function clockScript(): string {
   return `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`;
 }
 
-// The SDK types `data` private, and a failed sandbox's `error` in it has no getter.
-function workdirRecordError(sandbox: Sandbox): string | undefined {
-  const record = sandbox as unknown as { data?: { error?: unknown } };
+// The SDK types `data` private and has no getter for these fields of it.
+function workdirRecord(sandbox: Sandbox): WorkdirRecord {
+  const { data } = sandbox as unknown as { data?: WorkdirRecord };
 
-  return configString(record.data?.error);
+  return data ?? {};
+}
+
+function workdirRecordError(sandbox: Sandbox): string | undefined {
+  return configString(workdirRecord(sandbox).error);
+}
+
+// The size the host really gave: without one in the config, it takes the host's default.
+function workdirSpecs(sandbox: Sandbox): SandboxSpecs | undefined {
+  const { cpu, disk_gb, memory_mb } = workdirRecord(sandbox).resources ?? {};
+  const vcpu = Number.parseFloat(cpu ?? "");
+  if (!(vcpu > 0) || memory_mb === undefined) return undefined;
+
+  return {
+    vcpu: vcpu,
+    memoryMb: memory_mb,
+    ...(disk_gb === undefined ? {} : { storageGb: disk_gb }),
+  };
 }
 
 function s3SecretNames(options: Record<string, unknown>): string[] {

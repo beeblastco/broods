@@ -4,6 +4,9 @@
 const IMAGE = "ubuntu:24.04";
 const NAME_PREFIX = "broods-fake-workdir-";
 
+// What workdir gives a create that names no size.
+const RESOURCES = { cpu: "1 shared vCPU", memory_mb: 2048, disk_gb: 8 };
+
 export interface FakeWorkdir {
   /** Exec calls answered so far, to count what watching costs. */
   execs: () => number;
@@ -56,7 +59,11 @@ export function serveFakeWorkdir(port: number): FakeWorkdir {
         ]);
         states.set(created, "running");
 
-        return Response.json({ id: created, state: "running" });
+        return Response.json({
+          id: created,
+          state: "running",
+          resources: RESOURCES,
+        });
       }
       const state = states.get(id);
       if (!state) return Response.json({ error: "not found" }, { status: 404 });
@@ -78,7 +85,11 @@ export function serveFakeWorkdir(port: number): FakeWorkdir {
         states.set(id, "deleted");
       }
 
-      return Response.json({ id: id, state: states.get(id) });
+      return Response.json({
+        id: id,
+        state: states.get(id),
+        resources: RESOURCES,
+      });
     },
   });
 

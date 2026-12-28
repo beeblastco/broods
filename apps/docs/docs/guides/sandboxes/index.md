@@ -139,19 +139,19 @@ A provider that cannot enforce a mode rejects the config instead of quietly gran
 
 ## Sizes
 
-| Size     | vCPU | Memory | Disk  | Tier          |
-| -------- | ---- | ------ | ----- | ------------- |
-| `tiny`   | 0.25 | 0.5 GB | 8 GB  | free          |
-| `xsmall` | 0.5  | 1 GB   | 8 GB  | free, default |
-| `small`  | 1    | 2 GB   | 8 GB  | paid          |
-| `medium` | 2    | 4 GB   | 16 GB | paid          |
-| `large`  | 4    | 8 GB   | 32 GB | paid          |
+| Size     | vCPU | Memory | Disk  | Tier |
+| -------- | ---- | ------ | ----- | ---- |
+| `tiny`   | 0.25 | 0.5 GB | 8 GB  | free |
+| `xsmall` | 0.5  | 1 GB   | 8 GB  | free |
+| `small`  | 1    | 2 GB   | 8 GB  | paid |
+| `medium` | 2    | 4 GB   | 16 GB | paid |
+| `large`  | 4    | 8 GB   | 32 GB | paid |
 
-`size` sizes the machine on `sandbox` and `cloudflare` only. Every other provider sizes its machines its own way. The dashboard shows a size only when it is known to be true: the provider reported it, or Broods set it itself. Anything else shows as `?`, never a guess; hover it to see why.
+`size` sizes the machine on `sandbox` and `cloudflare` only. Every other provider sizes its machines its own way. Without a `size`, `cloudflare` starts an `xsmall`, and `sandbox` takes the default of the workdir host: 1 vCPU, 2 GB and 8 GB. An image that needs more, such as `browser`, is refused without a `size`. The dashboard shows a size only when it is known to be true: the provider reported it, or Broods set it itself. Anything else shows as `?`, never a guess; hover it to see why.
 
 | Provider     | What `size` does                                                                             | Size the dashboard shows                                                      |
 | ------------ | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `sandbox`    | Creates the VM at that size, `tiny` rounded up to 0.5 vCPU                                   | The resources the VM was created with                                         |
+| `sandbox`    | Creates the VM at that size, `tiny` rounded up to 0.5 vCPU                                   | vCPU, memory and disk workdir reports                                         |
 | `cloudflare` | Starts the nearest instance type: `tiny` and `xsmall` `standard-1`, then `standard-2` to `4` | That instance type: 0.5 vCPU, 4 GB, 8 GB up to 4 vCPU, 12 GB, 20 GB           |
 | `lambda`     | Nothing                                                                                      | 4 vCPU, 8 GB, 8 GB disk: the MicroVM's ceiling, every MicroVM the same        |
 | `daytona`    | Nothing, the image and Daytona's defaults size it                                            | vCPU, memory and disk Daytona reports                                         |
@@ -161,7 +161,7 @@ A provider that cannot enforce a mode rejects the config instead of quietly gran
 | `machine`    | Rejected                                                                                     | CPUs, memory and home disk of your computer, as `broods machine` reports them |
 | `custom`     | Rejected                                                                                     | No instance row: Broods cannot see your server's hardware                     |
 
-When a sandbox's size is not known, the whole size shows as `?`. Daytona reports on every use, so its `?` clears the next time the sandbox runs, as does a `lambda` or `cloudflare` sandbox recorded before Broods verified sizes. Vercel's clears once Vercel reports a size. Broods reads an `e2b` size, and workdir fixes a `sandbox` size, only when the sandbox is created, so an older or unread one stays `?` until it is recreated.
+When a sandbox's size is not known, the whole size shows as `?`. Daytona and workdir report on every use, so their `?` clears the next time the sandbox runs, as does a `lambda` or `cloudflare` sandbox recorded before Broods verified sizes. Vercel's clears once Vercel reports a size. Broods reads an `e2b` size only when the sandbox is created, so an older or unread one stays `?` until it is recreated.
 
 On the managed service, sandbox time on platform credentials counts at the machine's size when Broods knows it, and at the size derived from the config when it shows `?`, except on `lambda`: a MicroVM counts at its 1 vCPU / 2 GB baseline, plus the vCPU and memory it bursts above that while in use, see [Persistent sandboxes](persistent.md). A `machine` sandbox, and one on your own provider credentials, does not count.
 

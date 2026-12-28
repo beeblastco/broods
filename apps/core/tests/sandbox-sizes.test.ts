@@ -17,15 +17,18 @@ describe("configuredSandboxSpecs", () => {
       expect(
         configuredSandboxSpecs({
           provider: provider,
+          size: "xsmall",
           controlPlane: controlPlane,
         }),
       ).toEqual(SANDBOX_SIZES.xsmall);
     }
-    // These size machines themselves or run on hardware Broods cannot see.
+    // These size machines themselves (workdir only without a `size`) or run on hardware
+    // Broods cannot see.
     for (const provider of [
       "daytona",
       "e2b",
       "vercel",
+      "sandbox",
       "machine",
       "custom",
     ] as const) {

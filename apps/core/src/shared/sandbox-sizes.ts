@@ -91,7 +91,7 @@ const DEFAULT_SIZE: SandboxSize = "xsmall";
 
 const WORKDIR_CPU_CHOICES: readonly number[] = [0.5, 1, 2, 4];
 
-// For daytona, e2b and vercel this is a guess: their executors mirror what the provider reports.
+// A guess for daytona, e2b, vercel and sandbox: their executors mirror what the provider reports.
 export function resolveSandboxSpecs(input: {
   provider?: SandboxProvider;
   size?: SandboxSize;

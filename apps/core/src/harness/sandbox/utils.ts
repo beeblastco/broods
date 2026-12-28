@@ -136,8 +136,11 @@ export function configString(value: unknown): string | undefined {
 }
 
 export function configuredSandboxSpecs(
-  config: Pick<SandboxExecutorConfig, "provider" | "controlPlane">,
+  config: Pick<SandboxExecutorConfig, "provider" | "controlPlane" | "size">,
 ): SandboxSpecs | undefined {
+  // Workdir picks the size of a machine whose config names none.
+  if (config.provider === "sandbox" && !config.size) return undefined;
+
   return CONFIGURED_SIZE_PROVIDERS.has(config.provider)
     ? config.controlPlane?.specs
     : undefined;
