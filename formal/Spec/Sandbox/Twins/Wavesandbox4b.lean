@@ -161,7 +161,8 @@ private def workdirRelease (call : Json) : Prog Json := do
         let _ ← Prog.effect "workdirSessions"
           [fresh, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
         return fresh)
-      fun last => Wavesandbox8a.deleteFromHost last
+      -- A private call inside a callback is not recorded: `#deleteFromHost` here leaves no trace.
+      fun _ => pure ()
   let _ ← Prog.effect "revokeSandboxTokens" [← Wavesandbox4a.namespaceOr request key, externalId]
   ignoring "deleteSandboxInstance" [jsStr "sandbox", key, accountOf cfg, externalId]
   return nothing
