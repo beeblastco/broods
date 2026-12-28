@@ -547,6 +547,7 @@ function fakeNats(): object {
         ): Promise<object> => ({
           info: async (): Promise<object> => ({
             delivered: { stream_seq: (options.opt_start_seq ?? 1) - 1 },
+            num_pending: natsMessages.length,
           }),
           delete: async (): Promise<boolean> => true,
           consume: async (): Promise<object> => {
@@ -559,11 +560,16 @@ function fakeNats(): object {
             );
 
             return {
-              [Symbol.asyncIterator]:
-                async function* (): AsyncGenerator<StoredMessage> {
-                  for (const message of wanted) yield message;
-                  while (!stopped) await Bun.sleep(20);
-                },
+              [Symbol.asyncIterator]: async function* (): AsyncGenerator<
+                StoredMessage & { info: { pending: number } }
+              > {
+                for (const [index, message] of wanted.entries())
+                  yield {
+                    ...message,
+                    info: { pending: wanted.length - index - 1 },
+                  };
+                while (!stopped) await Bun.sleep(20);
+              },
               close: async (): Promise<void> => {
                 stopped = true;
               },
