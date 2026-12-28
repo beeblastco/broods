@@ -1551,8 +1551,8 @@ describe("runtime ingress", () => {
           await t.run(async (ctx) => {
             await ctx.db.insert("runtimeAsyncToolResults", {
               accountId: accountId,
-              resultId: "q1",
-              parentEventId: `${askedBy}:async-question:q1`,
+              resultId: `q${index}`,
+              parentEventId: `${askedBy}:async-question:q${index}`,
               conversationKey: conversationKey,
               toolName: "ask_questions",
               toolCallId: "call-1",
@@ -1573,7 +1573,7 @@ describe("runtime ingress", () => {
               eventId: eventId,
               mode: "reject",
             }),
-            ...(askedBy ? { toolResultId: "q1" } : {}),
+            ...(askedBy ? { toolResultId: `q${index}` } : {}),
             ...(answers
               ? {
                   events: [
@@ -1675,6 +1675,34 @@ describe("runtime ingress", () => {
       expect(await stop("run:approval")).toBe(true);
       expect(await stop("run")).toBe(true);
     });
+
+    test.each([20, 21, 25])(
+      "reaches the first run after %i approvals or questions in a row",
+      async (count) => {
+        const ids = Array.from({ length: count + 1 }, (_, times) => times);
+        const approved = await chat([
+          { eventId: "ru" },
+          ...ids.map((times) => ({
+            eventId: `run${":approval".repeat(times)}`,
+          })),
+        ]);
+        const answered = ids.map((times) =>
+          ids
+            .slice(1, times + 1)
+            .reduce((id, index) => `${id}:async-question:q${index}`, "run"),
+        );
+        const asked = await chat(
+          answered.map((eventId, times) => ({
+            eventId: eventId,
+            ...(times > 0 ? { askedBy: answered[times - 1] } : {}),
+          })),
+        );
+
+        expect(await approved("ru")).toBe(false);
+        expect(await approved("run")).toBe(true);
+        expect(await asked("run")).toBe(true);
+      },
+    );
 
     test("does not take a message that joined the run for the run itself", async () => {
       const stop = await chat([

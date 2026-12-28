@@ -51,6 +51,10 @@ const EXPIRABLE_STATUSES = ["queued", "processing"] as const;
 // What core and `/mcp` add to a run's event id for the run that carries it on.
 const HAND_BACK = /:(?:approval|async-(?:bg|question|subagent|tools)(?::.*)?)$/;
 
+// Several of those in a row. Whatever follows an async one belongs to its own id.
+const HAND_BACKS =
+  /^(?::approval)*(?::async-(?:bg|question|subagent|tools)(?::.*)?)?$/;
+
 const MAX_CARRIED_RUNS = 20;
 
 const MAX_DRAIN_ENVELOPES = 100;
@@ -1207,19 +1211,26 @@ export const takeNext = internalMutation({
   },
 });
 
-// Whether the owner is that run, or went on from it.
+// Whether the owner is that run, or went on from it. Past the step limit only the id can tell.
 async function carriesOn(
   ctx: QueryCtx,
   ownerEventId: string | undefined,
   eventId: string,
 ): Promise<boolean> {
-  let current = ownerEventId && (await envelopeRow(ctx, ownerEventId));
-  for (let step = 0; current && step < MAX_CARRIED_RUNS; step += 1) {
-    if (current.eventId === eventId) return true;
+  let current = ownerEventId ? await envelopeRow(ctx, ownerEventId) : null;
+  for (let step = 0; current?.eventId !== eventId; step += 1) {
+    if (!current) return false;
+    if (step === MAX_CARRIED_RUNS) {
+      return (
+        current.eventId.startsWith(eventId) &&
+        HAND_BACKS.test(current.eventId.slice(eventId.length)) &&
+        isOlder(await envelopeRow(ctx, eventId), current)
+      );
+    }
     current = await carriedFrom(ctx, current);
   }
 
-  return false;
+  return true;
 }
 
 // The run this one went on from: the one that asked, that waits on the approval, or whose id it
@@ -1228,7 +1239,7 @@ async function carriedFrom(
   ctx: QueryCtx,
   row: Doc<"runtimeIngressEnvelopes">,
 ): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
-  const { conversationKey, eventId, sequence } = row;
+  const { conversationKey, eventId } = row;
   const job = await asyncToolResultRow(ctx, row.toolResultId);
   const approvals = job ? [] : await promptsOwnerAnswers(ctx, eventId);
   const root = eventId.replace(HAND_BACK, "");
@@ -1237,10 +1248,17 @@ async function carriedFrom(
     (job && (await envelopeRow(ctx, launchingEventId(job)))) ??
     (root === eventId ? null : await envelopeRow(ctx, root));
 
-  return earlier?.conversationKey === conversationKey &&
-    earlier.sequence < sequence
-    ? earlier
-    : null;
+  return isOlder(earlier, row) ? earlier : null;
+}
+
+function isOlder(
+  run: Doc<"runtimeIngressEnvelopes"> | null | undefined,
+  than: Doc<"runtimeIngressEnvelopes">,
+): run is Doc<"runtimeIngressEnvelopes"> {
+  return (
+    run?.conversationKey === than.conversationKey &&
+    run.sequence < than.sequence
+  );
 }
 
 // A detached job's parent event id is its run's plus `:<tag>:<resultId>`.
