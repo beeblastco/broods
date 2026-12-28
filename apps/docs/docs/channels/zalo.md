@@ -1,5 +1,7 @@
 ---
-title: Zalo
+title: Zalo AI agent bot for private and group chats
+description: Connect a Broods AI agent to private chats and group conversations through the official Zalo Bot API with webhook validation and secret config.
+sidebar_label: Zalo
 ---
 
 # Zalo

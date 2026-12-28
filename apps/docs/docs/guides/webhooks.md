@@ -1,3 +1,9 @@
+---
+title: Signed lifecycle webhooks for AI agent runs
+description: Receive signed HTTPS JSON webhooks when Broods agent runs start, invoke tools, finish or fail for audit logs, alerts and external analytics.
+sidebar_label: Webhooks
+---
+
 # Webhooks
 
 Lifecycle webhooks POST a signed JSON event to your HTTPS endpoint when a run starts, runs a tool, finishes or fails. Use them for audit logs, alerts or analytics. They cannot change the run. For that, use [hooks](hooks.md).

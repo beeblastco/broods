@@ -1,3 +1,9 @@
+---
+title: AI agent observability, logs and traces
+description: Inspect live logs and step-by-step traces for every Broods agent run in the dashboard or CLI, redact sensitive tool payloads and manage retention.
+sidebar_label: Logs and traces
+---
+
 # Observability
 
 Every run produces logs and a trace. You read them in the dashboard or the terminal.

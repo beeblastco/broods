@@ -1,3 +1,9 @@
+---
+title: Deploy AI agents, stages and secrets from CI
+description: Sync TypeScript agent configs to development, staging and production stages with broods dev and broods deploy, manage secrets and deploy from CI.
+sidebar_label: Deploying
+---
+
 # Deploying
 
 How code in `broods/` reaches a stage, how secrets get there, and how to run it from CI.

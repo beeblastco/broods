@@ -1,5 +1,7 @@
 ---
-title: Microsoft Teams
+title: Microsoft Teams AI agent bot via Azure Bot
+description: Connect a Broods AI agent to Microsoft Teams personal chats, group chats and team channels through a Single or Multi Tenant Azure Bot registration.
+sidebar_label: Microsoft Teams
 ---
 
 # Microsoft Teams

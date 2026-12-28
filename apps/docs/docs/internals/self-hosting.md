@@ -1,3 +1,9 @@
+---
+title: Self-host Broods AI agents on AWS and Kubernetes
+description: Self-host the full Broods stack on your own AWS account and container cluster with SST, Convex, Traefik, NATS, OPA, optional OTel and local Docker.
+sidebar_label: Self-hosting
+---
+
 # Self-hosting
 
 Run Broods on your own AWS account and cluster. Most users should use the managed service at `gateway.broods.app` instead, see the [quickstart](../quickstart.md); the CLI and SDK work the same against either. To try the stack on one machine first, skip to [Run it locally](#run-it-locally). Day-two work is in [operations](operations.md).
