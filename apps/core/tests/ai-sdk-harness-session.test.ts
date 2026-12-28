@@ -560,6 +560,39 @@ describe("prepareHarnessTurn", () => {
     },
   );
 
+  it.each([
+    ["opencode", ["answer"]],
+    ["codex", ["answer", "message"]],
+  ] as const)(
+    "takes an approval's answer first when a message follows at once: %s gets %p",
+    async (type, taken) => {
+      const { native, options } = storedTurn(type, waitingState);
+      options.turnContext.messages = [
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-approval-response",
+              approvalId: "approval-1",
+              approved: true,
+            },
+          ],
+        },
+      ];
+      options.applySteering = async (): Promise<void> => {
+        options.turnContext.messages.push({ role: "user", content: "and?" });
+      };
+
+      await prepareHarnessTurn(options);
+      expect(
+        options.turnContext.messages.map(({ role }) =>
+          role === "tool" ? "answer" : "message",
+        ),
+      ).toEqual([...taken]);
+      expect(native.destroy).not.toHaveBeenCalled();
+    },
+  );
+
   it("leaves a cut off turn alone when the run no longer owns the conversation", async () => {
     const { machine, native, options } = storedTurn("opencode");
     options.turnContext.messages = [{ role: "user", content: "go on" }];

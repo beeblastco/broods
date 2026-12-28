@@ -817,7 +817,12 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let type := field harness "type"
   let conversationKey := prop session "conversationKey"
   let _ ← Prog.effect "session.flushPendingStoredEvents"
-  let _ ← Prog.effect "options.applySteering"
+  let newestAtStart := (items (field (field options "turnContext") "messages")).getLast?.getD undef
+  let takesSteering ← if field newestAtStart "role" == toJson "tool" then do
+      pure ((← Prog.effect "harnessSessionParking" [type]) == toJson "checkpoint")
+    else pure true
+  if takesSteering then
+    let _ ← Prog.effect "options.applySteering"
   let storedSession ← Prog.effect "session.loadHarnessSession"
   let reservationKey ← Prog.effect "harnessReservationKey"
     [objDefined

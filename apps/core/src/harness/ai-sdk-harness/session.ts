@@ -285,7 +285,13 @@ export async function prepareHarnessTurn(
   const harnessType = agentConfig.harness.type;
   // No step boundary carries the turn's input on this path: store it now.
   await session.flushPendingStoredEvents();
-  await options.applySteering();
+  // Harness-v1 takes an answer or a message, never both: the message stays queued for its own turn.
+  if (
+    turnContext.messages.at(-1)?.role !== "tool" ||
+    harnessSessionParking(harnessType) === "checkpoint"
+  ) {
+    await options.applySteering();
+  }
   const stored = await session.loadHarnessSession();
   const reservationKey = harnessReservationKey({
     agentReservationKey: options.agentReservationKey,
