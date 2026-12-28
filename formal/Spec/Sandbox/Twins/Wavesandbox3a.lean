@@ -283,8 +283,9 @@ private def workdirInstanceInfo (call : Json) : Prog Json := do
         Prog.fail error)
 
 /-- `workdirRecordError`. -/
-private def workdirRecordError (call : Json) : Prog Json :=
-  Prog.effect "configString" [field (Twin.field (Twin.callArg call 0) "data") "error"]
+private def workdirRecordError (call : Json) : Prog Json := do
+  let record ← Prog.effect "workdirRecord" [Twin.callArg call 0]
+  Prog.effect "configString" [field record "error"]
 
 /-- Both harness sessions' `runCommand`: spawn, then the process collects its own output. -/
 private def runCommand (call : Json) : Prog Json := do
