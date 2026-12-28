@@ -163,7 +163,7 @@ function workdirSizeResources(size: SandboxSize): {
   return { cpu: cpu, memoryMb: specs.memoryMb, diskGb: specs.storageGb };
 }
 
-function positiveNumber(value: unknown): number | undefined {
+export function positiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? value
     : undefined;

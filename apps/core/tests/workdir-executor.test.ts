@@ -38,6 +38,7 @@ interface FetchCall {
 let fetchCalls: FetchCall[] = [];
 let reconnectState = "running";
 let hostCpu = "1 shared vCPU";
+let hostMemory: unknown = 2048;
 let execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
 let createRefusal: number | null = null;
 let execRefusal: number | null = null;
@@ -83,7 +84,7 @@ function sandboxObject(id: string, state: string): Record<string, unknown> {
     runtime: "firecracker",
     image: "base",
     state: state,
-    resources: { cpu: hostCpu, memory_mb: 2048, disk_gb: 8 },
+    resources: { cpu: hostCpu, memory_mb: hostMemory, disk_gb: 8 },
     boot_path: "hot_pool",
     urls: { ports: {} },
     mounts: [],
@@ -352,6 +353,7 @@ beforeEach(() => {
   failedExecs = [];
   reconnectState = "running";
   hostCpu = "1 shared vCPU";
+  hostMemory = 2048;
   execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
   createRefusal = null;
   execRefusal = null;
@@ -524,6 +526,11 @@ describe("WorkdirSandboxExecutor.run", () => {
     hostCpu = "2 shared vCPU";
     await executor.resumeHarnessReservation({ reservationKey: "box-1" });
     await drainInFlight();
+    // A size Convex would refuse, or that no machine has, must not cost the row its write.
+    for (const unusable of ["2048", -1]) {
+      hostMemory = unusable;
+      await run();
+    }
 
     expect(
       upsertSandboxInstanceMock.mock.calls.map((call: unknown[]) => call[5]),
@@ -531,6 +538,8 @@ describe("WorkdirSandboxExecutor.run", () => {
       { specs: { vcpu: 1, memoryMb: 2048, storageGb: 8 } },
       { specs: { vcpu: 0.5, memoryMb: 2048, storageGb: 8 } },
       { specs: { vcpu: 2, memoryMb: 2048, storageGb: 8 } },
+      { specs: undefined },
+      { specs: undefined },
     ]);
   });
 

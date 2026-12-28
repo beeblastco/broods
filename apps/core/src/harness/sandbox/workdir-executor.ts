@@ -13,6 +13,7 @@ import { waitUntil } from "../../shared/in-flight.ts";
 import { logWarn } from "../../shared/log.ts";
 import { stripTrailingSlashes } from "../../shared/paths.ts";
 import {
+  positiveNumber,
   type SandboxRunMetadata,
   type SandboxSpecs,
   workdirResources,
@@ -110,7 +111,7 @@ type WorkdirHttpRequest = (
 interface WorkdirRecord {
   error?: unknown;
   /** `cpu` is a label: "0.5 shared vCPU". */
-  resources?: { cpu?: string; disk_gb?: number; memory_mb?: number };
+  resources?: { cpu?: string; disk_gb?: unknown; memory_mb?: unknown };
 }
 
 interface WorkdirPtyToken {
@@ -1170,13 +1171,15 @@ function workdirRecordError(sandbox: Sandbox): string | undefined {
 // The size the host really gave: without one in the config, it takes the host's default.
 function workdirSpecs(sandbox: Sandbox): SandboxSpecs | undefined {
   const { cpu, disk_gb, memory_mb } = workdirRecord(sandbox).resources ?? {};
-  const vcpu = Number.parseFloat(cpu ?? "");
-  if (!(vcpu > 0) || memory_mb === undefined) return undefined;
+  const vcpu = positiveNumber(Number.parseFloat(cpu ?? ""));
+  const memoryMb = positiveNumber(memory_mb);
+  const storageGb = positiveNumber(disk_gb);
+  if (vcpu === undefined || memoryMb === undefined) return undefined;
 
   return {
     vcpu: vcpu,
-    memoryMb: memory_mb,
-    ...(disk_gb === undefined ? {} : { storageGb: disk_gb }),
+    memoryMb: memoryMb,
+    ...(storageGb === undefined ? {} : { storageGb: storageGb }),
   };
 }
 
