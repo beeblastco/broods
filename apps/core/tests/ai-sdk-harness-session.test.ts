@@ -595,25 +595,37 @@ describe("prepareHarnessTurn", () => {
   );
 
   it.each([
-    ["an answer starts a waiting", waitingState, [request, answer], false],
-    ["a message meets a waiting", waitingState, [message], false],
+    ["an answer starts a waiting", waitingState, [request, answer], "started"],
+    [
+      "a message meets a waiting",
+      waitingState,
+      [message],
+      "An approval is still waiting.",
+    ],
     [
       "a message follows an ended",
       { ...RESUME_STATE, continueFrom: undefined },
       [message],
-      true,
+      "started",
     ],
   ])(
     "takes steering in only when nothing waits: %s harness-v1 turn",
-    async (_what, resumeState, messages, steers) => {
-      const { options } = storedTurn("opencode", resumeState);
+    async (_what, resumeState, messages, outcome) => {
+      const { native, options } = storedTurn("opencode", resumeState);
+      native.hasUnfinishedTurn = (): boolean => resumeState === waitingState;
       const steering = mock(async (): Promise<void> => {});
       options.applySteering = steering;
       options.turnContext.messages = messages;
       options.turnContext.openApprovalIds = ["approval-1"];
 
-      await prepareHarnessTurn(options).catch(() => {});
-      expect(steering).toHaveBeenCalledTimes(steers ? 1 : 0);
+      const ended = await prepareHarnessTurn(options).then(
+        (): string => "started",
+        String,
+      );
+      expect(ended).toContain(outcome);
+      expect(steering).toHaveBeenCalledTimes(
+        resumeState === waitingState ? 0 : 1,
+      );
     },
   );
 
@@ -634,6 +646,25 @@ describe("prepareHarnessTurn", () => {
       expect(machine.destroy).not.toHaveBeenCalled();
     },
   );
+
+  it("leaves the row of another machine alone when an answer finds nothing waiting", async () => {
+    const { machine, native, options, save } = storedTurn(
+      "opencode",
+      waitingState,
+    );
+    options.createAgent = () =>
+      ({ agent: {}, reservationKey: "other-key" }) as never;
+    native.hasUnfinishedTurn = (): boolean => false;
+    options.turnContext.messages = [request, answer];
+
+    await expect(prepareHarnessTurn(options)).rejects.toThrow(
+      "Nothing is waiting for an answer any more.",
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(native.destroy).toHaveBeenCalledTimes(1);
+    expect(machine.stop).toHaveBeenCalledTimes(1);
+    expect(machine.destroy).not.toHaveBeenCalled();
+  });
 
   it("leaves a cut off turn alone when the run no longer owns the conversation", async () => {
     const { machine, native, options } = storedTurn("opencode");

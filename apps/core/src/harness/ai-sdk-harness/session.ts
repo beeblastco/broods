@@ -47,7 +47,7 @@ import type {
 } from "./runtime.ts";
 
 const APPROVAL_FIRST_TEXT =
-  "An approval is still waiting. Approve or deny it first and then send your message again.";
+  "An approval is still waiting. Approve or deny it first and then send your message again. If you cannot, send /compact to give it up.";
 const APPROVAL_SUPERSEDED_REASON =
   "The user did not approve this and sent a new message instead.";
 const HARNESS_CANCEL_RETRY_MS = 100;
@@ -391,8 +391,9 @@ export async function prepareHarnessTurn(
   }
   const dispose = async (): Promise<void> => {
     stopLeaseMonitor();
-    if (!stored) {
-      await destroyHarnessSession(harnessSession, false);
+    // The row of another machine stays: a turn can still wait there.
+    if (!stored || stored.machine !== machine) {
+      await destroyHarnessSession(harnessSession, stored !== null);
 
       return;
     }

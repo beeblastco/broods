@@ -2199,6 +2199,39 @@ describe("auto-compaction after a turn", () => {
     }
   });
 
+  it("summarizes a harness conversation whose approval still waits", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const history = await stubHistory([
+      row({ role: "user", content: "delete the branch" }),
+      row({
+        role: "assistant",
+        content: [
+          toolCall("pending"),
+          {
+            type: "tool-approval-request",
+            approvalId: "approval",
+            toolCallId: "pending",
+          },
+        ],
+      }),
+    ]);
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const mutate = spyOn(runtime, "mutate").mockResolvedValue(null);
+    try {
+      const session = await newSession({
+        ...compactingAgentConfig,
+        harness: { type: "opencode" },
+      });
+
+      expect(await session.compactConversation("")).toMatchObject({
+        modelCalls: 1,
+      });
+    } finally {
+      mutate.mockRestore();
+      history.restore();
+    }
+  });
+
   it("keeps a sensitive conversation sensitive through its summary", async () => {
     process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
     const rows = userRows(3);
