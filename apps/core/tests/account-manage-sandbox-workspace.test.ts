@@ -81,6 +81,12 @@ const fetchMock = mock(
         expires_at: PTY_TOKEN_EXPIRES_AT,
       });
     }
+    if (method === "POST" && path === "/v1/sandboxes") {
+      return fetchResponse({ id: "sbx_new", state: "running", image: "base" });
+    }
+    if (method === "POST" && path === "/v1/sandboxes/sbx_new/exec") {
+      return fetchResponse({ exit_code: 0, stdout: "", stderr: "" });
+    }
     if (method === "POST" && path === "/v1/sandboxes/sbx_handler/exec") {
       return fetchResponse({
         exit_code: 7,
@@ -456,6 +462,58 @@ describe("account-manage sandbox endpoints", () => {
     ).toMatchObject({
       cmd: "timeout -k 5 30 bash -c 'exit 7'",
     });
+  });
+
+  it("answers 409 to an exec for a workspace whose sandbox ended, and runs one for no workspace", async () => {
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    process.env.WORKDIR_URL = "https://workdir.example.com";
+    process.env.WORKDIR_API_KEY = "tenant-key";
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const exec = async (
+      persistent: boolean,
+      reservationKey: string,
+    ): Promise<Response> => {
+      const { sandboxId } = await seedSandbox({
+        provider: "sandbox",
+        persistent: persistent,
+      });
+
+      return handler(
+        createEvent(
+          "POST",
+          `/v1/sandboxes/${sandboxId}/exec`,
+          {
+            authorization: "Bearer service-secret",
+            "x-account-id": ACCOUNT_ID,
+          },
+          { reservationKey: reservationKey, code: "echo kept > a.txt" },
+        ),
+      );
+    };
+    const folder = "fs-0123456789abcdef0123456789abcdef01234567";
+    const refused = {
+      error: {
+        code: "conflict",
+        message: expect.stringContaining("agent's next use"),
+      },
+    };
+
+    getSandboxReservationRecordMock.mockResolvedValueOnce(null);
+    const ended = await exec(true, `${folder}@sb_1`);
+    expect(await responseJson(ended)).toMatchObject(refused);
+    expect(ended.status).toBe(409);
+
+    // The config stopped being persistent, so a command gets a sandbox of its own.
+    const ephemeral = await exec(false, `${folder}@sb_1`);
+    expect(await responseJson(ephemeral)).toMatchObject(refused);
+    expect(ephemeral.status).toBe(409);
+    expect(fetchCalls.some((call) => call.path === "/v1/sandboxes")).toBe(
+      false,
+    );
+
+    // A sandbox of no workspace holds nothing a new one lacks.
+    getSandboxReservationRecordMock.mockResolvedValueOnce(null);
+    expect((await exec(true, folder)).status).toBe(200);
   });
 
   it("refuses exec and resume on the platform's machines once the budget is used", async () => {

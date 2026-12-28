@@ -1999,6 +1999,39 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(fetchCalls.some((c) => c.path.endsWith("/resume"))).toBe(false);
   });
 
+  it("makes no sandbox for a workspace named by its key alone", async (): Promise<void> => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      lifecycle: { idleTimeoutSeconds: 120, maxLifetimeSeconds: 900 },
+      options: { workdirUrl: BASE },
+    });
+    const byKey = (): Promise<SandboxRunResult> =>
+      executor.run({
+        code: "echo kept > a.txt",
+        reservationKey: `${NS}@sb_1`,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+    const ended = [
+      { id: "sbx_gone", state: "deleted", reservedAt: Date.now() },
+      { id: "sbx_old", state: "running", reservedAt: Date.now() - 3600_000 },
+      { id: null, state: "running", reservedAt: Date.now() },
+    ];
+    for (const { id, state, reservedAt } of ended) {
+      storedSandboxExternalId = id;
+      reconnectState = state;
+      storedReservedAt = reservedAt;
+
+      await expect(byKey()).rejects.toThrow("agent's next use");
+    }
+
+    expect(createBody()).toEqual({});
+    expect(execCalls()).toEqual([]);
+    // Kept, so the sweep that ends expired reservations still finds it.
+    expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+  });
+
   it("keeps a reserved sandbox that is still inside its max lifetime", async (): Promise<void> => {
     const executor = await newExecutor({
       provider: "sandbox",
@@ -2181,6 +2214,24 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
         String(call.body?.cmd).includes("echo resume >> hook.txt"),
       ),
     ).toBe(true);
+  });
+
+  it("starts a harness machine that shares the agent's sandbox, and starts it again once it ended", async (): Promise<void> => {
+    const { sharedHarnessKey } = await import("./helpers/reservation-keys.ts");
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const reservation = { reservationKey: sharedHarnessKey("sandbox") };
+
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
+    reconnectState = "deleted";
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
   });
 
   it("reports whether a Harness reservation won the existing atomic create claim", async () => {

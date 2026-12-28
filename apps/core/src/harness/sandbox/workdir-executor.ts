@@ -70,6 +70,7 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   assertSnapshotBootable,
   configString,
   isSandboxGoneError,
@@ -663,6 +664,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         reserved.claimedAt,
       );
     if (expired) {
+      assertNamesWorkspace(request, ns);
       // Not caught: a failed delete would leak the old sandbox once the new one claims the key.
       await this.release({
         reservationKey: ns,
@@ -692,8 +694,12 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         return { sandbox: sandbox, isFirstCreate: false };
       } catch (error) {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
+        if (!isSandboxGoneError(error)) throw error;
+        assertNamesWorkspace(request, ns);
         await this.#retireGone(ns, externalId, error);
       }
+    } else {
+      assertNamesWorkspace(request, ns);
     }
     const created = await this.#create(this.#createOptions(request, true));
     const mirrorCreated = (): void => {
