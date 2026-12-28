@@ -80,6 +80,12 @@ export const createCheckoutSession = action({
             : []),
         ],
         allow_promotion_codes: true,
+        // Stripe prints these on every later invoice, and refuses `tax_id_collection` for an
+        // existing customer without `customer_update.name`.
+        billing_address_collection: "required",
+        customer_update: { address: "auto", name: "auto" },
+        name_collection: { business: { enabled: true } },
+        tax_id_collection: { enabled: true },
         // Stripe shows this above the Pay button. The terms are the hosted service's own.
         ...(isManagedService() && {
           custom_text: {
