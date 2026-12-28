@@ -475,6 +475,26 @@ test("a try that fails goes to the back of the retry queue, so it cannot starve 
   ]);
 });
 
+test("with the first charged month taken away again, a charge not yet at Stripe is not sent", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+  stripe.failNext = "finalize";
+  await sweepAt(t, MAR_2);
+  expect(stripe.finalized).toEqual([]);
+
+  vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "");
+  await sweepAt(t, MAR_2 + 60 * 60 * 1000);
+  expect(stripe.finalized).toEqual([]);
+  expect((await charges(t)).map((charge) => charge.status)).toEqual([
+    "pending",
+  ]);
+
+  vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "2027-02");
+  await sweepAt(t, MAR_2 + 2 * 60 * 60 * 1000);
+  expect(stripe.finalized).toHaveLength(1);
+});
+
 test("a crash between two lines adds only the missing line on the retry", async () => {
   const t = await billingTest();
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");

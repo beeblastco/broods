@@ -221,7 +221,10 @@ export const claimCharge = internalMutation({
   returns: v.union(v.null(), pendingChargeValidator),
   handler: async (ctx, args): Promise<PendingCharge | null> => {
     const charge = await ctx.db.get(args.chargeId);
-    if (charge?.status !== "pending") return null;
+    // Taking the first charged month away also stops charges that are not at Stripe yet.
+    if (charge?.status !== "pending" || !chargesExtraUsage(charge.month)) {
+      return null;
+    }
     const subs = await ctx.runQuery(
       components.stripe.public.listSubscriptionsByUserId,
       { userId: charge.ownerAuthId },
