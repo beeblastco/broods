@@ -10,14 +10,12 @@ import { toErrorMessage } from "@/app/lib/errors";
 import { cn } from "@/app/lib/utils";
 import type { Doc } from "@broods/convex/_generated/dataModel";
 import { Folder, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
-
-// How long a click on the name waits for a second one before it opens the project.
-const DOUBLE_CLICK_MS = 250;
+import { useState } from "react";
 
 type RowStage = Pick<Doc<"stages">, "_id" | "name" | "kind">;
 
-// One project in the projects list: the row opens the project, a stage button opens that stage.
+// One project in the projects list: the row opens the project, the name renames it, a stage
+// button opens that stage.
 export function ProjectRow({
   name,
   description,
@@ -44,8 +42,7 @@ export function ProjectRow({
   /** Opens the caller's confirmation; the row never deletes on its own. */
   onDelete?: () => void;
 }): React.JSX.Element {
-  const { handlers, navigate, warm } = useRouteIntent();
-  const openTimer = useRef<number | undefined>(undefined);
+  const { handlers } = useRouteIntent();
   const [renaming, setRenaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -69,19 +66,10 @@ export function ProjectRow({
                 aria-label={`Rename ${name}`}
                 tabIndex={renaming ? -1 : 0}
                 className={cn(
-                  "relative cursor-pointer truncate rounded-sm font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+                  "relative cursor-text truncate rounded-sm font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
                   renaming && "pointer-events-none opacity-0",
                 )}
-                onPointerDown={() => warm(href)}
-                onClick={(event) => {
-                  window.clearTimeout(openTimer.current);
-                  if (event.detail === 1) {
-                    openTimer.current = window.setTimeout(
-                      () => navigate(href),
-                      DOUBLE_CLICK_MS,
-                    );
-                  } else setRenaming(true);
-                }}
+                onClick={() => setRenaming(true)}
               >
                 {name}
               </button>
