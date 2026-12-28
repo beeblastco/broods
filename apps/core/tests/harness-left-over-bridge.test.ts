@@ -257,8 +257,10 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
       if (isFrozen) {
         const { setTimeout: start } = globalThis;
         // Each limit of a stop is 5 seconds.
-        spyOn(globalThis, "setTimeout").mockImplementation(((run, ms) =>
-          start(run, ms === 5_000 ? 500 : ms)) as typeof setTimeout);
+        spyOn(globalThis, "setTimeout").mockImplementation(((
+          run: () => void,
+          ms?: number,
+        ) => start(run, ms === 5_000 ? 500 : ms)) as typeof setTimeout);
       }
       const { data } = await session.doStop();
 
