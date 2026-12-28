@@ -122,7 +122,7 @@ test("an owner on Hobby sees their plan next to what Pro raises, and no develope
   await expect(limitCells(page, "Sandbox time")).toHaveText([
     /^Sandbox time/,
     "9 h",
-    "18 h",
+    "50 h",
   ]);
   await expect(limitCells(page, "Developer seats")).toHaveText([
     /^Developer seats/,
@@ -137,7 +137,7 @@ test("an owner on Hobby sees their plan next to what Pro raises, and no develope
   ).toBeEnabled();
   await page.setViewportSize({ width: 390, height: 900 });
   const pro = plan.getByRole("heading", { name: /^Pro/ }).locator("..");
-  await expect(pro.getByText("18 h", { exact: true })).toBeInViewport();
+  await expect(pro.getByText("50 h", { exact: true })).toBeInViewport();
   await expect(
     page.getByRole("heading", { name: "Developer seats" }),
   ).toHaveCount(0);

@@ -6,7 +6,10 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, components, internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { purgeUser } from "../model/cascade";
-import { extraUsagePaused } from "../model/extraUsage";
+import {
+  EXTRA_USAGE_EARLY_CHARGE_CENTS,
+  extraUsagePaused,
+} from "../model/extraUsage";
 import { syncUserPlan } from "../model/orgBilling";
 import { PLAN_LIMITS, type Plan } from "../model/planLimits";
 import { DAYS_PER_MONTH, type UsageQuantities } from "../model/pricing";
@@ -347,29 +350,34 @@ test("nobody is charged while the first charged month is not set", async () => {
   expect(stripe.created).toEqual([]);
 });
 
-test("unbilled extra of 50 euros is charged early, and the month's close bills only the rest", async () => {
+test("unbilled extra at the early charge amount is charged early, and the month's close bills only the rest", async () => {
   const t = await billingTest();
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");
-  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 499 });
+  // The test price of egress is 10 cents per GB.
+  const earlyGb = EXTRA_USAGE_EARLY_CHARGE_CENTS / 10;
+  const early = EXTRA_USAGE_EARLY_CHARGE_CENTS + 1_000;
+  await recordAt(t, FEB_10, accountId, {
+    egressGb: INCLUDED_EGRESS + earlyGb - 1,
+  });
   await sweepAt(t, FEB_10);
   expect(await charges(t)).toEqual([]);
 
   await recordAt(t, FEB_10, accountId, { egressGb: 101 });
   await sweepAt(t, FEB_10);
-  expect((await charges(t)).map(centsOf)).toEqual([6_000]);
+  expect((await charges(t)).map(centsOf)).toEqual([early]);
 
   await recordAt(t, FEB_20, accountId, { egressGb: 100 });
   await sweepAt(t, FEB_20);
-  expect((await charges(t)).map(centsOf)).toEqual([6_000]);
+  expect((await charges(t)).map(centsOf)).toEqual([early]);
 
   await sweepAt(t, MAR_2);
   expect(
     (await charges(t)).map((charge) => [charge.sequence, centsOf(charge)]),
   ).toEqual([
-    [1, 6_000],
+    [1, early],
     [2, 1_000],
   ]);
-  expect(stripe.lines.map((line) => line.amount)).toEqual([6_000, 1_000]);
+  expect(stripe.lines.map((line) => line.amount)).toEqual([early, 1_000]);
 });
 
 test("closing a month twice makes one invoice", async () => {
@@ -866,7 +874,7 @@ test("the Billing page is told the extra per resource, the early charge and its 
       storageGb: 0.05,
       egressGb: 0.1,
     },
-    earlyChargeCents: 5_000,
+    earlyChargeCents: EXTRA_USAGE_EARLY_CHARGE_CENTS,
     charges: [{ cents: 6_000, day: "2027-02-10", status: "invoiced" }],
     closesOn: "2027-03-02",
     unpaid: [],
