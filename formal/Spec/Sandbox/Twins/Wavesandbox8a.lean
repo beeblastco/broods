@@ -238,7 +238,7 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
   let accountId := controlPlaneField call "accountId"
   let idle := controlPlaneField call "releaseAfterIdleSeconds"
   let mirrorCreated : Prog Unit := do
-    let specs ← Prog.effect "configuredSandboxSpecs" [config call]
+    let specs ← Prog.effect "workdirSpecs" [created]
     Prog.spawn "queueMirrorUpsert"
       [Tools.mirrorUpsert (field (config call) "controlPlane") (toJson "sandbox") key
         (sandboxId created) (metadataOf request) (some [("specs", specs)])]
@@ -299,9 +299,10 @@ private def reuseReserved (call request key externalId : Json) : Prog (Option (J
     Prog.spawn "saveSandboxInstance"
       [toJson "sandbox", key, externalId, controlPlaneField call "accountId",
        controlPlaneField call "releaseAfterIdleSeconds"]
+    let specs ← Prog.effect "workdirSpecs" [sandbox]
     Prog.spawn "queueMirrorUpsert"
       [Tools.mirrorUpsert (field (config call) "controlPlane") (toJson "sandbox") key externalId
-        (metadataOf request) none]
+        (metadataOf request) (some [("specs", specs)])]
     return some (sandbox, false)
   tryCatch attempt fun error => do
     if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
@@ -450,11 +451,11 @@ private def runCommand (call request sandbox : Json) (startedAt : Int) : Prog Js
      ("timedOut", toJson timedOut),
      ("provider", toJson "sandbox")]
 
-/-- Handles the metering callback, which reads the configured specs. -/
-private def meterCallback (call : Json) (label : String) (_args : Json) : Prog Unit :=
+/-- Handles the metering callback, which reads the size the host gave. -/
+private def meterCallback (sandbox : Json) (label : String) (_args : Json) : Prog Unit :=
   match label with
   | "arg4" => do
-    let _ ← Prog.effect "configuredSandboxSpecs" [config call]
+    let _ ← Prog.effect "workdirSpecs" [sandbox]
     pure ()
   | other => Prog.unsupported s!"callback {other}"
 
@@ -512,7 +513,7 @@ def workdirRun (call : Json) : Prog Json := do
     | some (_, created) => pure (created, true)
     | none => acquireWithState call request
   if !isPersistent then
-    Prog.drain (meterCallback call) 2
+    Prog.drain (meterCallback sandbox) 2
     let _ ← Prog.effect "meterEphemeralSandbox"
       [field (config call) "controlPlane", toJson "sandbox", sandboxId sandbox, metadataOf request, fnRef]
   let attempt := runGuarded call request sandbox isPersistent isFirstCreate execMount minted startedAt

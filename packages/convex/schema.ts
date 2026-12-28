@@ -1533,12 +1533,42 @@ export const usageMetersFields = {
   updatedAt: v.number(),
 };
 
+const resourceAmountsValidator = v.object({
+  sandboxHours: v.number(),
+  hostedMcpHours: v.number(),
+  storageGb: v.number(),
+  egressGb: v.number(),
+});
+
 export const usagePoolsFields = {
   ownerAuthId: v.string(),
   month: v.string(),
   ...usageQuantityFields,
+  // The part of the usage written while the owner was on Pro. Only that part is measured
+  // against what Pro includes, so use made on Hobby is never billed and never uses it up.
+  proUsage: v.optional(usageQuantitiesValidator),
   storageGb: v.optional(v.number()),
   warnedAt: v.optional(v.number()),
+  updatedAt: v.number(),
+};
+// One Stripe invoice for part of an owner's month. Written before Stripe is called, and every
+// row counts as billed whatever became of its invoice, so nothing is charged twice.
+export const extraUsageChargesFields = {
+  ownerAuthId: v.string(),
+  month: v.string(),
+  sequence: v.number(),
+  cents: resourceAmountsValidator,
+  status: v.union(
+    v.literal("pending"),
+    v.literal("invoiced"),
+    v.literal("paid"),
+    v.literal("failed"),
+    v.literal("void"),
+  ),
+  // Fixed before Stripe is first called, so every retry bills the same customer.
+  stripeCustomerId: v.optional(v.string()),
+  stripeInvoiceId: v.optional(v.string()),
+  createdAt: v.number(),
   updatedAt: v.number(),
 };
 
@@ -2042,10 +2072,13 @@ export default defineSchema({
     "accountId",
     "month",
   ]),
-  usagePools: defineTable(usagePoolsFields).index("by_ownerAuthId_and_month", [
-    "ownerAuthId",
-    "month",
-  ]),
+  usagePools: defineTable(usagePoolsFields)
+    .index("by_ownerAuthId_and_month", ["ownerAuthId", "month"])
+    .index("by_month", ["month"]),
+  extraUsageCharges: defineTable(extraUsageChargesFields)
+    .index("by_ownerAuthId_and_month", ["ownerAuthId", "month"])
+    .index("by_ownerAuthId_and_status", ["ownerAuthId", "status"])
+    .index("by_status_and_updatedAt", ["status", "updatedAt"]),
   usageDays: defineTable(usageDaysFields).index("by_accountId_and_day", [
     "accountId",
     "day",

@@ -490,8 +490,9 @@ export interface ResourceUsageOptions {
 
 /**
  * What this month costs so far and at its daily pace to the month's end. Broods charges a
- * flat plan; usage past a cap stops runs and is never billed. Model tokens are billed by the
- * provider and estimated here at public rates; models with no public rate are left out.
+ * flat plan. Past a cap, Hobby stops runs and is never billed; Pro keeps running and pays for
+ * the extra while `extraUsage.state` is `on`. Model tokens are billed by the provider and
+ * estimated here at public rates; models with no public rate are left out.
  */
 export interface StageBill {
   /** The current UTC month, like 2026-12. */
@@ -506,6 +507,17 @@ export interface StageBill {
     forecastUsd: number;
     unpricedModels: string[];
   };
+  /**
+   * Use past the caps. `on` keeps running, and is billed where a limit's `extraRateEur` is
+   * set; `paused` stops at the caps until a failed payment for extra usage is paid; `off`
+   * stops at the caps. This and a limit's two `extra` fields are absent on an older backend.
+   */
+  extraUsage?: {
+    state: "off" | "on" | "paused";
+    /** This month's extra usage, with what `billedEur` already invoiced. */
+    soFarEur: number;
+    billedEur: number;
+  };
   /** The plan's caps, shared by the stage's organization; storage has no forecast. */
   limits: Array<{
     resource: "sandboxHours" | "hostedMcpHours" | "storageGb" | "egressGb";
@@ -514,6 +526,10 @@ export interface StageBill {
     forecast: number | null;
     /** The UTC day the cap is reached at this pace, when that is within the month. */
     runsOut: string | null;
+    /** This month's extra usage of the resource so far. */
+    extraEur?: number;
+    /** Price of one hour or GB past the cap; null while extra usage is not charged. */
+    extraRateEur?: number | null;
   }>;
 }
 

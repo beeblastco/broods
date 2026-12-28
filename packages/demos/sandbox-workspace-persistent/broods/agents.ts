@@ -3,7 +3,7 @@ import { defineAgent, defineSandbox, defineWorkspace, env } from "broods";
 export const reservedSandbox = defineSandbox({
   name: "reserved",
   provider: "sandbox",
-  // tiny | xsmall | small | medium | large; omit for the free xsmall default.
+  // tiny | xsmall | small | medium | large; omit for workdir's own default (1 vCPU, 2 GB).
   size: "small",
   // Optional: snapshot: "img_curated_python" boots a workdir image or MicroVM image ARN.
   network: { mode: "allow-all" },

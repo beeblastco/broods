@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type RefObject,
 } from "react";
 import {
   isRootSpanKind,
@@ -62,6 +63,11 @@ interface UseObservabilityStreamOptions {
   agentId?: string;
   /** Trace history comes from dreams alone; live rows are still every run's. */
   dreams?: boolean;
+  /** What the viewer reads or has open, as trace ids or log `entryKey`s: new rows never push it
+   * out, nor a task that waits. Left out, a full list drops both. */
+  open?: RefObject<readonly string[]>;
+  /** The caller hides rows from before this, so no older page is offered or asked for them. */
+  shownFrom?: number;
 }
 
 interface UseObservabilityStreamResult<T> {
@@ -71,11 +77,9 @@ interface UseObservabilityStreamResult<T> {
   error: string | null;
   refresh: () => void;
   hasOlder: boolean;
+  /** The full list dropped rows of the shown range, so it has no older page any more. */
+  isCut: boolean;
   loadOlder: () => void;
-  newCount: number;
-  /** Rows that arrived after a ranged list loaded, held back until `showNew`. */
-  pending: T[];
-  showNew: () => void;
   /** False when the socket is not live, so the caller records no request that never went out. */
   fetchTrace: (traceId: string) => boolean;
   /** This connection's last `fetchTrace`: `history` and `error` only speak for the list. */
@@ -95,49 +99,73 @@ const RECONNECT_MAX_DELAY_MS = 60_000;
 const ONLINE_REDIAL_GAP_MS = 15_000;
 // The gateway revoked the stage session: redialling with it only counts auth failures.
 const REVOKED_CLOSE_CODE = 4401;
-const MAX_ENTRIES = 2_000;
+const MAX_ENTRIES = 5_000;
+// Longer than a list whose end is in view takes to ask for its next page.
+const PAGE_GAP_MS = 1_000;
+// The longest run at core's default limits is a 30 minute dream; the rest is for its slow start and
+// a browser clock that runs ahead.
+const RUNNING_HELD_MS = 45 * 60 * 1000;
+const WAITING_STATUSES: ReadonlySet<ObservabilitySpanRow["status"]> = new Set([
+  "waiting",
+  "needs_input",
+]);
 // The gateway's own replay window: a cursor older than this may have aged out of the stream.
 const RESUME_WINDOW_MS = 30 * 60 * 1000;
+const NOTHING_CUT = -1;
 
 export interface ResumeCursor {
   key: string;
   seq: string;
   at: number;
   historyLoaded: boolean;
+  /** Every live row up to `seq` was listed: false once one was dropped as outside the range. */
+  whole: boolean;
 }
 
-const STREAM_CACHE = new Map<
-  string,
-  (ObservabilityLogEntry | ObservabilitySpanRow)[]
->();
-const STREAM_CACHE_MAX_KEYS = 8;
+interface CachedStream {
+  entries: (ObservabilityLogEntry | ObservabilitySpanRow)[];
+  /** Never ahead of the rows cached with it. */
+  cursor: ResumeCursor | null;
+}
 
-/** How a history list ends: loaded rows show without the socket, an older page needs it live. */
+const STREAM_CACHE = new Map<string, CachedStream>();
+// One round through Logs, Tracing, Usage and a sandbox's Logs.
+const STREAM_CACHE_MAX_KEYS = 4;
+
+/** How a history list ends: loaded rows show without the socket, an older page needs it live. A
+ * list that cut rows ends in a `note`: a tab nobody looks at would load them again and again. */
 export function historyEnd({
   status,
   history,
   hasOlder,
+  isCut,
   remaining,
 }: {
   status: ObservabilityStreamStatus;
   history: ObservabilityHistoryStatus;
   hasOlder: boolean;
+  isCut: boolean;
   remaining: number;
 }): {
   more: boolean;
   canLoad: boolean;
   failed: boolean;
   loading: boolean;
+  note: string | undefined;
   shownHistory: ObservabilityHistoryStatus;
 } {
   const live = status === "live";
   const walking = live && hasOlder && history === "loaded";
 
   return {
-    more: remaining > 0 || hasOlder,
+    more: remaining > 0 || hasOlder || isCut,
     canLoad: remaining > 0 || walking,
     failed: live && hasOlder && history === "failed" && remaining === 0,
     loading: history === "loading",
+    note:
+      isCut && remaining === 0
+        ? "Choose a time range to see older rows"
+        : undefined,
     shownHistory: walking ? "loading" : history,
   };
 }
@@ -163,6 +191,8 @@ export function useObservabilityStream(
     agentId,
     dreams = false,
     rangeMs,
+    open,
+    shownFrom = 0,
     window: timeWindow,
   } = options;
 
@@ -174,20 +204,29 @@ export function useObservabilityStream(
 
   const [entries, setEntries] = useState<
     (ObservabilityLogEntry | ObservabilitySpanRow)[]
-  >(() => STREAM_CACHE.get(connKey) ?? []);
+  >(() => STREAM_CACHE.get(connKey)?.entries ?? []);
   const [status, setStatus] = useState<ObservabilityStreamStatus>("idle");
   const [history, setHistory] = useState<ObservabilityHistoryStatus>("none");
   const [error, setError] = useState<string | null>(null);
   const [lookup, setLookup] = useState<TraceLookup | null>(null);
   const [nextTo, setNextTo] = useState<number | undefined>();
-  const [pending, setPending] = useState<
-    (ObservabilityLogEntry | ObservabilitySpanRow)[]
-  >([]);
-  const entriesRef = useRef(entries);
-  const pendingRef = useRef<(ObservabilityLogEntry | ObservabilitySpanRow)[]>(
-    [],
+  // The time of the newest row the full list cut.
+  const [cutAt, setCutAt] = useState(NOTHING_CUT);
+  const isCut = cutAt >= shownFrom;
+  // Set with the rows it covers, so one commit caches both.
+  const [heldCursor, setHeldCursor] = useState<ResumeCursor | null>(
+    () => STREAM_CACHE.get(connKey)?.cursor ?? null,
   );
+  const entriesRef = useRef(entries);
+  // `cutAt` before its render: an older page asked for in between would leave a gap.
+  const cutAtRef = useRef(NOTHING_CUT);
+  // Older pages start here: a row dropped from before it comes back with them.
+  const nextToRef = useRef<number | undefined>(undefined);
+  // Room for history on top of `MAX_ENTRIES`: older pages and lookups add to it. A reload caps it
+  // at what the range holds and makes sure its newest page fits, or each one would add to it.
+  const loadedRef = useRef(0);
   const historyBusyRef = useRef(false);
+  const pagedAtRef = useRef(0);
   const historyRangeRef = useRef<{ from: number; to: number } | undefined>(
     undefined,
   );
@@ -200,40 +239,62 @@ export function useObservabilityStream(
   const [previousConnection, setPreviousConnection] = useState({
     key: connKey,
     scope: streamScopeKey,
+    shared: 0,
   });
   if (connKey !== previousConnection.key) {
-    setPreviousConnection({ key: connKey, scope: streamScopeKey });
-    setEntries(
-      previousConnection.scope === streamScopeKey
-        ? mergeBackfill(STREAM_CACHE.get(connKey) ?? [], entries)
-        : (STREAM_CACHE.get(connKey) ?? []),
-    );
+    const cached = STREAM_CACHE.get(connKey);
+    const kept = cached?.entries ?? [];
+    // What the new range also shows stays on screen, unless a full list would leave it no room.
+    const inRange =
+      previousConnection.scope === streamScopeKey && !isCut
+        ? rowsOfTasksIn(entries, {
+            from: shownFrom,
+            to: timeWindow?.to ?? Number.POSITIVE_INFINITY,
+          })
+        : [];
+    const shared = inRange.length <= MAX_ENTRIES ? inRange : [];
+    setPreviousConnection({
+      key: connKey,
+      scope: streamScopeKey,
+      shared: shared.length,
+    });
+    setEntries(mergeBackfill(kept, shared));
+    setHeldCursor(cached?.cursor ?? null);
     setNextTo(undefined);
-    setPending([]);
+    setCutAt(NOTHING_CUT);
     setError(null);
   }
 
   const liveRef = useRef<(ObservabilityLogEntry | ObservabilitySpanRow)[]>([]);
   const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scopeRef = useRef(connKey);
+  const { shared: sharedRows } = previousConnection;
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- commit timer, cut before paint
   useLayoutEffect(() => {
     scopeRef.current = connKey;
-    entriesRef.current = STREAM_CACHE.get(connKey) ?? [];
-    pendingRef.current = [];
+    const cached = STREAM_CACHE.get(connKey);
+    entriesRef.current = cached?.entries ?? [];
+    loadedRef.current = Math.min(loadedRef.current, sharedRows);
+    cutAtRef.current = NOTHING_CUT;
+    nextToRef.current = undefined;
+    cursorRef.current = cached?.cursor ? { ...cached.cursor } : null;
 
     return () => {
       if (commitTimerRef.current !== null) clearTimeout(commitTimerRef.current);
       commitTimerRef.current = null;
       liveRef.current = [];
     };
-  }, [connKey]);
+  }, [connKey, sharedRows]);
+  // In the commit itself: a frame that lands before a passive effect ran would be put back out.
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- the ref socket frames build on
+  useLayoutEffect(() => {
+    entriesRef.current = entries;
+  }, [connKey, entries]);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- module-level STREAM_CACHE
   useEffect(() => {
-    cacheEntries(connKey, entries);
-    entriesRef.current = entries;
-  }, [connKey, entries]);
+    cacheStream(connKey, { entries: entries, cursor: heldCursor });
+  }, [connKey, entries, heldCursor]);
 
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -271,42 +332,65 @@ export function useObservabilityStream(
     }
   }, []);
 
+  const heldInRange = useCallback((): number => {
+    const from = historyRangeRef.current?.from ?? 0;
+
+    return entriesRef.current.filter((entry) => entryTime(entry) >= from)
+      .length;
+  }, []);
+
   const flushLive = useCallback(() => {
     if (commitTimerRef.current !== null) clearTimeout(commitTimerRef.current);
     commitTimerRef.current = null;
+    // Without live rows this only trims, up to 20 times in the second after a page.
     const known = new Set(
-      entriesRef.current.map((entry) =>
-        "traceId" in entry && "spanId" in entry
-          ? entry.traceId
-          : entryKey(entry),
-      ),
+      liveRef.current.length > 0 ? entriesRef.current.map(runKey) : [],
     );
-    const batch = liveRef.current.filter((entry) => {
-      const range = historyRangeRef.current;
-
-      return (
-        !range ||
-        ("spanId" in entry && known.has(entry.traceId)) ||
-        (entryTime(entry) >= range.from &&
-          (!Number.isFinite(timeWindow?.to) || entryTime(entry) < range.to))
-      );
-    });
+    const range = historyRangeRef.current;
+    const isInRange = (
+      entry: ObservabilityLogEntry | ObservabilitySpanRow,
+    ): boolean =>
+      !range ||
+      (entryTime(entry) >= range.from &&
+        (!Number.isFinite(timeWindow?.to) || entryTime(entry) < range.to));
+    const batch = liveRef.current.filter(
+      (entry) =>
+        ("spanId" in entry && known.has(entry.traceId)) || isInRange(entry),
+    );
+    const cursor = cursorRef.current;
+    if (cursor && batch.length < liveRef.current.length) cursor.whole = false;
     liveRef.current = [];
-    if (batch.length === 0) return;
-    if (rangeMs === undefined) setEntries((prev) => mergeLive(prev, batch));
-    else {
-      const updates = batch.filter((entry) =>
-        known.has("spanId" in entry ? entry.traceId : entryKey(entry)),
-      );
-      const fresh = batch.filter(
+    const listed = mergeLive(entriesRef.current, batch);
+    const limit = MAX_ENTRIES + loadedRef.current;
+    // A page on its way says where the one after it starts, and a list whose end is in view asks
+    // for that one at once: nothing is cut before they are in.
+    const isPaging = Date.now() - pagedAtRef.current < PAGE_GAP_MS;
+    const isPageDue = historyBusyRef.current && !traceFetchRef.current;
+    const kept =
+      isPageDue || isPaging ? listed : keepNewest(listed, limit, open?.current);
+    if (isPaging && listed.length > limit)
+      commitTimerRef.current = setTimeout(flushLive, STREAM_COMMIT_MS);
+    if (batch.length === 0 && kept.length === listed.length) return;
+    if (kept.length < listed.length && range) {
+      const left = new Set(kept);
+      // A run comes back by the start of its root, however late its steps are.
+      const newest = listed.find(
         (entry) =>
-          !known.has("spanId" in entry ? entry.traceId : entryKey(entry)),
+          !left.has(entry) &&
+          (!("spanId" in entry) || isRootSpanKind(entry.kind)) &&
+          isInRange(entry) &&
+          entryTime(entry) >= (nextToRef.current ?? 0),
       );
-      setEntries((prev) => mergeBackfill(prev, updates));
-      pendingRef.current = mergeLive(pendingRef.current, fresh);
-      setPending(pendingRef.current);
+      if (newest) {
+        cutAtRef.current = Math.max(cutAtRef.current, entryTime(newest));
+        setCutAt(cutAtRef.current);
+      }
     }
-  }, [rangeMs, timeWindow]);
+    // Live frames and pages before the next render must see these rows as listed.
+    entriesRef.current = kept;
+    setEntries(kept);
+    setHeldCursor(cursor && { ...cursor, historyLoaded: false });
+  }, [timeWindow, open]);
 
   const connect = useCallback(() => {
     if (destroyedRef.current) return;
@@ -327,12 +411,16 @@ export function useObservabilityStream(
       minLevel,
       Date.now(),
     );
-    if (resumeSeq === undefined) setHistory(backfill > 0 ? "loading" : "none");
+    const keepsHistory =
+      resumeSeq !== undefined && cursorRef.current?.historyLoaded === true;
+    if (!keepsHistory) setHistory(backfill > 0 ? "loading" : "none");
+    // An older page on its way is lost with its socket: the end of the list asks for it again.
+    else setHistory((current) => (current === "loading" ? "loaded" : current));
     setError(null);
     setLookup(null);
-    historyBusyRef.current = resumeSeq === undefined && backfill > 0;
+    historyBusyRef.current = !keepsHistory && backfill > 0;
     const to = Number.isFinite(timeWindow?.to) ? timeWindow!.to : Date.now();
-    if (resumeSeq === undefined)
+    if (!keepsHistory)
       historyRangeRef.current =
         rangeMs === undefined
           ? undefined
@@ -344,10 +432,17 @@ export function useObservabilityStream(
               ),
               to: to,
             };
-    pendingRangeRef.current =
-      resumeSeq === undefined ? historyRangeRef.current : undefined;
+    pendingRangeRef.current = keepsHistory
+      ? undefined
+      : historyRangeRef.current;
     historyErrorRef.current = undefined;
-    if (resumeSeq === undefined) setNextTo(undefined);
+    if (!keepsHistory) {
+      loadedRef.current = Math.min(loadedRef.current, heldInRange());
+      setNextTo(undefined);
+      nextToRef.current = undefined;
+      cutAtRef.current = NOTHING_CUT;
+      setCutAt(NOTHING_CUT);
+    }
 
     const wsUrl =
       `${wsBaseUrl}/v1/projects/${encodeURIComponent(projectSlug)}` +
@@ -372,11 +467,8 @@ export function useObservabilityStream(
         type: "subscribe",
         stream: stream,
         ...(historyRangeRef.current ? { range: historyRangeRef.current } : {}),
-        ...(resumeSeq !== undefined
-          ? { afterSeq: resumeSeq }
-          : backfill > 0
-            ? { backfill: backfill }
-            : {}),
+        ...(resumeSeq !== undefined ? { afterSeq: resumeSeq } : {}),
+        ...(!keepsHistory && backfill > 0 ? { backfill: backfill } : {}),
         ...(minLevel ? { minLevel: minLevel } : {}),
         ...(sandboxId ? { sandboxId: sandboxId } : {}),
         ...(allSandboxes ? { allSandboxes: true } : {}),
@@ -386,6 +478,7 @@ export function useObservabilityStream(
       socket.send(JSON.stringify(subscribeMsg));
     };
 
+    let newestPageRows = 0;
     socket.onmessage = (event) => {
       if (
         destroyedRef.current ||
@@ -413,7 +506,9 @@ export function useObservabilityStream(
                 key: connKey,
                 seq: msg.seq,
                 at: Date.now(),
-                historyLoaded: resumeSeq !== undefined,
+                historyLoaded: keepsHistory,
+                whole:
+                  resumeSeq === undefined || cursorRef.current?.whole === true,
               };
 
         return;
@@ -421,6 +516,8 @@ export function useObservabilityStream(
 
       if (msg.type === "backfill") {
         const expected = pendingRangeRef.current;
+        const isNewestPage =
+          !traceFetchRef.current && expected === historyRangeRef.current;
         if (!traceFetchRef.current && expected) {
           if (
             (!msg.error || msg.entries.length > 0) &&
@@ -445,29 +542,25 @@ export function useObservabilityStream(
           if (!msg.more) {
             setHistory(msg.error ? "failed" : "loaded");
             historyBusyRef.current = false;
-            if (!msg.error) setNextTo(msg.nextTo);
+            pagedAtRef.current = Date.now();
+            if (!msg.error) {
+              nextToRef.current = msg.nextTo;
+              setNextTo(msg.nextTo);
+            }
             if (cursorRef.current) cursorRef.current.historyLoaded = !msg.error;
           }
           if (msg.error) setError(msg.error);
         }
         flushLive();
-        const loaded = new Set(
-          msg.entries.map((entry) =>
-            "spanId" in entry ? entry.traceId : entryKey(entry),
-          ),
-        );
-        const overlaps = pendingRef.current.filter((entry) =>
-          loaded.has("spanId" in entry ? entry.traceId : entryKey(entry)),
-        );
-        const combined = mergeBackfill(msg.entries, overlaps);
-        // Live frames before the next render must see these rows as loaded.
-        entriesRef.current = mergeBackfill(entriesRef.current, combined);
-        setEntries((prev) => mergeBackfill(prev, combined));
-        pendingRef.current = pendingRef.current.filter(
-          (entry) =>
-            !loaded.has("spanId" in entry ? entry.traceId : entryKey(entry)),
-        );
-        setPending(pendingRef.current);
+        const before = entriesRef.current.length;
+        entriesRef.current = mergeBackfill(entriesRef.current, msg.entries);
+        if (isNewestPage) {
+          newestPageRows += msg.entries.length;
+          loadedRef.current = Math.max(loadedRef.current, newestPageRows);
+        } else loadedRef.current += entriesRef.current.length - before;
+        setEntries(entriesRef.current);
+        if (!msg.more)
+          commitTimerRef.current ??= setTimeout(flushLive, STREAM_COMMIT_MS);
 
         return;
       }
@@ -543,6 +636,7 @@ export function useObservabilityStream(
     connKey,
     closeSocket,
     clearReconnect,
+    heldInRange,
     flushLive,
   ]);
 
@@ -606,6 +700,7 @@ export function useObservabilityStream(
     const socket = socketRef.current;
     if (
       nextTo === undefined ||
+      cutAtRef.current >= shownFrom ||
       !range ||
       !socket ||
       socket.readyState !== WebSocket.OPEN ||
@@ -613,6 +708,11 @@ export function useObservabilityStream(
     )
       return;
     historyBusyRef.current = true;
+    // The end of the list is in use, so all of its range is: none makes way for the ones that come.
+    loadedRef.current = Math.max(
+      loadedRef.current,
+      heldInRange() - MAX_ENTRIES,
+    );
     setHistory("loading");
     setError(null);
     const message: ObservabilityClientMessage = {
@@ -620,7 +720,7 @@ export function useObservabilityStream(
       stream: stream,
       backfill: backfill,
       historyOnly: true,
-      range: { from: range.from, to: nextTo },
+      range: { from: Math.max(range.from, shownFrom), to: nextTo },
       ...(minLevel ? { minLevel: minLevel } : {}),
       ...(allSandboxes ? { allSandboxes: true } : {}),
       ...(agentId ? { agentId: agentId } : {}),
@@ -629,14 +729,17 @@ export function useObservabilityStream(
     pendingRangeRef.current = message.range;
     historyErrorRef.current = undefined;
     socket.send(JSON.stringify(message));
-  }, [nextTo, stream, backfill, minLevel, allSandboxes, agentId, dreams]);
-
-  const showNew = useCallback((): void => {
-    const revealed = pendingRef.current;
-    pendingRef.current = [];
-    setEntries((prev) => mergeBackfill(prev, revealed));
-    setPending([]);
-  }, []);
+  }, [
+    nextTo,
+    stream,
+    backfill,
+    minLevel,
+    allSandboxes,
+    agentId,
+    dreams,
+    shownFrom,
+    heldInRange,
+  ]);
 
   return {
     entries: entries,
@@ -644,14 +747,8 @@ export function useObservabilityStream(
     history: history,
     error: error,
     refresh: refresh,
-    newCount: new Set(
-      pending.map((entry) =>
-        "spanId" in entry ? entry.traceId : entryKey(entry),
-      ),
-    ).size,
-    pending: pending,
-    showNew: showNew,
-    hasOlder: nextTo !== undefined,
+    hasOlder: nextTo !== undefined && nextTo > shownFrom && !isCut,
+    isCut: isCut,
     loadOlder: loadOlder,
     fetchTrace: fetchTrace,
     lookup: lookup,
@@ -687,7 +784,48 @@ export function mergeBackfill<
   return combined;
 }
 
-// Same list as applying the batch one entry at a time in arrival order, capped once at the end.
+/** The newest `limit` rows, whatever is `open`, still going or waiting, and the rest of
+ * each task kept: its first row names it. */
+export function keepNewest<
+  T extends ObservabilityLogEntry | ObservabilitySpanRow,
+>(listed: T[], limit: number, open?: readonly string[]): T[] {
+  if (listed.length <= limit) return listed;
+  const taskOf = tasksByRun(listed);
+  const kept = new Set(open?.map(taskOf));
+  const answered = new Set<string>();
+  const heldFrom = Date.now() - RUNNING_HELD_MS;
+  listed.forEach((entry, index) => {
+    const task = taskOf(runKey(entry));
+    if (index < limit) kept.add(task);
+    if (!("spanId" in entry)) return;
+    if (entry.status === "running" && entry.startTimeMs > heldFrom)
+      kept.add(task);
+    if (!isRootSpanKind(entry.kind)) return;
+    // A run that asked keeps its status after the answer, which is a newer run of the same task,
+    // or of the same conversation for a subagent: each of its runs is a task of its own.
+    const chat = entry.conversationKey ?? entry.traceId;
+    const asked = entry.kind === "subtask" ? chat : task;
+    if (open && WAITING_STATUSES.has(entry.status) && !answered.has(asked))
+      kept.add(task);
+    answered.add(asked);
+    answered.add(chat);
+  });
+
+  return listed.filter(
+    (entry, index) => index < limit || kept.has(taskOf(runKey(entry))),
+  );
+}
+
+/** The run that started this subagent. */
+export function parentTraceOf(span: ObservabilitySpanRow): string | undefined {
+  const parentTraceId = span.attributes?.["parent.trace_id"];
+
+  return span.kind === "subtask" && typeof parentTraceId === "string"
+    ? parentTraceId || undefined
+    : undefined;
+}
+
+// Same list as applying the batch one entry at a time in arrival order.
 export function mergeLive<
   T extends ObservabilityLogEntry | ObservabilitySpanRow,
 >(prev: T[], batch: T[]): T[] {
@@ -705,14 +843,11 @@ export function mergeLive<
     const queued = fresh.get(key);
     fresh.set(key, queued ? preferEntry(queued, entry) : entry);
   }
-  const next = [...fresh.values()]
+
+  return [...fresh.values()]
     .reverse()
     .concat(listed)
     .sort((a, b) => entryTime(b) - entryTime(a));
-
-  const limit = Math.max(MAX_ENTRIES, prev.length);
-
-  return next.length > limit ? next.slice(0, limit) : next;
 }
 
 /** Doubles from 3 s to a minute; null when the close means a new credential is needed. */
@@ -722,7 +857,7 @@ export function reconnectDelay(code: number, attempt: number): number | null {
   return Math.min(RECONNECT_DELAY_MS * 2 ** attempt, RECONNECT_MAX_DELAY_MS);
 }
 
-/** The cursor a reconnect resumes after, or undefined when it must load history again. */
+/** The cursor a connect resumes after, or undefined when it needs the whole replay again. */
 export function resumeSeqFor(
   cursor: ResumeCursor | null,
   key: string,
@@ -731,19 +866,24 @@ export function resumeSeqFor(
 ): string | undefined {
   // DEBUG lines never ride the live relay, so only a backfill brings the new ones.
   return cursor?.key === key &&
-    cursor.historyLoaded &&
+    (cursor.historyLoaded || cursor.whole) &&
     minLevel !== "DEBUG" &&
     now - cursor.at < RESUME_WINDOW_MS
     ? cursor.seq
     : undefined;
 }
 
-function cacheEntries(
-  key: string,
-  entries: (ObservabilityLogEntry | ObservabilitySpanRow)[],
-): void {
+/** The task a run belongs to: a resume shares it with the run that asked. */
+export function taskKey(root: ObservabilitySpanRow): string {
+  const taskId =
+    root.attributes?.["task.root_id"] ?? root.attributes?.["task.id"];
+
+  return typeof taskId === "string" && taskId ? taskId : root.traceId;
+}
+
+function cacheStream(key: string, cached: CachedStream): void {
   STREAM_CACHE.delete(key);
-  STREAM_CACHE.set(key, entries);
+  STREAM_CACHE.set(key, cached);
   while (STREAM_CACHE.size > STREAM_CACHE_MAX_KEYS) {
     const oldest = STREAM_CACHE.keys().next().value;
     if (oldest === undefined) break;
@@ -756,6 +896,54 @@ function failedLookup(
   error: string,
 ): TraceLookup | null {
   return lookup?.loading ? { loading: false, error: error } : lookup;
+}
+
+/** Every row of each task with a row in the range. */
+function rowsOfTasksIn(
+  listed: (ObservabilityLogEntry | ObservabilitySpanRow)[],
+  range: { from: number; to: number },
+): (ObservabilityLogEntry | ObservabilitySpanRow)[] {
+  const taskOf = tasksByRun(listed);
+  const tasks = new Set(
+    listed
+      .filter(
+        (entry) =>
+          entryTime(entry) >= range.from && entryTime(entry) < range.to,
+      )
+      .map((entry) => taskOf(runKey(entry))),
+  );
+
+  return listed.filter((entry) => tasks.has(taskOf(runKey(entry))));
+}
+
+/** Finds the task a run is listed under, as `groupSpans` groups them. */
+function tasksByRun(
+  listed: readonly (ObservabilityLogEntry | ObservabilitySpanRow)[],
+): (run: string) => string {
+  const tasks = new Map<string, string>();
+  const parents = new Map<string, string>();
+  for (const entry of listed) {
+    if (!("spanId" in entry) || !isRootSpanKind(entry.kind)) continue;
+    const parent = parentTraceOf(entry);
+    if (parent) parents.set(entry.traceId, parent);
+    else tasks.set(entry.traceId, taskKey(entry));
+  }
+
+  return (run) => {
+    const path = new Set<string>();
+    let top = run;
+    while (!tasks.has(top) && !path.has(top)) {
+      path.add(top);
+      top = parents.get(top) ?? top;
+    }
+
+    return tasks.get(top) ?? top;
+  };
+}
+
+/** The run a span belongs to; a log line stands alone. */
+function runKey(entry: ObservabilityLogEntry | ObservabilitySpanRow): string {
+  return "spanId" in entry ? entry.traceId : entryKey(entry);
 }
 
 function entryTime(

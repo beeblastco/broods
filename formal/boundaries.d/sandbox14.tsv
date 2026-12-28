@@ -1,7 +1,7 @@
 kind	name	reason
 opaque	RunMicrovmCommand	AWS command token handed unchanged to send.
 opaque	CreateMicrovmAuthTokenCommand	AWS command token handed unchanged to send.
-external	^request\.abortSignal\?\.throwIfAborted$	AbortSignal.throwIfAborted is the platform check of a signal the caller owns; the twin states when it is called.
+external	^request\.(abort|send)Signal\?\.throwIfAborted$	AbortSignal.throwIfAborted is the platform check of a signal the caller owns; the twin states when it is called.
 external	^burstTotals\.safeParse$	zod validates the parsed header as two numbers; the twin checks the parsed JSON it is given and takes the verdict.
 external	^abortSignal\?\.throwIfAborted$	AbortSignal.throwIfAborted is the platform check of a signal the caller owns; the twin states when it is called.
 opaque	GetMicrovmImageCommand	AWS command token handed unchanged to send.
