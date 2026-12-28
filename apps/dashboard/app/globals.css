@@ -4,7 +4,6 @@
 @import "@xyflow/react/dist/style.css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
-@source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -471,6 +470,12 @@ body {
   & :is(ul, ol) {
     list-style-position: outside;
     padding-inline-start: calc(var(--spacing) * 5);
+  }
+  & ul {
+    list-style-type: disc;
+  }
+  & ol {
+    list-style-type: decimal;
   }
 }
 

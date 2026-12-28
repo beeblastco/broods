@@ -65,6 +65,7 @@ export function ProjectRow({
                 type="button"
                 aria-label={`Rename ${name}`}
                 tabIndex={renaming ? -1 : 0}
+                aria-hidden={renaming || undefined}
                 className={cn(
                   "relative cursor-text truncate rounded-sm font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
                   renaming && "pointer-events-none opacity-0",
