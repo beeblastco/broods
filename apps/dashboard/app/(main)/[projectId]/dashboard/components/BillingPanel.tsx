@@ -10,7 +10,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/app/components/ui/dialog";
-import { Skeleton } from "@/app/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -166,13 +165,18 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
   const createCheckoutSession = useAction(api.stripe.createCheckoutSession);
   const createPortalSession = useAction(api.stripe.createPortalSession);
 
+  // Which layout shows, and how wide, hangs on all three: one paint, so nothing moves after it.
+  if (seats === undefined || budget === undefined || extra === undefined) {
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
+  }
+
   const plan: PlanTier = budget?.plan ?? DEFAULT_PLAN;
   // A subscription waiting on a payment is still Pro, held back until paid.
-  const shown: PlanTier = seats?.status ? "pro" : plan;
-  const isOwner = seats?.isOwner === true;
-  // Checkout refuses a live subscription, even past_due; undefined seats are still loading.
+  const shown: PlanTier = seats.status ? "pro" : plan;
+  const isOwner = seats.isOwner;
+  // Checkout refuses a live subscription, even past_due.
   const showUpgrade =
-    seats?.status === null && !isMaxPlan(plan) && budget?.enforced === true;
+    seats.status === null && !isMaxPlan(plan) && budget?.enforced === true;
   const canUpgrade = showUpgrade && isOwner;
   const ownerOnly = showUpgrade ? ownerOnlyNote(seats) : null;
   const proBudget = isOwner ? enforcedProBudget(budget) : null;
@@ -266,7 +270,7 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
         <ProPlan
           budget={proBudget}
           extra={extra}
-          status={seats?.status ?? null}
+          status={seats.status}
           summary={summary}
           usageHref={usageHref}
           actions={actions}
@@ -275,18 +279,14 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
         </ProPlan>
       ) : (
         <Section
-          title={
-            seats?.isOwner === false
-              ? `Plan for ${seats.org.name}`
-              : "Your plan"
-          }
+          title={seats.isOwner ? "Your plan" : `Plan for ${seats.org.name}`}
           description={summary}
         >
           <PlanCard
             budget={budget}
             extra={extra}
             current={shown}
-            status={seats?.status}
+            status={seats.status}
             usageHref={usageHref}
             actions={actions}
           />
@@ -319,9 +319,9 @@ function ProPlan({
   children,
 }: {
   budget: BudgetUsage;
-  extra: ExtraUsage | null | undefined;
+  extra: ExtraUsage | null;
   status: string | null;
-  summary: string | undefined;
+  summary: string;
   usageHref: string;
   actions: React.ReactNode;
   children: React.ReactNode;
@@ -339,9 +339,7 @@ function ProPlan({
             <Badge variant="secondary">{PLAN_CONFIGS.pro.price}</Badge>
             {statusBadge(status)}
           </div>
-          {summary && (
-            <p className="mt-0.5 text-sm text-muted-foreground">{summary}</p>
-          )}
+          <p className="mt-0.5 text-sm text-muted-foreground">{summary}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -382,7 +380,7 @@ function UsageCard({
   usageHref,
 }: {
   budget: BudgetUsage;
-  extra: ExtraUsage | null | undefined;
+  extra: ExtraUsage | null;
   usageHref: string;
 }): React.JSX.Element {
   const priced = extra && extra.state !== "off" ? extra : null;
@@ -545,24 +543,20 @@ function PlanCard({
   usageHref,
   actions,
 }: {
-  budget: BudgetUsage | null | undefined;
-  extra: ExtraUsage | null | undefined;
+  budget: BudgetUsage | null;
+  extra: ExtraUsage | null;
   current: PlanTier;
-  status: string | null | undefined;
+  status: string | null;
   usageHref: string;
   actions: React.ReactNode;
 }): React.JSX.Element | null {
-  // Wait for both, so the current plan is never marked on a guess.
-  if (budget === undefined || status === undefined) {
-    return <Skeleton className="h-164 rounded-2xl sm:h-88" />;
-  }
   if (budget?.enforced === false) return null;
 
   return (
     <div className="overflow-hidden rounded-2xl border border-border bg-card">
       <PlanTable
         current={current}
-        status={status ?? null}
+        status={status}
         ratesEur={extra?.firstMonth ? extra.ratesEur : null}
       />
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-3 py-2.5">
@@ -672,18 +666,18 @@ function PlanActions({
   onUpgrade,
   onPortal,
 }: {
-  seats: OrgSeats | undefined;
+  seats: OrgSeats;
   showUpgrade: boolean;
   checkoutLoading: boolean;
   portalLoading: boolean;
   onUpgrade: () => Promise<void>;
   onPortal: () => Promise<void>;
 }): React.JSX.Element {
-  const owner = seats?.isOwner === true;
+  const owner = seats.isOwner;
 
   return (
     <div className="flex shrink-0 items-center gap-2">
-      {owner && seats?.billing && (
+      {owner && seats.billing && (
         <Button
           size="sm"
           variant="outline"
@@ -749,23 +743,24 @@ function AddSeatButton({ seats }: { seats: OrgSeats }): React.JSX.Element {
 function SeatsSection({
   seats,
 }: {
-  seats: OrgSeats | undefined;
+  seats: OrgSeats;
 }): React.JSX.Element | null {
-  const owner = seats?.enforced === true && seats.isOwner;
+  const owner = seats.enforced && seats.isOwner;
   const holders = useQuery(api.stripe.listSeatHolders, owner ? {} : "skip");
-  if (!seats?.enforced) return null;
+  if (!seats.enforced) return null;
   if (!seats.isOwner) return <YourSeat seats={seats} />;
+  // The list sets this section's height, so it and the bill below show once it is known.
+  if (holders === undefined) return null;
   const { billing, developers, extraSeats, paid } = seats;
   if (!billing && developers === 0) return null;
   const canAdd = paid && seats.seatsToAdd > 0;
-  const rows = holders ?? [];
 
   return (
     <>
       <Section title="Developer seats" description={seatsDescription(seats)}>
-        {(rows.length > 0 || canAdd) && (
+        {(holders.length > 0 || canAdd) && (
           <div className="overflow-hidden rounded-2xl border border-border bg-card">
-            {rows.length > 0 && (
+            {holders.length > 0 && (
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -774,7 +769,7 @@ function SeatsSection({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {rows.map((holder) => (
+                  {holders.map((holder) => (
                     <TableRow key={holder.id}>
                       <TableCell>{holder.name}</TableCell>
                       <TableCell>
@@ -1016,16 +1011,16 @@ function statusBadge(status: string | null): React.JSX.Element | null {
 // success=true after the subscription later fails. `costInTable` is the Pro owner's
 // usage table, which already says what being over the included amounts costs.
 function pickNotice(
-  budget: BudgetUsage | null | undefined,
-  seats: OrgSeats | undefined,
+  budget: BudgetUsage | null,
+  seats: OrgSeats,
   canUpgrade: boolean,
   ownerOnly: string | null,
   plan: PlanTier,
   checkoutReturned: boolean,
-  extra: ExtraUsage | null | undefined,
+  extra: ExtraUsage | null,
   costInTable: boolean,
 ): Notice | null {
-  const { status, billing } = seats ?? { status: null, billing: null };
+  const { status, billing } = seats;
   if (PAYMENT_DUE_STATUSES.has(status)) {
     return {
       tone: "destructive",
@@ -1045,8 +1040,7 @@ function pickNotice(
           actionLabel: "Add card",
         }
       : null;
-  const overage =
-    extra && seats ? extraUsageNotice(extra, budget, seats) : null;
+  const overage = extra ? extraUsageNotice(extra, budget, seats) : null;
   if (overage?.tone === "info" && costInTable) return trial;
   if (overage) {
     return {
@@ -1125,29 +1119,27 @@ function alsoInPro(): string {
 }
 
 // A Pro plan's owner sees usage and cost in one table; everyone else the plan comparison.
-function enforcedProBudget(
-  budget: BudgetUsage | null | undefined,
-): BudgetUsage | null {
+function enforcedProBudget(budget: BudgetUsage | null): BudgetUsage | null {
   return budget?.enforced && isMaxPlan(budget.plan) ? budget : null;
 }
 
-function ownerOnlyNote(seats: OrgSeats | undefined): string | null {
-  if (!seats || seats.isOwner) return null;
+function ownerOnlyNote(seats: OrgSeats): string | null {
+  if (seats.isOwner) return null;
 
   return `Only ${seats.ownerName}, the owner, can upgrade ${seats.org.name}. You are not charged.`;
 }
 
 function planDetail(
   budget: BudgetUsage | null,
-  seats: OrgSeats | undefined,
+  seats: OrgSeats,
   plan: PlanTier,
 ): string | null {
-  if (seats && !seats.isOwner) {
+  if (!seats.isOwner) {
     return `This organization runs on ${seats.ownerName}'s ${PLAN_CONFIGS[plan].label} plan. You are not charged.`;
   }
-  const billing = seats?.billing;
+  const billing = seats.billing;
   if (billing) {
-    if (!seats?.paid) return "On hold until Stripe has the payment.";
+    if (!seats.paid) return "On hold until Stripe has the payment.";
     const day = formatDay(billing.currentPeriodEnd * 1000);
     const when =
       billing.status === "trialing"
@@ -1159,26 +1151,22 @@ function planDetail(
     return `${when} ${day}.`;
   }
   if (!budget) return null;
-  const reset = `Resets ${billingReset(budget.month)}.`;
-  if (!seats) return reset;
   const who = seats.members === 1 ? "Just you" : `${seats.members} members`;
 
-  return `${reset} ${who} in this organization.`;
+  return `Resets ${billingReset(budget.month)}. ${who} in this organization.`;
 }
 
-// Nothing until budget and seats are known, so the line never swaps under the reader.
 function planSummary(
-  budget: BudgetUsage | null | undefined,
-  seats: OrgSeats | undefined,
+  budget: BudgetUsage | null,
+  seats: OrgSeats,
   plan: PlanTier,
-): string | undefined {
-  if (budget === undefined || seats === undefined) return undefined;
+): string {
   if (budget?.enforced === false) {
     return "Your own install. Every feature, no limits.";
   }
   const note =
     (budget ? poolNote(budget) : null) ??
-    (seats?.isOwner && seats.billing
+    (seats.isOwner && seats.billing
       ? "Covers every organization you own."
       : null);
 
