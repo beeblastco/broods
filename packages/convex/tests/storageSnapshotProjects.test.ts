@@ -179,14 +179,15 @@ test("a file server that does not answer leaves out only what the disks hold, an
   const accountIds = await t.run(async (ctx) => {
     const ids: Id<"accounts">[] = [];
     for (const name of ["first", "second"]) {
+      const orgId = await ctx.db.insert("orgs", {
+        name: name,
+        slug: name,
+        ownerAuthId: `auth_${name}`,
+        plan: "pro",
+        createdAt: NOW,
+      });
       const accountId = await ctx.db.insert("accounts", {
-        orgId: await ctx.db.insert("orgs", {
-          name: name,
-          slug: name,
-          ownerAuthId: `auth_${name}`,
-          plan: "pro",
-          createdAt: NOW,
-        }),
+        orgId: orgId,
         username: name,
         secretHash: name,
         status: "active" as const,
@@ -195,6 +196,13 @@ test("a file server that does not answer leaves out only what the disks hold, an
       });
       await ctx.db.insert("workspaceConfigs", {
         accountId: accountId,
+        projectId: await ctx.db.insert("projects", {
+          authId: `auth_${name}`,
+          orgId: orgId,
+          name: name,
+          slug: name,
+          updatedAt: NOW,
+        }),
         name: name,
         config: {},
         createdAt: NOW,
@@ -212,8 +220,11 @@ test("a file server that does not answer leaves out only what the disks hold, an
   ).rejects.toThrow("FILE_SYSTEM_URL");
   await t.finishAllScheduledFunctions(vi.runAllTimers);
 
-  const meters = await t.run(
-    async (ctx) => await ctx.db.query("usageMeters").collect(),
-  );
+  const { meters, days } = await t.run(async (ctx) => ({
+    meters: await ctx.db.query("usageMeters").collect(),
+    days: await ctx.db.query("usageProjectDays").collect(),
+  }));
   expect(meters.map(({ storageGb }) => storageGb)).toEqual([2, 2]);
+  // Unknown is not 0 GB.
+  expect(days).toEqual([]);
 });

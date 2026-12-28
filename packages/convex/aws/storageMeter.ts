@@ -54,15 +54,15 @@ export const snapshotAll = internalAction({
       for (const accountId of result.page) {
         const workspaces: Infer<typeof workspaceDisks>[] = [];
         for (const workspace of await billedWorkspaces(ctx, accountId)) {
-          if (!held) {
+          if (!held && !failure) {
             try {
               held = await bytesByNamespace();
             } catch (error) {
               // The rest is still metered: a day that is missed is never billed.
               failure = error;
-              held = new Map();
             }
           }
+          if (!held) break;
           workspaces.push({
             ...workspace,
             bytes:
