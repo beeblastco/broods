@@ -157,7 +157,9 @@ theorem sweep_goes (s : State) (id : Nat) (c : Cleanup) (net : Net) (disks : c.n
       · exact close_goes s id c _
   · split
     · exact close_goes s id c _
-    · exact sweepObjects_goes s id c c id_
+    · split
+      · exact close_goes s id c _
+      · exact sweepObjects_goes s id c c id_
 
 /-- The look: it goes on only while no message came since the end. -/
 theorem look_goes (s : State) (id : Nat) (c : Cleanup) (net : Net) (mark : c.next = .mark) :

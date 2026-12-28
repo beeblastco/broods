@@ -169,3 +169,51 @@ test("bills each project its own workspaces and the account everything, listing 
   expect(byProject.get(seeded.sales)?.storageGb).toBe(0);
   expect(days).toHaveLength(2);
 });
+
+test("a file server that does not answer leaves out only what the disks hold, and the run fails", async () => {
+  vi.useFakeTimers({ now: NOW });
+  vi.stubEnv("FILESYSTEM_BUCKET_NAME", "fs");
+  vi.stubEnv("SKILLS_BUCKET_NAME", "skills");
+  vi.stubEnv("FILE_SYSTEM_URL", undefined);
+  const t = convexTest(schema, modules);
+  const accountIds = await t.run(async (ctx) => {
+    const ids: Id<"accounts">[] = [];
+    for (const name of ["first", "second"]) {
+      const accountId = await ctx.db.insert("accounts", {
+        orgId: await ctx.db.insert("orgs", {
+          name: name,
+          slug: name,
+          ownerAuthId: `auth_${name}`,
+          plan: "pro",
+          createdAt: NOW,
+        }),
+        username: name,
+        secretHash: name,
+        status: "active" as const,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      await ctx.db.insert("workspaceConfigs", {
+        accountId: accountId,
+        name: name,
+        config: {},
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      ids.push(accountId);
+    }
+
+    return ids;
+  });
+  for (const id of accountIds) stored.set(`skills/${id}/`, 2 * GB);
+
+  await expect(
+    t.action(internal.aws.storageMeter.snapshotAll, {}),
+  ).rejects.toThrow("FILE_SYSTEM_URL");
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+  const meters = await t.run(
+    async (ctx) => await ctx.db.query("usageMeters").collect(),
+  );
+  expect(meters.map(({ storageGb }) => storageGb)).toEqual([2, 2]);
+});

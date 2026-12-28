@@ -662,7 +662,9 @@ def sweep (R : Rules) (s : State) (id : Nat) (c : Cleanup) (net : Net) : State Ã
     else if (s.disk c.folder).isSome then sweepAgain s id c
     else s.close id (.cleaned id)
   | .trash =>
-    if net = .lost || net = .late then s.close id (.cleanupFailed id) else sweepObjects R s id c
+    if net = .lost || net = .late then s.close id (.cleanupFailed id)
+    else if R.asksAgain && c.reopened.isSome then s.close id (.cleanupLeft id)
+    else sweepObjects R s id c
 
 /-- `verify` and `deleteSource` up to the reports: none when a disk cannot be verified yet. -/
 def reports (s : State) : Option (List Bool) :=

@@ -9,6 +9,7 @@ import { deleteAccountRuntimeData } from "../src/accounts/cleanup.ts";
 import { fileSystemDiskToken } from "../src/harness/sandbox/file-system-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import * as log from "../src/shared/log.ts";
+import * as sandboxes from "../src/shared/sandbox-cleanup.ts";
 import type { WorkspaceStorageConfig } from "../src/shared/domain/workspace-config.ts";
 import {
   deleteLegacyFiles,
@@ -221,6 +222,28 @@ test("a closed issue whose old files cannot be deleted keeps its disk as it was,
   expect(
     fileSystem.bucket.size + fileSystem.disks.size + fileSystem.trash.size,
   ).toBe(0);
+});
+
+test("a message that reopens an issue while its sandboxes are released keeps the issue's old files", async () => {
+  spyOn(log, "logWarn").mockImplementation((): void => {});
+  await startLegacyImport();
+  let latest = 1;
+  const closing = closeIssue(undefined, (): number => latest);
+  const old = `${closing.namespace}/plan.md`;
+  fileSystem.bucket.set(old, bytes("old"));
+  const release = spyOn(sandboxes, "releaseReservedSandboxes");
+  release.mockImplementationOnce(async (): Promise<number> => {
+    latest = 2;
+    await (await fileSystemDisk(closing.namespace)).create();
+
+    return 0;
+  });
+
+  await closing.run();
+
+  expect(release).toHaveBeenCalledTimes(1);
+  expect([...fileSystem.bucket.keys()]).toEqual([old]);
+  expect(fileSystem.disks.size).toBe(1);
 });
 
 test("an account delete that cannot delete an old file fails, keeps every disk and row, and can be repeated", async () => {

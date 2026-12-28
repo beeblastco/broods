@@ -47,6 +47,8 @@ let failWrites = Infinity;
 let failIndex = false;
 // Set, every chat came over GitHub, whose issues each have their own folder.
 let isolation: "conversation" | undefined;
+// The workspace is in the trash or purged.
+let isDeleted = false;
 
 await mock.module("ai", () => ({
   ...actualAi,
@@ -200,6 +202,7 @@ beforeEach((): void => {
   failWrites = Infinity;
   failIndex = false;
   isolation = undefined;
+  isDeleted = false;
   answer = (): string => "{}";
   setStorageForTests({
     dreams: {
@@ -232,9 +235,10 @@ beforeEach((): void => {
     },
     taskUsage: { record: async (): Promise<void> => {} },
     workspaceConfigs: {
-      getById: async (): Promise<unknown> => ({
-        config: { storage: { provider: "s3" }, isolation: isolation },
-      }),
+      getById: async (): Promise<unknown> =>
+        isDeleted
+          ? null
+          : { config: { storage: { provider: "s3" }, isolation: isolation } },
     },
   } as unknown as Storage);
 });
@@ -698,6 +702,30 @@ describe("undo of a memory the dream added", () => {
     await undo();
     expect(held("MEMORY.md")).toBe(rewritten);
   });
+});
+
+it("makes no disk for a workspace that is deleted while the model works on its first memory", async () => {
+  answer = (): string => {
+    isDeleted = true;
+
+    return JSON.stringify({
+      save: [
+        {
+          title: "Returns",
+          description: "30 days",
+          type: "project",
+          content: "Returns take 30 days.",
+          note: "Learned the return window.",
+        },
+      ],
+    });
+  };
+
+  const outcome = await dream([chat("a", [["user", "Returns take 30 days."]])]);
+
+  expect(prompts).toHaveLength(1);
+  expect(outcome).toMatchObject({ status: "completed", changes: [] });
+  expect(fake.disks.size).toBe(0);
 });
 
 describe("a closed conversation's folder", () => {

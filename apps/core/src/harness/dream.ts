@@ -647,7 +647,7 @@ export function chatTranscript(
 async function dreamFolder(
   { chats, workspace }: MemoryFolder,
   ask: Ask,
-  dreamId: string,
+  { accountId, dreamId }: Dream,
   changes: DreamChanges,
   redact: Redact,
 ): Promise<string> {
@@ -687,9 +687,14 @@ async function dreamFolder(
     `Today is ${today}.\n\n${memoryText}\n\n<recent>\n${evidence}\n</recent>`,
   );
 
-  // Again, as the model may have taken minutes: the conversation may have opened a new folder.
+  // Again, as the model may have taken minutes: the conversation may have opened a new folder, or
+  // the workspace may be deleted, whose disk a save would make again.
   let identity = await identityOf(namespace);
-  if (begunOn && identity !== begunOn) {
+  const isLive = await getStorage().workspaceConfigs.getById(
+    accountId,
+    workspace.workspaceId,
+  );
+  if (!isLive || (begunOn && identity !== begunOn)) {
     logSkipped(namespace);
 
     return "";
@@ -1169,13 +1174,7 @@ async function rewriteFolders(
 
         return await call(step, prompt);
       };
-      const topic = await dreamFolder(
-        folder,
-        ask,
-        dream.dreamId,
-        changes,
-        redact,
-      );
+      const topic = await dreamFolder(folder, ask, dream, changes, redact);
       if (changes.length > changesBefore) subject ||= topic;
       chatsRead += folder.chats.length;
     } catch (cause) {

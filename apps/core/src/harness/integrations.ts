@@ -1960,8 +1960,17 @@ async function deleteClosedFolder(
       accountId,
       await accountReservationKeys(accountId, namespace),
     );
-    // Before the disk: while one is left, a new disk would show it again.
-    if (!storage?.bucket) deleted += await deleteLegacyFiles(namespace);
+    if (!storage?.bucket) {
+      // Again, as the release takes a while: a disk made since reads its files from these objects.
+      if (await isReopened())
+        return {
+          deleted: deleted,
+          released: released,
+          kept: "it is used again",
+        };
+      // Before the disk: while one is left, a new disk would show it again.
+      deleted += await deleteLegacyFiles(namespace);
+    }
     // A purge, as a conversation that opens again gets an empty disk and not one in the trash.
     const isGone = mark
       ? (await disk.destroy({

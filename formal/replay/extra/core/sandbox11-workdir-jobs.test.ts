@@ -67,7 +67,15 @@ async function fakeFetch(
   if (method === "GET") {
     return getStatus < 300
       ? reply(sandboxObject(path.split("/").pop() ?? "", getState))
-      : reply({ error: { code: "x", message: "lookup failed" } }, getStatus);
+      : reply(
+          {
+            error: {
+              code: getStatus === 404 ? "not_found" : "x",
+              message: "lookup failed",
+            },
+          },
+          getStatus,
+        );
   }
   if (method === "POST" && path.endsWith("/exec")) {
     execBodies.push(

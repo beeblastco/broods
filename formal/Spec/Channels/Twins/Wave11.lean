@@ -66,7 +66,7 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
       [base, toJson "conversation",
        Json.mkObj [("channelName", channelName), ("channelScopeKey", channelScopeKey),
          ("conversationKey", scopedKey), ("partition", partition)]]
-    Prog.drain (fun _ _ => do let _ ← Prog.effect "lastMessageOf" [accountId, conversationKey]) closePasses
+    Prog.drain (fun _ _ => do let _ ← Prog.effect "lastMessageOf" [accountId, conversationKey]) (2 * closePasses)
     match ← Prog.attempt "deleteClosedFolder" [accountId, isolated, record, arrivedAt,
         Json.mkObj [("$fn", toJson "isReopened")]] with
     | .ok _ => pure ()
@@ -121,6 +121,8 @@ private def deleteClosedFolder (call : Json) : Prog Json := do
     let keys ← Prog.effect "accountReservationKeys" [accountId, ns]
     released := released + number (← Prog.effect "releaseReservedSandboxes" [accountId, keys])
     if !own then
+      if (← Prog.effect "isReopened" []) == .bool true then
+        return answer deleted released [("kept", toJson "it is used again")]
       deleted := deleted + number (← Prog.effect "deleteLegacyFiles" [ns])
     let isGone ← if mark == .null then (· == .null) <$> Prog.effect "disk.mark" [] else
       (· != toJson "overtaken") <$> Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true),

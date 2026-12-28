@@ -147,9 +147,9 @@ export const suite: Suite = {
     {
       name: "an ended conversation loses its disk before its old files",
       file: INTEGRATIONS,
-      find: "    if (!storage?.bucket) deleted += await deleteLegacyFiles(namespace);\n",
+      find: "      deleted += await deleteLegacyFiles(namespace);\n",
       replace:
-        "    await disk.destroy({ purge: true });\n    if (!storage?.bucket) deleted += await deleteLegacyFiles(namespace);\n",
+        "      await disk.destroy({ purge: true });\n      deleted += await deleteLegacyFiles(namespace);\n",
     },
     {
       name: "an ended conversation loses its disk though old files are left",
@@ -181,6 +181,12 @@ export const suite: Suite = {
       file: INTEGRATIONS,
       find: "const kept = (await isReopened())",
       replace: "const kept = pass < 0 && (await isReopened())",
+    },
+    {
+      name: "nobody asks for a new message before the old files go",
+      file: INTEGRATIONS,
+      find: "      if (await isReopened())\n",
+      replace: "      if (pass < 0 && (await isReopened()))\n",
     },
     {
       name: "a message is looked for before the disk's state is read",

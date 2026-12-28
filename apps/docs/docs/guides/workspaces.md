@@ -372,7 +372,7 @@ export const noaa = defineWorkspace({
 
 ### When another tool changes the same file
 
-A change made in the bucket and one made in the workspace at about the same time can cost you one of the two. Before it writes, the file server asks the store to check that the object is still the one it saw, and not every store can: AWS S3 and Azure check every write, R2 all but deletes, Google Cloud Storage all but files over 64 MiB, which go up in parts, and other S3-compatible stores such as MinIO none. Turn on versioning in the bucket to keep both.
+A change made in the bucket and one made in the workspace at about the same time can cost you one of the two. Before it writes, the file server asks the store to check that the object is still the one it saw, and not every store can: AWS S3 and Azure check every write, R2 all but deletes, Google Cloud Storage all but files over 64 MiB, which go up in parts, and other S3-compatible stores such as MinIO none, nor Google Cloud Storage when you connect it as `s3`. Turn on versioning in the bucket to keep both.
 
 ### What stays on one side
 

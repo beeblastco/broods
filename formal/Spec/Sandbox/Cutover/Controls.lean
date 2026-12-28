@@ -165,6 +165,14 @@ theorem asked_once_loses_a_reopened_file :
     newFiles {} trace = some [[.name 8], [.name 7]] ∧ said {} during trace = [.answered 0 [] [plan] [], .cleanupLeft 0] ∧
       newFiles { asksAgain := false } trace = none := by decide
 
+/-- The conversation had no disk yet, and a message makes one over its old file after the cleanup's look.
+Only asking again before the old objects go keeps the file that disk still reads from them. -/
+theorem asked_once_loses_an_old_file :
+    let trace := [.cleanup 0 (some []), .sweep 0 .ok, .message []] ++ whole .core .mount 4 ++
+      List.replicate 4 (.sweep 0 .ok)
+    (after {} during trace).bucket.map (·.key) = [plan, notes] ∧
+      plan ∉ (after { asksAgain := false } during trace).bucket.map (·.key) := by decide
+
 /-- Another cleanup deletes the disk, and the conversation makes it again with as many writes. -/
 def madeAgain : List Input :=
   List.replicate 4 (.sweep 1 .ok) ++ [.message []] ++ whole .core .mount 4 ++ [.edit [] [.name 8] false]
