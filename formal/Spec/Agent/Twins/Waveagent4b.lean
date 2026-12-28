@@ -806,6 +806,15 @@ private def turnEnvironment (session sandbox compute runtime : Json) (shared : B
        ("state", toJson "running"), ("shared", toJson shared), ("neighbours", neighbours)]]
   Prog.effect "session.environmentText" [lines]
 
+/-- Why the lease was lost while the machine opened. The open itself only asks, by `throwIfLost`. -/
+private def lostWhileOpening : Nat → Option Json → Prog (Option Json)
+  | 0, lost => pure lost
+  | limit + 1, lost =>
+    .input fun
+      | none => pure lost
+      | some ("throwIfLost", _) => lostWhileOpening limit lost
+      | some (_, args) => lostWhileOpening limit (some (Twin.arg args 0))
+
 /-- `prepareHarnessTurn` -/
 def prepareHarnessTurn (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
@@ -856,8 +865,7 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let signal := Json.mkObj [("$signal", toJson false)]
   let stop ← Prog.effect "startHarnessLeaseMonitor"
     [session, signal, field options "stopMessage", Json.mkObj [("$fn", toJson "")]]
-  let lost ← (.input fun entered => pure (entered.map fun (_, args) => Twin.arg args 0) :
-    Prog (Option Json))
+  let lost ← lostWhileOpening 8 none
   let opened ← Prog.attempt "options .openSession"
     [objDefined
       [("abortSignal", signal), ("agent", field runtime "agent"), ("machine", machine),
