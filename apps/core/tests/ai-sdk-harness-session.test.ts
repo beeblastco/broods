@@ -928,7 +928,6 @@ describe("prepareHarnessTurn", () => {
     } as never;
   }
 
-  // A turn of a conversation whose stored session has an unfinished turn.
   function asks(id: string): ModelMessage {
     return {
       role: "assistant",
@@ -990,6 +989,7 @@ describe("prepareHarnessTurn", () => {
     }
   }
 
+  // A turn of a conversation whose stored session has an unfinished turn.
   function storedTurn(
     type: "codex" | "deepagents" | "opencode",
     resumeState: StoredHarnessSession["resumeState"] = RESUME_STATE,

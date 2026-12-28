@@ -2216,6 +2216,8 @@ describe("auto-compaction after a turn", () => {
       }),
     ]);
     const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const { isCompactionSummaryMessage } =
+      await import("../src/harness/compaction.ts");
     const mutate = spyOn(runtime, "mutate").mockResolvedValue(null);
     try {
       const session = await newSession({
@@ -2226,6 +2228,12 @@ describe("auto-compaction after a turn", () => {
       expect(await session.compactConversation("")).toMatchObject({
         modelCalls: 1,
       });
+      const written = mutate.mock.calls.flatMap(([name, args]) =>
+        name === "appendConversationEvent" && "events" in args
+          ? args.events.map(({ event }) => event.message)
+          : [],
+      );
+      expect(written.map(isCompactionSummaryMessage)).toEqual([true]);
     } finally {
       mutate.mockRestore();
       history.restore();
