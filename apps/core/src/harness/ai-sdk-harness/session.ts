@@ -61,7 +61,7 @@ const TOOL_MISSING = /cannot continue turn because tool .* is no longer/;
 const TOOL_MISSING_TEXT =
   "A tool this conversation was using is not available. Send a message to start over. If the tool comes back, you can also send your answer again.";
 const TURN_LOST_TEXT =
-  "The last turn was interrupted and cannot go on. Your files are still there, but the agent no longer remembers this conversation. Send any message to continue; your last one is included.";
+  "The last turn was ended and cannot go on. Your files are still there, but the agent starts over and knows at most a summary of this conversation. Send any message to continue; your last one is included.";
 export const MID_TURN_STEERING_UNSUPPORTED = new Set<AiSdkHarnessType>();
 
 export interface HarnessReservationOptions {
@@ -336,15 +336,14 @@ export async function prepareHarnessTurn(
   });
   const machine = `${compute.provider}:${runtime.reservationKey}`;
   const isNewMessage = turnContext.messages.at(-1)?.role === "user";
-  // Harness-v1 takes no message while an approval waits. The machine is not opened for it.
-  // One nobody can answer any more ends below, as a cut off turn.
-  if (
-    isNewMessage &&
+  const canStillAnswer =
     stored?.machine === machine &&
     stored.resumeState?.continueFrom?.pendingToolApprovals?.some((approval) =>
       turnContext.openApprovalIds?.includes(approval.approvalId),
-    )
-  ) {
+    );
+  // Harness-v1 takes no message while an approval waits. The machine is not opened for it.
+  // One nobody can answer any more ends below, as a cut off turn.
+  if (isNewMessage && canStillAnswer) {
     throw new Error(APPROVAL_FIRST_TEXT);
   }
   options.onOccupied(
@@ -389,7 +388,9 @@ export async function prepareHarnessTurn(
   if (lostDuringOpen) {
     options.abortController.abort(lostDuringOpen.reason);
   }
-  const dispose = async (): Promise<void> => {
+  // Untouched: this turn sent the bridge nothing, so a Deep Agents bridge, which alone holds the
+  // chat, stays up.
+  const dispose = async (untouched = false): Promise<void> => {
     stopLeaseMonitor();
     // The row of another machine stays: a turn can still wait there.
     if (!stored || stored.machine !== machine) {
@@ -410,7 +411,7 @@ export async function prepareHarnessTurn(
           machine: machine,
           reservationKey: reservationKey,
           settled: false,
-          successful: false,
+          successful: untouched,
           type: harnessType,
         });
     } catch (error) {
@@ -444,8 +445,8 @@ export async function prepareHarnessTurn(
     !("runId" in nativeSession) &&
     !(nativeSession.hasUnfinishedTurn() && asksApproval(turnContext.messages))
   ) {
-    await dispose();
-    throw new Error(NOTHING_WAITS_TEXT);
+    await dispose(true);
+    throw new Error(canStillAnswer ? APPROVAL_FIRST_TEXT : NOTHING_WAITS_TEXT);
   }
   let environment: string;
   try {
@@ -461,7 +462,7 @@ export async function prepareHarnessTurn(
       }),
     );
   } catch (error) {
-    await dispose();
+    await dispose(true);
     throw error;
   }
 

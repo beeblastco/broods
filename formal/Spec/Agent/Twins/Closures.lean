@@ -520,7 +520,7 @@ private def leaseMonitorStop (call : Json) : Prog Json := do
 
 /-- `dispose` of `prepareHarnessTurn`: stops the lease monitor, then destroys a new session. One the
 conversation had stored on this machine is parked, or on harness-v2 only stopped, and a failure of
-that is logged. -/
+that is logged. Its argument says that the bridge got nothing from this turn. -/
 private def harnessDispose (call : Json) : Prog Json := do
   let harnessSession := Twin.moduleValue call "harnessSession"
   let _ ← Prog.effect "stopLeaseMonitor"
@@ -533,7 +533,7 @@ private def harnessDispose (call : Json) : Prog Json := do
     ("broodsSession", Twin.moduleValue call "session"), ("isStored", toJson true),
     ("machine", Twin.moduleValue call "machine"),
     ("reservationKey", Twin.moduleValue call "reservationKey"),
-    ("settled", toJson false), ("successful", toJson false),
+    ("settled", toJson false), ("successful", toJson (truthy (Twin.callArg call 0))),
     ("type", Twin.moduleValue call "harnessType")]
   let outcome ←
     if undef (field (field harnessSession "nativeSession") "runId") then

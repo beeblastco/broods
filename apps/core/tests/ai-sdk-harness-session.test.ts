@@ -21,6 +21,8 @@ const RESUME_STATE = {
   specificationVersion: "harness-v1",
   data: { threadId: "thread-1" },
 } as const;
+// What a detach returns: the address of the bridge that stays up.
+const ATTACH_STATE = { ...RESUME_STATE, data: { bridge: { port: 4321 } } };
 const CHECKPOINT: HarnessCheckpoint = {
   openApprovals: ["approval-1"],
   state: { runId: "run-1", data: "log" } as never,
@@ -534,13 +536,16 @@ describe("prepareHarnessTurn", () => {
 
   const message = { role: "user" as const, content: "and?" };
 
-  it("refuses a new message while a harness-v1 approval can be answered, and still takes the answer", async () => {
-    const { native, open, options, save } = storedTurn("opencode", {
-      ...RESUME_STATE,
-      continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
-    } as never);
-    const message = { role: "user" as const, content: "never mind" };
+  const waitingState = {
+    ...RESUME_STATE,
+    continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
+  } as never;
 
+  it("refuses a new message while a harness-v1 approval can be answered, and still takes the answer", async () => {
+    const { native, open, options, save } = storedTurn(
+      "opencode",
+      waitingState,
+    );
     options.turnContext.openApprovalIds = ["approval-1"];
     options.turnContext.messages = [message];
     await expect(prepareHarnessTurn(options)).rejects.toThrow(
@@ -550,23 +555,24 @@ describe("prepareHarnessTurn", () => {
     expect(save).not.toHaveBeenCalled();
 
     options.turnContext.messages = [request, message, answer];
-    await prepareHarnessTurn(options);
+    const turn = await prepareHarnessTurn(options);
+    turn.stopLeaseMonitor();
     expect(open).toHaveBeenCalledTimes(1);
     expect(native.destroy).not.toHaveBeenCalled();
+  });
 
-    // On another machine the session starts again, so nothing waits there.
+  it("takes a new message on another machine, where no approval waits", async () => {
+    const { native, open, options } = storedTurn("opencode", waitingState);
+    options.turnContext.openApprovalIds = ["approval-1"];
     options.turnContext.messages = [message];
     options.createAgent = () =>
       ({ agent: {}, reservationKey: "other-key" }) as never;
     native.hasUnfinishedTurn = (): boolean => false;
-    await prepareHarnessTurn(options);
-    expect(open).toHaveBeenCalledTimes(2);
-  });
 
-  const waitingState = {
-    ...RESUME_STATE,
-    continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
-  } as never;
+    const turn = await prepareHarnessTurn(options);
+    turn.stopLeaseMonitor();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     ["a cut off turn", RESUME_STATE, undefined],
@@ -583,7 +589,7 @@ describe("prepareHarnessTurn", () => {
       options.turnContext.openApprovalIds = openApprovalIds;
 
       await expect(prepareHarnessTurn(options)).rejects.toThrow(
-        "The last turn was interrupted and cannot go on.",
+        "The last turn was ended and cannot go on.",
       );
       expect(native.destroy).toHaveBeenCalledTimes(1);
       expect(machine.stop).toHaveBeenCalledTimes(1);
@@ -618,10 +624,11 @@ describe("prepareHarnessTurn", () => {
       options.turnContext.messages = messages;
       options.turnContext.openApprovalIds = ["approval-1"];
 
-      const ended = await prepareHarnessTurn(options).then(
-        (): string => "started",
-        String,
-      );
+      const ended = await prepareHarnessTurn(options).then((turn): string => {
+        turn.stopLeaseMonitor();
+
+        return "started";
+      }, String);
       expect(ended).toContain(outcome);
       expect(steering).toHaveBeenCalledTimes(
         resumeState === waitingState ? 0 : 1,
@@ -647,6 +654,33 @@ describe("prepareHarnessTurn", () => {
     },
   );
 
+  it("keeps the bridge of a deepagents chat when an answer finds nothing waiting", async () => {
+    const { machine, native, options, save } = storedTurn("deepagents");
+    native.hasUnfinishedTurn = (): boolean => false;
+    options.turnContext.messages = [request, answer];
+
+    await expect(prepareHarnessTurn(options)).rejects.toThrow(
+      "Nothing is waiting for an answer any more.",
+    );
+    expect(native.detach).toHaveBeenCalledTimes(1);
+    expect(native.stop).not.toHaveBeenCalled();
+    expect(machine.stop).not.toHaveBeenCalled();
+    expect(save.mock.calls).toMatchObject([
+      [{ sessionId: "native-session", resumeState: ATTACH_STATE }],
+    ]);
+  });
+
+  it("names the approval that waits when an answer has another id", async () => {
+    const { native, options } = storedTurn("opencode", waitingState);
+    options.turnContext.openApprovalIds = ["approval-1"];
+    options.turnContext.messages = [answer];
+
+    await expect(prepareHarnessTurn(options)).rejects.toThrow(
+      "An approval is still waiting.",
+    );
+    expect(native.destroy).not.toHaveBeenCalled();
+  });
+
   it("replaces the row of a released machine when an answer finds nothing waiting", async () => {
     const { machine, native, options, save } = storedTurn(
       "opencode",
@@ -655,7 +689,7 @@ describe("prepareHarnessTurn", () => {
     // The open found the machine gone and started this session on a new one, under the same key.
     native.sessionId = "fresh-session";
     native.hasUnfinishedTurn = (): boolean => false;
-    native.stop = async () => RESUME_STATE;
+    native.stop = mock(async () => RESUME_STATE);
     options.turnContext.messages = [request, answer];
 
     await expect(prepareHarnessTurn(options)).rejects.toThrow(
@@ -856,16 +890,16 @@ describe("prepareHarnessTurn", () => {
 
   // A turn of a conversation whose stored session has an unfinished turn.
   function storedTurn(
-    type: "codex" | "opencode",
+    type: "codex" | "deepagents" | "opencode",
     resumeState: StoredHarnessSession["resumeState"] = RESUME_STATE,
   ) {
     const native = {
       sessionId: "native-session",
       ...(type === "codex" ? { runId: "run-1" } : {}),
       destroy: mock(async (): Promise<void> => {}),
-      detach: mock(async (): Promise<void> => {}),
+      detach: mock(async () => ATTACH_STATE),
       hasUnfinishedTurn: (): boolean => true,
-      stop: async () => resumeState,
+      stop: mock(async () => resumeState),
     };
     const machine = {
       destroy: mock(async (): Promise<void> => {}),

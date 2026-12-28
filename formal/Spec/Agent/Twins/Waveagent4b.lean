@@ -855,9 +855,11 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let isNewMessage := field newest "role" == toJson "user"
   let waiting := field (field (field storedSession "resumeState") "continueFrom") "pendingToolApprovals"
   let answerable := items (field (field options "turnContext") "openApprovalIds")
-  if isNewMessage && truthy storedSession && field storedSession "machine" == machine &&
-      (items waiting).any (fun approval => answerable.contains (field approval "approvalId")) then
-    return ← Prog.throwError "Error" "An approval is still waiting. Approve or deny it first and then send your message again. If you cannot, send /compact to give it up."
+  let canStillAnswer := truthy storedSession && field storedSession "machine" == machine &&
+    (items waiting).any (fun approval => answerable.contains (field approval "approvalId"))
+  let approvalFirst := "An approval is still waiting. Approve or deny it first and then send your message again. If you cannot, send /compact to give it up."
+  if isNewMessage && canStillAnswer then
+    return ← Prog.throwError "Error" approvalFirst
   let occupied ← Prog.effect "occupySandbox"
     [runtimeKey, prop session "eventId",
      objDefined [("agentId", prop session "agentId"), ("conversationKey", conversationKey)]]
@@ -891,7 +893,7 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
         throw error
       | .pending => Prog.unsupported "the save never settled"
       let _ ← Prog.effect "destroyHarnessSession" [harnessSession, toJson true]
-      return ← Prog.throwError "Error" "The last turn was interrupted and cannot go on. Your files are still there, but the agent no longer remembers this conversation. Send any message to continue; your last one is included."
+      return ← Prog.throwError "Error" "The last turn was ended and cannot go on. Your files are still there, but the agent starts over and knows at most a summary of this conversation. Send any message to continue; your last one is included."
   let dispose : Prog Unit := do
     let _ ← Prog.effect "stopLeaseMonitor"
     if truthy storedSession && field storedSession "machine" == machine then
@@ -899,7 +901,7 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
         ("agent", field runtime "agent"), ("broodsSession", session),
         ("isStored", toJson true), ("machine", machine),
         ("reservationKey", reservationKey), ("settled", toJson false),
-        ("successful", toJson false), ("type", type)]
+        ("successful", toJson true), ("type", type)]
       let outcome ←
         if isOlderHarness then
           Prog.attempt "parkAiSdkHarnessSession"
@@ -917,7 +919,8 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
       else pure false
     if !waits then
       dispose
-      return ← Prog.throwError "Error" "Nothing is waiting for an answer any more. Send a message to continue."
+      return ← Prog.throwError "Error" (if canStillAnswer then approvalFirst
+        else "Nothing is waiting for an answer any more. Send a message to continue.")
   let environment ← Prog.catchFail (turnEnvironment session sandbox compute runtime shared)
     (fun error => do
       dispose
