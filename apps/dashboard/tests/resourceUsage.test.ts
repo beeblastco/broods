@@ -93,7 +93,14 @@ describe("sourceRows", () => {
 });
 
 describe("limitUse", () => {
-  const budget = (perDay: number): BudgetUsage => {
+  const budget = (perDay: number, counted?: number): BudgetUsage => {
+    const totals = {
+      sandboxHours: 0,
+      hostedMcpHours: perDay * 10,
+      storageGb: 30,
+      egressGb: 0,
+      ingressGb: 0,
+    };
     const days = Array.from({ length: 10 }, (_, index) => ({
       day: `2026-12-${String(index + 1).padStart(2, "0")}`,
       sandboxHours: 0,
@@ -119,16 +126,18 @@ describe("limitUse", () => {
       shares: { ...caps, hostedMcpHours: perDay * 50 },
       orgShares: caps,
       level: "ok",
-      totals: {
-        sandboxHours: 0,
-        hostedMcpHours: perDay * 10,
-        storageGb: 30,
-        egressGb: 0,
-        ingressGb: 0,
-      },
+      counted: { ...totals, hostedMcpHours: counted ?? totals.hostedMcpHours },
+      totals: totals,
       days: days,
     };
   };
+
+  test("shows what counts against the limit, not the month's whole use", () => {
+    const use = limitUse(resourceInfo("mcp"), budget(3, 10), DAYS);
+
+    expect(use).toMatchObject({ limit: 20, used: 10 });
+    expect(use?.reachedOn).not.toBeNull();
+  });
 
   test("names the day the limit is reached at the last week's rate", () => {
     const use = limitUse(resourceInfo("mcp"), budget(1), DAYS);
