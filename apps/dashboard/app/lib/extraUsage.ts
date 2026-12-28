@@ -35,6 +35,8 @@ export interface ExtraNotice {
 
 export interface ExtraRow {
   label: string;
+  /** Grey text after the label: when it is charged, or why it is not. */
+  note: string;
   amount: string;
 }
 
@@ -49,7 +51,12 @@ export function extraPercent(percent: number): string {
   return `${Math.round(percent).toLocaleString("en-US")}%`;
 }
 
-/** The plan table's "Extra on Pro" cell for one metered row. */
+/** One metered resource's extra cost this month, or a dash when it has none. */
+export function extraCost(resource: Resource, extra: ExtraUsage): string {
+  return extra.cents[resource] > 0 ? euros(extra.cents[resource]) : "–";
+}
+
+/** The price of one unit past the included amount, as the plan and usage tables show it. */
 export function extraPrice(
   resource: Resource,
   ratesEur: ExtraUsage["ratesEur"],
@@ -117,11 +124,12 @@ export function extraUsageNotice(
   };
 }
 
-/** Rows under the Total in "What you pay each month": unpaid months first, then this month. */
+/** The usage table's closing rows: unpaid months first, then this month. */
 export function extraUsageRows(extra: ExtraUsage, month: string): ExtraRow[] {
   if (extra.state === "off") return [];
   const failed = extra.unpaid.map((unpaid) => ({
-    label: `Extra usage in ${monthName(unpaid.month)} · payment failed`,
+    label: `Extra usage in ${monthName(unpaid.month)}`,
+    note: "payment failed",
     amount: euros(unpaid.cents),
   }));
   const label = `Extra usage so far in ${monthName(month)}`;
@@ -130,7 +138,8 @@ export function extraUsageRows(extra: ExtraUsage, month: string): ExtraRow[] {
       ? [
           ...failed,
           {
-            label: `${label} · free until ${firstDay(extra)}`,
+            label: label,
+            note: `free until ${firstDay(extra)}`,
             amount: "€0.00",
           },
         ]
@@ -145,7 +154,8 @@ export function extraUsageRows(extra: ExtraUsage, month: string): ExtraRow[] {
       : [
           ...failed,
           {
-            label: `${label} · ${restNote(extra, unbilled)}`,
+            label: label,
+            note: restNote(extra, unbilled),
             amount: euros(unbilled),
           },
         ];
@@ -167,7 +177,8 @@ export function extraUsageRows(extra: ExtraUsage, month: string): ExtraRow[] {
   return [
     ...failed,
     {
-      label: `${label} · ${paid}${rest}`,
+      label: label,
+      note: `${paid}${rest}`,
       amount: euros(sum(charged) + unbilled),
     },
   ];

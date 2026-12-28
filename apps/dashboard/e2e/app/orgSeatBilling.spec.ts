@@ -226,6 +226,37 @@ test("a Pro owner shares 2 developer seats across their orgs, and adds one once 
   await expect(
     page.getByRole("button", { name: "Manage subscription", exact: true }),
   ).toBeVisible();
+  const usage = page.getByRole("region", { name: "Usage this month" });
+  await expect(usage.getByRole("columnheader")).toHaveText([
+    "This month",
+    "Used",
+    "Included",
+    "",
+  ]);
+  await expect(
+    usage
+      .getByRole("row")
+      .filter({ hasText: "Sandbox time" })
+      .getByRole("cell"),
+  ).toHaveText([/^Sandbox time/, /^0 /, "18 h", ""]);
+  await expect(
+    page.getByText(
+      "Also in Pro: 5,000 runs per minute, no limit on scheduled jobs, 10 organizations.",
+    ),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Compare plans" }).click();
+  const compare = page.getByRole("dialog", { name: "Compare plans" });
+  await expect(
+    compare.getByRole("columnheader", { name: /^Pro/ }),
+  ).toContainText("Current");
+  await expect(
+    compare
+      .getByRole("row")
+      .filter({ hasText: "Sandbox time" })
+      .getByRole("cell"),
+  ).toHaveText([/^Sandbox time/, "9 h", "18 h"]);
+  await page.keyboard.press("Escape");
+  await expect(compare).toHaveCount(0);
 
   await expect(
     page.getByText("2 of 2 developer seats used across your organizations"),
@@ -287,6 +318,37 @@ test("an extra seat shows on the seat count and the monthly bill", async ({
     await expectBill(page, 1, "€40/month");
   } finally {
     fileSubscription(STACK_ADMIN, subId("admin"), 1, "active");
+  }
+});
+
+test("with extra usage on, a Pro owner's table adds the price past each limit and its cost so far", async ({
+  page,
+}) => {
+  convex(["env", "set", "BROODS_EXTRA_USAGE_FIRST_MONTH", "2026-01"]);
+  try {
+    await openBilling(page, readProjectId());
+    const usage = page.getByRole("region", { name: "Usage this month" });
+    await expect(usage.getByRole("columnheader")).toHaveText([
+      "This month",
+      "Used",
+      "Included",
+      "",
+      "Then",
+      "Extra so far",
+    ]);
+    await expect(
+      usage.getByRole("row").filter({ hasText: "Egress" }).getByRole("cell"),
+    ).toHaveText([/^Egress/, /^0 /, "30 GB", "", "€0.10/GB", "–"]);
+    await expect(usage.getByText(/^Extra usage/)).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 900 });
+    await expect(page.getByText("Then €0.10/GB")).toBeInViewport();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
+  } finally {
+    convex(["env", "remove", "BROODS_EXTRA_USAGE_FIRST_MONTH"]);
   }
 });
 
@@ -363,7 +425,7 @@ test("Account settings lists every org you own on your plan", async ({
     await page.waitForURL(/\/settings\/org\?tab=billing$/);
     await expect(page.getByRole("button", { name: LAB })).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "Your plan" }),
+      page.getByRole("heading", { name: "Pro", exact: true }),
     ).toBeVisible();
   } finally {
     run(STACK_ADMIN, "org/orgs:setActive", { orgId: adminOrg._id });
@@ -447,7 +509,7 @@ async function openBilling(page: Page, projectId: string): Promise<void> {
   await page.goto(`/${projectId}/dashboard?tab=billing`);
   await page.locator(SIDEBAR_READY).waitFor();
   await expect(
-    page.getByRole("heading", { name: /^(Your plan|Plan for .+)$/ }),
+    page.getByRole("heading", { name: /^(Your plan|Pro|Plan for .+)$/ }),
   ).toBeVisible();
 }
 

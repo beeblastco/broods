@@ -4,6 +4,12 @@ import { ConfirmDialog } from "@/app/components/ConfirmDialog";
 import { Section } from "@/app/components/Section";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/app/components/ui/dialog";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import {
   Table,
@@ -28,7 +34,9 @@ import {
 } from "@/app/lib/allowance";
 import { toErrorMessage } from "@/app/lib/errors";
 import {
+  type ExtraRow,
   type ExtraUsage,
+  extraCost,
   extraPercent,
   extraPrice,
   extraUsageNotice,
@@ -61,7 +69,7 @@ import { ArrowRight, ArrowUpRight, Plus } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
-import { ResourceLabel } from "./AllowanceUsage";
+import { ResourceLabel, SplitBar } from "./AllowanceUsage";
 
 const PAYMENT_DUE_STATUSES: ReadonlySet<string | null> = new Set([
   "past_due",
@@ -69,22 +77,21 @@ const PAYMENT_DUE_STATUSES: ReadonlySet<string | null> = new Set([
   "incomplete",
 ]);
 
+// The resources a plan caps: every allowance row but ingress, which is free.
+const METERED_ROWS: MeteredRow[] = ALLOWANCE_ROWS.flatMap((row) =>
+  row.share === null ? [] : [{ ...row, share: row.share }],
+);
+
 const LIMIT_ROWS: LimitRow[] = [
-  ...ALLOWANCE_ROWS.flatMap(({ key, label, unit, share, color, help }) =>
-    share === null
-      ? []
-      : [
-          {
-            key: key,
-            label: label,
-            color: color,
-            help: help,
-            extra: share,
-            limit: (plan: PlanTier) => PLAN_LIMITS[plan].caps[share],
-            format: (limit: number) => formatAmount(limit, unit),
-          },
-        ],
-  ),
+  ...METERED_ROWS.map(({ key, label, unit, share, color, help }) => ({
+    key: key,
+    label: label,
+    color: color,
+    help: help,
+    extra: share,
+    limit: (plan: PlanTier) => PLAN_LIMITS[plan].caps[share],
+    format: (limit: number) => formatAmount(limit, unit),
+  })),
   {
     key: "runsPerMinute",
     label: "Runs per minute",
@@ -119,6 +126,10 @@ interface LimitRow extends Pick<AllowanceRow, "label" | "help"> {
   extra?: keyof ExtraUsage["ratesEur"];
   limit: (plan: PlanTier) => number;
   format?: (limit: number) => string;
+}
+
+interface MeteredRow extends AllowanceRow {
+  share: keyof ExtraUsage["ratesEur"];
 }
 
 interface Notice {
@@ -164,6 +175,9 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
     seats?.status === null && !isMaxPlan(plan) && budget?.enforced === true;
   const canUpgrade = showUpgrade && isOwner;
   const ownerOnly = showUpgrade ? ownerOnlyNote(seats) : null;
+  // The owner of a Pro plan sees usage and cost in one table; everyone else the comparison.
+  const proBudget =
+    isOwner && budget?.enforced && isMaxPlan(budget.plan) ? budget : null;
   const notice = pickNotice(
     budget,
     seats,
@@ -172,6 +186,7 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
     plan,
     searchParams.get("success") === "true",
     extra,
+    proBudget !== null,
   );
   const noticeActions = {
     upgrade: handleUpgrade,
@@ -224,37 +239,62 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
     }
   }
 
+  const usageHref = tabHref(basePath, "usage", searchParams.toString());
+  const summary = planSummary(budget, seats, shown);
+  const actions = (
+    <PlanActions
+      seats={seats}
+      showUpgrade={showUpgrade}
+      checkoutLoading={checkoutLoading}
+      portalLoading={portalLoading}
+      onUpgrade={handleUpgrade}
+      onPortal={handlePortal}
+    />
+  );
+  const error = actionError && (
+    <p role="alert" className="text-sm text-destructive">
+      {actionError}
+    </p>
+  );
+
   return (
-    <div className="grid gap-8">
-      <Section
-        title={
-          seats?.isOwner === false ? `Plan for ${seats.org.name}` : "Your plan"
-        }
-        description={planSummary(budget, seats, shown)}
-      >
-        <PlanCard
-          budget={budget}
+    <div
+      className={cn(
+        "mx-auto grid w-full gap-8",
+        proBudget ? "max-w-205" : "max-w-156",
+      )}
+    >
+      {proBudget ? (
+        <ProPlan
+          budget={proBudget}
           extra={extra}
-          current={shown}
-          status={seats?.status}
-          usageHref={tabHref(basePath, "usage", searchParams.toString())}
-          actions={
-            <PlanActions
-              seats={seats}
-              showUpgrade={showUpgrade}
-              checkoutLoading={checkoutLoading}
-              portalLoading={portalLoading}
-              onUpgrade={handleUpgrade}
-              onPortal={handlePortal}
-            />
+          status={seats?.status ?? null}
+          summary={summary}
+          usageHref={usageHref}
+          actions={actions}
+        >
+          {error}
+        </ProPlan>
+      ) : (
+        <Section
+          title={
+            seats?.isOwner === false
+              ? `Plan for ${seats.org.name}`
+              : "Your plan"
           }
-        />
-        {actionError && (
-          <p role="alert" className="text-sm text-destructive">
-            {actionError}
-          </p>
-        )}
-      </Section>
+          description={summary}
+        >
+          <PlanCard
+            budget={budget}
+            extra={extra}
+            current={shown}
+            status={seats?.status}
+            usageHref={usageHref}
+            actions={actions}
+          />
+          {error}
+        </Section>
+      )}
 
       {notice && (
         <NoticeBar
@@ -265,8 +305,237 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
         />
       )}
 
-      <SeatsSection seats={seats} extra={extra} month={budget?.month} />
+      <SeatsSection seats={seats} />
     </div>
+  );
+}
+
+// A Pro owner's plan: what was used, what Pro includes, the price past it and its cost so far.
+function ProPlan({
+  budget,
+  extra,
+  status,
+  summary,
+  usageHref,
+  actions,
+  children,
+}: {
+  budget: BudgetUsage;
+  extra: ExtraUsage | null | undefined;
+  status: string | null;
+  summary: string | undefined;
+  usageHref: string;
+  actions: React.ReactNode;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const [comparing, setComparing] = useState(false);
+
+  return (
+    <section className="grid grid-cols-1 gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold text-foreground">
+              {PLAN_CONFIGS.pro.label}
+            </h2>
+            <Badge variant="secondary">{PLAN_CONFIGS.pro.price}</Badge>
+            {statusBadge(status)}
+          </div>
+          {summary && (
+            <p className="mt-0.5 text-sm text-muted-foreground">{summary}</p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="cursor-pointer"
+            onClick={() => setComparing(true)}
+          >
+            Compare plans
+          </Button>
+          {actions}
+        </div>
+      </div>
+      <UsageCard budget={budget} extra={extra} usageHref={usageHref} />
+      {children}
+      <Dialog open={comparing} onOpenChange={setComparing}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Compare plans</DialogTitle>
+          </DialogHeader>
+          <div className="overflow-hidden rounded-2xl border border-border bg-card">
+            <PlanTable
+              current="pro"
+              status={status}
+              ratesEur={extra?.firstMonth ? extra.ratesEur : null}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}
+
+// The price and cost columns and the closing rows show only while extra usage is on or paused.
+function UsageCard({
+  budget,
+  extra,
+  usageHref,
+}: {
+  budget: BudgetUsage;
+  extra: ExtraUsage | null | undefined;
+  usageHref: string;
+}): React.JSX.Element {
+  const priced = extra && extra.state !== "off" ? extra : null;
+  const closing = priced ? extraUsageRows(priced, budget.month) : [];
+  const lines = (priced ? withStorageNote(METERED_ROWS) : METERED_ROWS).map(
+    (row) => {
+      const used = budget.counted[row.key];
+      const share = budget.shares[row.share];
+
+      return {
+        row: row,
+        used: formatAmount(used, row.unit),
+        included: budget.caps
+          ? formatAmount(budget.caps[row.share], row.unit)
+          : "No limit",
+        bar: (
+          <SplitBar
+            share={share}
+            forecastShare={null}
+            total={used}
+            parts={[
+              {
+                key: row.key,
+                amount: used,
+                color:
+                  priced?.state === "on" && share >= 100
+                    ? "var(--color-info)"
+                    : "var(--color-foreground)",
+              },
+            ]}
+          />
+        ),
+        price: priced ? extraPrice(row.share, priced.ratesEur) : null,
+        cost: priced ? extraCost(row.share, priced) : null,
+        costs: priced !== null && priced.cents[row.share] > 0,
+      };
+    },
+  );
+
+  return (
+    <div className="@container overflow-hidden rounded-2xl border border-border bg-card">
+      <div className="hidden @2xl:block">
+        <Table regionLabel="Usage this month">
+          <TableHeader>
+            <TableRow>
+              <TableHead>This month</TableHead>
+              <TableHead className="text-right">Used</TableHead>
+              <TableHead className="text-right">Included</TableHead>
+              <TableHead className="w-1/4 min-w-24" />
+              {priced && (
+                <>
+                  <TableHead className="text-right">Then</TableHead>
+                  <TableHead className="text-right">Extra so far</TableHead>
+                </>
+              )}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {lines.map(({ row, used, included, bar, price, cost, costs }) => (
+              <TableRow key={row.key}>
+                <TableCell>
+                  <ResourceLabel row={row} />
+                </TableCell>
+                <TableCell className="text-right">
+                  <span className="tabular-nums">{used}</span>
+                </TableCell>
+                <TableCell className="text-right">
+                  <span className="tabular-nums text-muted-foreground">
+                    {included}
+                  </span>
+                </TableCell>
+                <TableCell>{bar}</TableCell>
+                {priced && (
+                  <>
+                    <TableCell className="text-right">
+                      <span className="tabular-nums text-muted-foreground">
+                        {price}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <span
+                        className={cn(
+                          "tabular-nums",
+                          !costs && "text-muted-foreground",
+                        )}
+                      >
+                        {cost}
+                      </span>
+                    </TableCell>
+                  </>
+                )}
+              </TableRow>
+            ))}
+            {closing.map((row) => (
+              <TableRow key={row.label}>
+                <TableCell colSpan={5} className="whitespace-normal">
+                  <ClosingLabel row={row} />
+                </TableCell>
+                <TableCell className="text-right">
+                  <span className="font-semibold tabular-nums">
+                    {row.amount}
+                  </span>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      <ul className="grid divide-y divide-border text-sm @2xl:hidden">
+        {lines.map(({ row, used, included, bar, price, cost, costs }) => (
+          <li key={row.key} className="grid gap-2 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-4">
+              <ResourceLabel row={row} />
+              <span className="tabular-nums">
+                {used}
+                <span className="text-muted-foreground"> of {included}</span>
+              </span>
+            </div>
+            {bar}
+            {priced && (
+              <div className="flex items-center justify-between gap-4 tabular-nums text-muted-foreground">
+                <span>Then {price}</span>
+                {costs && <span className="text-foreground">{cost} extra</span>}
+              </div>
+            )}
+          </li>
+        ))}
+        {closing.map((row) => (
+          <li
+            key={row.label}
+            className="flex items-baseline justify-between gap-4 px-3 py-2.5"
+          >
+            <ClosingLabel row={row} />
+            <span className="font-semibold tabular-nums">{row.amount}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-3 py-2.5">
+        <p className="text-sm text-muted-foreground">{alsoInPro()}</p>
+        <ViewUsage href={usageHref} />
+      </div>
+    </div>
+  );
+}
+
+function ClosingLabel({ row }: { row: ExtraRow }): React.JSX.Element {
+  return (
+    <span>
+      <span className="font-semibold">{row.label}</span>
+      <span className="text-muted-foreground"> · {row.note}</span>
+    </span>
   );
 }
 
@@ -320,16 +589,7 @@ function PlanTable({
   status: string | null;
   ratesEur: ExtraUsage["ratesEur"] | null;
 }): React.JSX.Element {
-  const rows = ratesEur
-    ? LIMIT_ROWS.map((row) =>
-        row.key === "storageGb"
-          ? {
-              ...row,
-              help: `${row.help} Extra is charged on the month's average size above the included amount.`,
-            }
-          : row,
-      )
-    : LIMIT_ROWS;
+  const rows = ratesEur ? withStorageNote(LIMIT_ROWS) : LIMIT_ROWS;
 
   return (
     <>
@@ -490,12 +750,8 @@ function AddSeatButton({ seats }: { seats: OrgSeats }): React.JSX.Element {
 
 function SeatsSection({
   seats,
-  extra,
-  month,
 }: {
   seats: OrgSeats | undefined;
-  extra: ExtraUsage | null | undefined;
-  month: string | undefined;
 }): React.JSX.Element | null {
   const owner = seats?.enforced === true && seats.isOwner;
   const holders = useQuery(api.stripe.listSeatHolders, owner ? {} : "skip");
@@ -541,12 +797,7 @@ function SeatsSection({
           </div>
         )}
       </Section>
-      {paid && (
-        <MonthlyBill
-          extraSeats={extraSeats}
-          extraRows={extra && month ? extraUsageRows(extra, month) : []}
-        />
-      )}
+      {paid && <MonthlyBill extraSeats={extraSeats} />}
     </>
   );
 }
@@ -576,10 +827,8 @@ function YourSeat({ seats }: { seats: OrgSeats }): React.JSX.Element {
 
 function MonthlyBill({
   extraSeats,
-  extraRows,
 }: {
   extraSeats: number;
-  extraRows: ReturnType<typeof extraUsageRows>;
 }): React.JSX.Element {
   return (
     <Section title="What you pay each month">
@@ -617,16 +866,6 @@ function MonthlyBill({
                 </span>
               </TableCell>
             </TableRow>
-            {extraRows.map((row) => (
-              <TableRow key={row.label}>
-                <TableCell>
-                  <span className="text-muted-foreground">{row.label}</span>
-                </TableCell>
-                <TableCell className="text-right">
-                  <span className="tabular-nums">{row.amount}</span>
-                </TableCell>
-              </TableRow>
-            ))}
           </TableBody>
         </Table>
       </div>
@@ -660,17 +899,23 @@ function ClosestCap({
           {extraState === "off" ? formatPercent(used) : extraPercent(used)} used
         </span>
       )}
-      <Button
-        nativeButton={false}
-        render={<Link href={usageHref} />}
-        size="xs"
-        variant="ghost"
-        className="cursor-pointer"
-      >
-        View usage
-        <ArrowRight data-icon="inline-end" />
-      </Button>
+      <ViewUsage href={usageHref} />
     </div>
+  );
+}
+
+function ViewUsage({ href }: { href: string }): React.JSX.Element {
+  return (
+    <Button
+      nativeButton={false}
+      render={<Link href={href} />}
+      size="xs"
+      variant="ghost"
+      className="cursor-pointer"
+    >
+      View usage
+      <ArrowRight data-icon="inline-end" />
+    </Button>
   );
 }
 
@@ -753,22 +998,25 @@ function PlanName({
       <span className="font-normal text-muted-foreground">
         {PLAN_CONFIGS[plan].price}
       </span>
-      {plan === current && <PlanBadge status={status} />}
+      {plan === current &&
+        (statusBadge(status) ?? <Badge variant="secondary">Current</Badge>)}
     </span>
   );
 }
 
-function PlanBadge({ status }: { status: string | null }): React.JSX.Element {
+// The plan's own badge while it is a trial or waits on a payment; null once it simply runs.
+function statusBadge(status: string | null): React.JSX.Element | null {
   if (status === "trialing") return <Badge variant="info">Trial</Badge>;
   if (PAYMENT_DUE_STATUSES.has(status)) {
     return <Badge variant="destructive">Payment due</Badge>;
   }
 
-  return <Badge variant="secondary">Current</Badge>;
+  return null;
 }
 
 // Most urgent first. A payment due outranks checkoutReturned: the URL keeps
-// success=true after the subscription later fails.
+// success=true after the subscription later fails. `costInTable` is the Pro owner's
+// usage table, which already says what being over the included amounts costs.
 function pickNotice(
   budget: BudgetUsage | null | undefined,
   seats: OrgSeats | undefined,
@@ -777,6 +1025,7 @@ function pickNotice(
   plan: PlanTier,
   checkoutReturned: boolean,
   extra: ExtraUsage | null | undefined,
+  costInTable: boolean,
 ): Notice | null {
   const { status, billing } = seats ?? { status: null, billing: null };
   if (PAYMENT_DUE_STATUSES.has(status)) {
@@ -789,8 +1038,18 @@ function pickNotice(
   }
   if (checkoutReturned && plan === DEFAULT_PLAN) return ACTIVATING_NOTICE;
   if (!budget) return null;
+  const trial: Notice | null =
+    billing?.status === "trialing"
+      ? {
+          tone: "info",
+          text: `Pro trial ends ${formatDay(billing.currentPeriodEnd * 1000)}. Keep a card on file to stay on Pro.`,
+          action: "portal",
+          actionLabel: "Add card",
+        }
+      : null;
   const overage =
     extra && seats ? extraUsageNotice(extra, budget, seats) : null;
+  if (overage?.tone === "info" && costInTable) return trial;
   if (overage) {
     return {
       tone: overage.tone,
@@ -831,16 +1090,8 @@ function pickNotice(
       ...(canUpgrade ? { action: "upgrade", actionLabel: "Upgrade" } : {}),
     };
   }
-  if (billing?.status === "trialing") {
-    return {
-      tone: "info",
-      text: `Pro trial ends ${formatDay(billing.currentPeriodEnd * 1000)}. Keep a card on file to stay on Pro.`,
-      action: "portal",
-      actionLabel: "Add card",
-    };
-  }
 
-  return null;
+  return trial;
 }
 
 function storageNotice(
@@ -864,6 +1115,15 @@ function storageNotice(
         : `${formatPercent(budget.shares.storageGb)} of your storage limit used. Runs stop at 100% until you ${fix}.${owner}`,
     ...(canUpgrade ? { action: "upgrade", actionLabel: "Upgrade" } : {}),
   };
+}
+
+function alsoInPro(): string {
+  const { runsPerMinute, maxScheduledJobs, maxOwnedOrgs } = PLAN_LIMITS.pro;
+  const jobs = Number.isFinite(maxScheduledJobs)
+    ? `${maxScheduledJobs.toLocaleString()} scheduled jobs`
+    : "no limit on scheduled jobs";
+
+  return `Also in Pro: ${runsPerMinute.toLocaleString()} runs per minute, ${jobs}, ${maxOwnedOrgs} organizations.`;
 }
 
 function ownerOnlyNote(seats: OrgSeats | undefined): string | null {
@@ -935,4 +1195,18 @@ function seatsDescription(seats: OrgSeats): string {
   const who = developers === 1 ? "developer" : "developers";
 
   return `${developers} ${who} kept from before seats counted. Upgrading charges ${perMonth(proQuantity(developers))} for all of them; no new invites until then.`;
+}
+
+// Storage's extra is priced on an average, which its help says only while extra usage is on.
+function withStorageNote<Row extends { key: string; help?: string }>(
+  rows: Row[],
+): Row[] {
+  return rows.map((row) =>
+    row.key === "storageGb"
+      ? {
+          ...row,
+          help: `${row.help} Extra is charged on the month's average size above the included amount.`,
+        }
+      : row,
+  );
 }

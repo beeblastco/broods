@@ -218,7 +218,7 @@ export function DashboardPage(): React.JSX.Element {
   const fillsPage = isObservabilityTab || activeTab === "resources";
   const contentMaxWidth =
     activeTab === "billing"
-      ? "max-w-2xl"
+      ? "max-w-4xl"
       : fillsPage
         ? "max-w-none"
         : "max-w-6xl";
