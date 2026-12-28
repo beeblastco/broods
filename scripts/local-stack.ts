@@ -64,6 +64,8 @@ interface InstancePorts {
   gateway: number;
   /** The fake GitHub the `github-repo` verify case serves while it runs. */
   github: number;
+  /** The fake workdir host the `workdir-exec` verify case serves while it runs. */
+  workdir: number;
 }
 
 interface InstanceSecrets {
@@ -895,6 +897,9 @@ function startCore(state: InstanceState): void {
       SERVICE_NAME: `local-${state.instanceId}-core`,
       STAGE_TICKET_SECRET: state.secrets.stageTicket,
       TERMINAL_TICKET_SECRET: state.secrets.terminalTicket,
+      WORKDIR_API_KEY: process.env.WORKDIR_API_KEY ?? "local",
+      WORKDIR_URL:
+        process.env.WORKDIR_URL ?? `http://127.0.0.1:${ports(state).workdir}`,
     },
     instanceId: state.instanceId,
     logName: "core",
@@ -1167,6 +1172,7 @@ function verifyContext(
     },
     serviceSecret: state.secrets.serviceAuth,
     stageTicketSecret: state.secrets.stageTicket,
+    workdirPort: ports(state).workdir,
   };
 }
 
@@ -1406,6 +1412,7 @@ function ports(state: InstanceState): InstancePorts {
     edge: base,
     gateway: base + 4,
     github: base + 6,
+    workdir: base + 9,
   };
 }
 

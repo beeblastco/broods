@@ -7,13 +7,15 @@ import { Button } from "@/app/components/ui/button";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { toErrorMessage } from "@/app/lib/errors";
+import { cn } from "@/app/lib/utils";
 import type { Doc } from "@broods/convex/_generated/dataModel";
-import { Folder, Pencil } from "lucide-react";
+import { Folder, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 type RowStage = Pick<Doc<"stages">, "_id" | "name" | "kind">;
 
-// One project in the projects list: the row opens the project, a stage button opens that stage.
+// One project in the projects list: the row opens the project, the name renames it, a stage
+// button opens that stage.
 export function ProjectRow({
   name,
   description,
@@ -24,6 +26,7 @@ export function ProjectRow({
   updated,
   canWrite,
   onRename,
+  onDelete,
 }: {
   name: string;
   description?: string;
@@ -36,6 +39,8 @@ export function ProjectRow({
   canWrite: boolean;
   /** Must update optimistically: the field closes before the save lands. */
   onRename: (name: string) => Promise<unknown>;
+  /** Opens the caller's confirmation; the row never deletes on its own. */
+  onDelete?: () => void;
 }): React.JSX.Element {
   const { handlers } = useRouteIntent();
   const [renaming, setRenaming] = useState(false);
@@ -53,37 +58,41 @@ export function ProjectRow({
         />
         <div className="flex min-h-6 items-center gap-2 font-medium">
           <Folder className="size-4 shrink-0 text-muted-foreground" />
-          {renaming ? (
-            <InlineEdit
-              value={name}
-              label={`Rename ${name}`}
-              className="relative"
-              onCommit={(next) => {
-                setRenaming(false);
-                setError(null);
-                void onRename(next).catch((err: unknown) =>
-                  setError(toErrorMessage(err)),
-                );
-              }}
-              onCancel={() => setRenaming(false)}
-            />
-          ) : (
-            <span className="truncate">{name}</span>
-          )}
-          {canWrite && (
-            <span className="relative flex shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                tone="muted"
+          {/* The name keeps its place under the field, so a rename never resizes the column. */}
+          <span className="relative flex min-w-0 flex-1">
+            {canWrite ? (
+              <button
+                type="button"
                 aria-label={`Rename ${name}`}
-                className="cursor-pointer"
+                tabIndex={renaming ? -1 : 0}
+                aria-hidden={renaming || undefined}
+                className={cn(
+                  "relative cursor-text truncate rounded-sm font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+                  renaming && "pointer-events-none opacity-0",
+                )}
                 onClick={() => setRenaming(true)}
               >
-                <Pencil />
-              </Button>
-            </span>
-          )}
+                {name}
+              </button>
+            ) : (
+              <span className="truncate">{name}</span>
+            )}
+            {renaming && (
+              <InlineEdit
+                value={name}
+                label={`Rename ${name}`}
+                className="absolute inset-0"
+                onCommit={(next) => {
+                  setRenaming(false);
+                  setError(null);
+                  void onRename(next).catch((err: unknown) =>
+                    setError(toErrorMessage(err)),
+                  );
+                }}
+                onCancel={() => setRenaming(false)}
+              />
+            )}
+          </span>
         </div>
         {error ? (
           <p role="alert" className="pl-6 text-sm text-destructive">
@@ -126,6 +135,22 @@ export function ProjectRow({
       </DataTableCell>
       <DataTableCell muted align="right" className="tabular-nums">
         {updated}
+      </DataTableCell>
+      <DataTableCell align="right">
+        {canWrite && onDelete && (
+          <span className="relative inline-flex opacity-0 group-hover:opacity-100 has-focus-visible:opacity-100 pointer-coarse:opacity-100">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              tone="muted-destructive"
+              aria-label={`Delete ${name}`}
+              className="cursor-pointer"
+              onClick={onDelete}
+            >
+              <Trash2 />
+            </Button>
+          </span>
+        )}
       </DataTableCell>
     </tr>
   );

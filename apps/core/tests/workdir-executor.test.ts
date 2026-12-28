@@ -431,6 +431,7 @@ describe("WorkdirSandboxExecutor.run", () => {
   it("creates an ephemeral sandbox, execs in the workspace cwd, then deletes it", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
+      network: { mode: "allow-all" },
       options: { workdirUrl: BASE },
     });
 
@@ -886,9 +887,41 @@ describe("WorkdirSandboxExecutor.run", () => {
     });
   });
 
+  it("has no internet without a network setting, as on every other provider", async () => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
+    });
+    await executor.run({
+      code: "echo ok",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(createBody().startup).toEqual({ network: { egress: "none" } });
+  });
+
+  it("refuses a workspace that the host would mount in a sandbox without internet", async () => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE, mountAwsS3Buckets: true },
+    });
+
+    await expect(
+      executor.run({
+        code: "echo lost > note.txt",
+        namespace: "fs-0123456789abcdef0123456789abcdef01234567",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("cannot reach its workspace's bucket");
+    expect(fetchCalls).toEqual([]);
+  });
+
   it("declares a top-level S3 mount and references AWS secret env names (not inline creds)", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
+      network: { mode: "allow-all" },
       options: {
         workdirUrl: BASE,
         mountAwsS3Buckets: true,
@@ -1021,6 +1054,7 @@ describe("WorkdirSandboxExecutor.run", () => {
   it("declares a managed-workspace mount without a role (no storage, no opt-in flag)", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
+      network: { mode: "allow-all" },
       options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
     });
 
@@ -1061,6 +1095,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     const run = async (config: string, image: string): Promise<void> => {
       const executor = await newExecutor({
         provider: "sandbox",
+        network: { mode: "allow-all" },
         persistent: true,
         snapshot: image,
         onCreate: ["echo made"],
@@ -1964,6 +1999,39 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(fetchCalls.some((c) => c.path.endsWith("/resume"))).toBe(false);
   });
 
+  it("makes no sandbox for a workspace named by its key alone", async (): Promise<void> => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      lifecycle: { idleTimeoutSeconds: 120, maxLifetimeSeconds: 900 },
+      options: { workdirUrl: BASE },
+    });
+    const byKey = (): Promise<SandboxRunResult> =>
+      executor.run({
+        code: "echo kept > a.txt",
+        reservationKey: `${NS}@sb_1`,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+    const ended = [
+      { id: "sbx_gone", state: "deleted", reservedAt: Date.now() },
+      { id: "sbx_old", state: "running", reservedAt: Date.now() - 3600_000 },
+      { id: null, state: "running", reservedAt: Date.now() },
+    ];
+    for (const { id, state, reservedAt } of ended) {
+      storedSandboxExternalId = id;
+      reconnectState = state;
+      storedReservedAt = reservedAt;
+
+      await expect(byKey()).rejects.toThrow("agent's next use");
+    }
+
+    expect(createBody()).toEqual({});
+    expect(execCalls()).toEqual([]);
+    // Kept, so the sweep that ends expired reservations still finds it.
+    expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+  });
+
   it("keeps a reserved sandbox that is still inside its max lifetime", async (): Promise<void> => {
     const executor = await newExecutor({
       provider: "sandbox",
@@ -2146,6 +2214,24 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
         String(call.body?.cmd).includes("echo resume >> hook.txt"),
       ),
     ).toBe(true);
+  });
+
+  it("starts a harness machine that shares the agent's sandbox, and starts it again once it ended", async (): Promise<void> => {
+    const { sharedHarnessKey } = await import("./helpers/reservation-keys.ts");
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const reservation = { reservationKey: sharedHarnessKey("sandbox") };
+
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
+    reconnectState = "deleted";
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
   });
 
   it("reports whether a Harness reservation won the existing atomic create claim", async () => {
