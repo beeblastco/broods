@@ -180,8 +180,12 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
           prompt: "go",
           skills: [],
         } as never);
-        void Promise.resolve(turn.done).catch((): void => {});
-        while (engine === 0) {
+        let failure: unknown;
+        void Promise.resolve(turn.done).catch((error: unknown): void => {
+          failure = error;
+        });
+        for (let i = 0; engine === 0 && i < 200; i++) {
+          if (failure) throw failure;
           engine = Number(
             await Bun.file(`${home}/engine`)
               .text()
@@ -236,18 +240,53 @@ it("ends an opencode bridge that is stopped before core is connected", async () 
       spawn: spawn,
     },
   } as never);
+  let waitsWhileRunning = 0;
   void connected.promise.then(() => {
+    waitsWhileRunning = wait.mock.calls.length;
     wait.mockClear();
     stop.abort(new Error("stopped by the user"));
   });
 
+  try {
+    await expect(launch).rejects.toThrow("stopped by the user");
+    expect(kill).toHaveBeenCalledTimes(1);
+    // Only a wait removes the files of a process, also of one that is left for an approval.
+    expect(waitsWhileRunning).toBe(1);
+    // Core suspends the machine next, so they have to be gone by now.
+    expect(wait).toHaveBeenCalledTimes(1);
+    // With the signal, a stop later in the turn would kill the bridge before it can save.
+    expect(spawn.mock.calls[0]?.[0].abortSignal).toBeUndefined();
+  } finally {
+    silent.close();
+  }
+});
+
+it("launches no opencode bridge once the run is stopped", async () => {
+  const stop = new AbortController();
+  const spawn = mock(async (): Promise<never> => {
+    throw new Error("launched");
+  });
+  const launch = createOpenCode({ provider: "anthropic", auth: AUTH }).doStart({
+    sessionId: "session-1",
+    sessionWorkDir: "/work",
+    abortSignal: stop.signal,
+    sandboxSession: {
+      id: "machine-1",
+      ports: [4321],
+      getPortEndpoint: async () => ({ url: "ws://127.0.0.1:1" }),
+      readTextFile: async () => null,
+      // The last step before the launch, and the SDK ignores its failure.
+      writeTextFile: async (): Promise<never> => {
+        stop.abort(new Error("stopped by the user"));
+        throw stop.signal.reason;
+      },
+      run: async () => ({ exitCode: 0, stdout: "/home/user", stderr: "" }),
+      spawn: spawn,
+    },
+  } as never);
+
   await expect(launch).rejects.toThrow("stopped by the user");
-  expect(kill).toHaveBeenCalledTimes(1);
-  // Only a wait removes the files of a process.
-  expect(wait).toHaveBeenCalledTimes(1);
-  // With the signal, a stop later in the turn would kill the bridge before it can save.
-  expect(spawn.mock.calls[0]?.[0].abortSignal).toBeUndefined();
-  silent.close();
+  expect(spawn).not.toHaveBeenCalled();
 });
 
 type LeftOver = Bun.Subprocess<"pipe", "pipe", "inherit">;

@@ -45,7 +45,7 @@ index 7a7f73670ef2933308a896ca3fc732c1f97b06a1..81a36b58d1edb8e69668154d73d4589c
  	runtime.relay?.close();
  	runtime.server?.close();
 diff --git a/dist/index.js b/dist/index.js
-index 7423ce128da7781bb681abc12f2427f57744ec87..92693e490c6caea848d7d2e93dbd573dd80ec57e 100644
+index 7423ce128da7781bb681abc12f2427f57744ec87..3958aefb001a0e78344b29f7716395eba3b948f5 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1,3 +1,9 @@
@@ -77,43 +77,56 @@ index 7423ce128da7781bb681abc12f2427f57744ec87..92693e490c6caea848d7d2e93dbd573d
  });
  const OPENCODE_BOOTSTRAP_DIR = ".harness-bootstrap/opencode";
  let cachedBootstrap;
-@@ -1072,10 +1078,10 @@ function createOpenCode(settings = {}) {
+@@ -1071,11 +1077,13 @@ function createOpenCode(settings = {}) {
+ 				bridgeType: "opencode",
  				abortSignal: startOpts.abortSignal
  			});
++			startOpts.abortSignal?.throwIfAborted();
  			const proc = await toolSafeSandboxSession.spawn({
 -				command: `node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ${shellQuote(workDir)} --bridge-state-dir ${shellQuote(bridgeStateDir)} --bootstrap-dir ${shellQuote(bootstrapDir)} --skills-dir ${shellQuote(skillsDir)}${settings.hostDisconnectTimeoutMs !== void 0 ? ` --host-disconnect-timeout-ms ${shellQuote(String(settings.hostDisconnectTimeoutMs))}` : ""}`,
 -				env,
 -				abortSignal: startOpts.abortSignal
-+				command: `${coords ? "" : `( for p in $(grep -lF -- ${shellQuote(`${bootstrapDir}/bridge.mjs`)} /proc/[0-9]*/cmdline); do { IFS= read -rd "" a; IFS= read -rd "" b; } <$p && [ "$a" = node ] && [ "$b" = ${shellQuote(`${bootstrapDir}/bridge.mjs`)} ] && kill -KILL -- "-$(cut -d' ' -f5 $(dirname $p)/stat)" && for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done ) 2>/dev/null; `}node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ${shellQuote(workDir)} --bridge-state-dir ${shellQuote(bridgeStateDir)} --bootstrap-dir ${shellQuote(bootstrapDir)} --skills-dir ${shellQuote(skillsDir)}${settings.hostDisconnectTimeoutMs !== void 0 ? ` --host-disconnect-timeout-ms ${shellQuote(String(settings.hostDisconnectTimeoutMs))}` : ""}`,
++				command: `${coords ? "" : `( for p in /proc/[0-9]*/cmdline; do { IFS= read -rd "" a; IFS= read -rd "" b; } <$p && [ "$a" = node ] && [ "$b" = ${shellQuote(`${bootstrapDir}/bridge.mjs`)} ] && kill -KILL -- "-$(cut -d' ' -f5 $(dirname $p)/stat)" && for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done ) 2>/dev/null; `}node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ${shellQuote(workDir)} --bridge-state-dir ${shellQuote(bridgeStateDir)} --bootstrap-dir ${shellQuote(bootstrapDir)} --skills-dir ${shellQuote(skillsDir)}${settings.hostDisconnectTimeoutMs !== void 0 ? ` --host-disconnect-timeout-ms ${shellQuote(String(settings.hostDisconnectTimeoutMs))}` : ""}`,
 +				env
  			});
++			void proc.wait().catch(() => {});
 +			try {
  			const stderrTail = [];
  			const bridgeStderrDone = forwardBridgeProcessStream({
  				stream: proc.stderr,
-@@ -1156,6 +1162,10 @@ function createOpenCode(settings = {}) {
+@@ -1156,9 +1164,20 @@ function createOpenCode(settings = {}) {
  				transformModel,
  				supportsUserMessageResponses: () => supportsUserMessageResponses
  			});
 +			} catch (error) {
-+				await Promise.resolve(proc.kill()).then(() => proc.wait()).catch(() => {});
++				await endBridge(proc);
 +				throw error;
 +			}
  		}
  	};
  }
-@@ -1503,6 +1513,10 @@ function createSession({ sessionId, channel, proc, provider, reasoningVariant, o
++async function endBridge(proc) {
++	let timer;
++	await Promise.race([Promise.resolve(proc?.kill()).then(() => proc?.wait()).catch(() => {}), new Promise((resolve) => {
++		timer = setTimeout(resolve, 5e3);
++	})]);
++	clearTimeout(timer);
++}
+ function validateBuiltinToolFiltering(toolFiltering) {
+ 	if (toolFiltering == null) return;
+ 	const isActive = (toolName) => isHarnessV1BuiltinToolIncluded({
+@@ -1503,6 +1522,10 @@ function createSession({ sessionId, channel, proc, provider, reasoningVariant, o
  					unsub();
  					reject(err);
  				}
 +			}).catch(async (error) => {
-+				await Promise.resolve(proc?.kill()).then(() => proc?.wait()).catch(() => {});
++				await endBridge(proc);
 +				channel.close();
 +				throw error;
  			});
  			let stopTimer;
  			try {
-@@ -1522,6 +1536,7 @@ function createSession({ sessionId, channel, proc, provider, reasoningVariant, o
+@@ -1522,6 +1545,7 @@ function createSession({ sessionId, channel, proc, provider, reasoningVariant, o
  				harnessId: "opencode",
  				specificationVersion: "harness-v1",
  				data: {
