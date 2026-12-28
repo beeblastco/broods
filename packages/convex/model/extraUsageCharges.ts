@@ -8,6 +8,7 @@ import {
   EXTRA_USAGE_MIN_CHARGE_CENTS,
   extraCents,
   extraQuantities,
+  type MonthUsage,
   type ExtraUsageState,
   extraUsageState,
   firstChargedMonth,
@@ -17,7 +18,12 @@ import {
 } from "./extraUsage";
 import { EXTRA_USAGE_RATES_EUR } from "./extraUsageRates";
 import { limitsApply, PLAN_LIMITS, type ResourceCaps } from "./planLimits";
-import { meterHours, meterMonth } from "./pricing";
+import {
+  EMPTY_USAGE,
+  meterHours,
+  meterMonth,
+  type UsageQuantities,
+} from "./pricing";
 
 export interface DueCharge {
   cents: ResourceCaps;
@@ -176,14 +182,13 @@ async function monthExtra(
     )
     .unique();
   const quantities = pool
-    ? extraQuantities(
-        {
-          ...meterHours(pool),
-          egressGb: pool.egressGb,
-          storageGbMonths: pool.storageGbMonths,
-        },
-        PLAN_LIMITS.pro.caps,
-        month,
+    ? onlyProUse(
+        extraQuantities(monthUsage(pool), PLAN_LIMITS.pro.caps, month),
+        extraQuantities(
+          monthUsage({ ...EMPTY_USAGE, ...pool.proUsage }),
+          NO_EXTRA_USAGE,
+          month,
+        ),
       )
     : NO_EXTRA_USAGE;
   const charges = await ctx.db
@@ -206,5 +211,23 @@ async function monthExtra(
     charges: charges,
     quantities: quantities,
     total: extraCents(quantities),
+  };
+}
+
+function monthUsage(usage: UsageQuantities): MonthUsage {
+  return {
+    ...meterHours(usage),
+    egressGb: usage.egressGb,
+    storageGbMonths: usage.storageGbMonths,
+  };
+}
+
+// Use made on Hobby is never billed: the extra is capped at what was used while on Pro.
+function onlyProUse(over: ResourceCaps, onPro: ResourceCaps): ResourceCaps {
+  return {
+    sandboxHours: Math.min(over.sandboxHours, onPro.sandboxHours),
+    hostedMcpHours: Math.min(over.hostedMcpHours, onPro.hostedMcpHours),
+    storageGb: Math.min(over.storageGb, onPro.storageGb),
+    egressGb: Math.min(over.egressGb, onPro.egressGb),
   };
 }

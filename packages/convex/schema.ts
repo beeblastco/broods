@@ -1585,6 +1585,8 @@ export const usagePoolsFields = {
   ownerAuthId: v.string(),
   month: v.string(),
   ...usageQuantityFields,
+  // The part of the month's usage made while the owner was on Pro: only that can be billed.
+  proUsage: v.optional(usageQuantitiesValidator),
   storageGb: v.optional(v.number()),
   warnedAt: v.optional(v.number()),
   updatedAt: v.number(),

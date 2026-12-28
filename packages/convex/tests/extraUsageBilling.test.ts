@@ -526,16 +526,38 @@ test("an owner who upgrades mid-month pays only for what passes Pro's included a
   const t = await billingTest();
   const { accountId, orgId } = await seedOrg(t, PAYER, "free", "A");
   await recordAt(t, FEB_10, accountId, { egressGb: 10 });
-  await t.run(async (ctx) => {
-    const user = await ownerRow(ctx);
-    await ctx.db.patch(user._id, { plan: "pro" });
-    await ctx.db.patch(orgId, { plan: "pro" });
-  });
+  await upgrade(t, orgId);
   await recordAt(t, FEB_20, accountId, { egressGb: INCLUDED_EGRESS });
 
   await sweepAt(t, MAR_2);
 
   expect((await charges(t)).map(centsOf)).toEqual([100]);
+});
+
+test("use made on Hobby in an earlier month is never billed after an upgrade", async () => {
+  const t = await billingTest();
+  const { accountId, orgId } = await seedOrg(t, PAYER, "free", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+  await upgrade(t, orgId);
+
+  await sweepAt(t, MAR_2);
+
+  expect(await charges(t)).toEqual([]);
+  expect(stripe.created).toEqual([]);
+});
+
+test("after an upgrade only use made on Pro is billed, however far over the Hobby use was", async () => {
+  const t = await billingTest();
+  const { accountId, orgId } = await seedOrg(t, PAYER, "free", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 600 });
+  await upgrade(t, orgId);
+  await sweepAt(t, FEB_10);
+  expect(await charges(t)).toEqual([]);
+
+  await recordAt(t, FEB_20, accountId, { egressGb: 15 });
+  await sweepAt(t, MAR_2);
+
+  expect((await charges(t)).map(centsOf)).toEqual([150]);
 });
 
 test("deleting the owner opens the charge for unbilled extra before the totals are deleted", async () => {
@@ -1147,6 +1169,14 @@ async function seedStage(t: T, org: SeededOrg): Promise<void> {
       apiKeyTag: "tag",
       updatedAt: JAN_10,
     });
+  });
+}
+
+async function upgrade(t: T, orgId: Id<"orgs">): Promise<void> {
+  await t.run(async (ctx) => {
+    const user = await ownerRow(ctx);
+    await ctx.db.patch(user._id, { plan: "pro" });
+    await ctx.db.patch(orgId, { plan: "pro" });
   });
 }
 

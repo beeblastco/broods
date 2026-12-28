@@ -613,6 +613,7 @@ async function addPoolUsage(
     await ctx.db.patch(pool._id, {
       ...withUsage(pool, usage),
       ...storage,
+      ...proUsageOf(org, pool.proUsage, usage),
       updatedAt: now,
     });
 
@@ -625,6 +626,7 @@ async function addPoolUsage(
     month: month,
     ...owned.usage,
     ...(owned.storageGb === null ? {} : { storageGb: owned.storageGb }),
+    ...proUsageOf(org, undefined, usage),
     updatedAt: now,
   });
 }
@@ -807,11 +809,28 @@ function toPercent(part: number, base: number): number {
   return base > 0 ? Math.round((part / base) * 1000) / 10 : 0;
 }
 
+// Usage written while the owner is on Pro also counts in the pool's Pro-time total.
+function proUsageOf(
+  org: Doc<"orgs">,
+  before: UsageQuantities | undefined,
+  usage: Partial<UsageQuantities>,
+): { proUsage?: UsageQuantities } {
+  return org.plan === "pro"
+    ? { proUsage: addQuantities({ ...EMPTY_USAGE, ...before }, usage) }
+    : {};
+}
+
 function withUsage(
   row: MeterRow | null,
   usage: Partial<UsageQuantities>,
 ): UsageQuantities {
-  const totals = pickUsage(row);
+  return addQuantities(pickUsage(row), usage);
+}
+
+function addQuantities(
+  totals: UsageQuantities,
+  usage: Partial<UsageQuantities>,
+): UsageQuantities {
   for (const key of Object.keys(usage) as (keyof UsageQuantities)[]) {
     totals[key] += usage[key] ?? 0;
   }
