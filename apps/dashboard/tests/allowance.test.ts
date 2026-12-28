@@ -55,6 +55,7 @@ function budget(
     shares: NO_SHARES,
     orgShares: NO_SHARES,
     level: "ok",
+    counted: { ...ZERO, ...totals },
     totals: { ...ZERO, ...totals },
     days: days.map((day) => ({ ...ZERO, ...day })),
     ...rest,

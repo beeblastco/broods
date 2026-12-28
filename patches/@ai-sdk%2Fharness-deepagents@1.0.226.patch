@@ -1,5 +1,5 @@
 diff --git a/dist/bridge/index.mjs b/dist/bridge/index.mjs
-index 2a705360a1254b115548d8ff8e6e3fb982c5da36..7e3d385e258355906e53eefb08866b6f3b684735 100644
+index 2a705360a1254b115548d8ff8e6e3fb982c5da36..7884207c1dc18b3ad8ba98666bfc1f2a17baf661 100644
 --- a/dist/bridge/index.mjs
 +++ b/dist/bridge/index.mjs
 @@ -785,10 +785,15 @@ async function runBridge(options) {
@@ -58,7 +58,24 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..7e3d385e258355906e53eefb08866b6f
  			}
  			for (const [key, indexedWrites] of Object.entries(saver.writes)) {
  				if (!retainedCheckpointKeys.has(key)) continue;
-@@ -2105,7 +2111,7 @@ await runBridge({
+@@ -1906,7 +1912,6 @@ async function runTurn(start, turn) {
+ 		readableSkillRoots: start.readableSkillRoots
+ 	});
+ 	if (agent == null || agentConfigurationSignature !== nextAgentConfigurationSignature || start.skillsChanged === true) {
+-		if (agent != null && start.skillsChanged === true) await agent.updateState(config, { skillsMetadata: new Overwrite([]) });
+ 		await closeMcpClient();
+ 		const builtinToolFilteringMiddleware = createBuiltinToolFilteringMiddleware({
+ 			builtinToolFiltering: start.builtinToolFiltering,
+@@ -1965,7 +1970,7 @@ async function runTurn(start, turn) {
+ 			return [];
+ 		}
+ 	};
+-	let resumeInput = { messages: [{
++	let resumeInput = { ...start.skillsChanged === true && start.skillsPaths?.length ? { skillsMetadata: null } : {}, messages: [{
+ 		role: "user",
+ 		content: typeof start.prompt === "string" ? start.prompt : start.prompt.map((part) => {
+ 			switch (part.type) {
+@@ -2105,7 +2110,7 @@ await runBridge({
  		}
  	},
  	onStop: async () => {
@@ -68,7 +85,7 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..7e3d385e258355906e53eefb08866b6f
  			path: conversationCheckpointPath,
  			saver: checkpointer
 diff --git a/dist/index.js b/dist/index.js
-index a6be6f885e39b5acabf1949749e858e28a08f0c2..a0adaf1ba3373aa869b8a0bfd4a30a92ec77a088 100644
+index a6be6f885e39b5acabf1949749e858e28a08f0c2..5a56f0a149c2333af17bdba3ca29a4127a2a88e2 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1,3 +1,6 @@
@@ -91,38 +108,69 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..a0adaf1ba3373aa869b8a0bfd4a30a92
  });
  const DEEPAGENTS_BOOTSTRAP_DIR = ".harness-bootstrap/deepagents";
  let cachedBootstrap;
-@@ -364,10 +367,10 @@ function createDeepAgents(settings = {}) {
+@@ -363,11 +366,18 @@ function createDeepAgents(settings = {}) {
+ 				bridgeType: "deepagents",
  				abortSignal: startOpts.abortSignal
  			});
++			const { abortSignal = new AbortController().signal } = startOpts;
++			const launch = new AbortController();
++			const stopLaunch = () => launch.abort(abortSignal.reason);
++			abortSignal.addEventListener("abort", stopLaunch);
++			if (abortSignal.aborted) stopLaunch();
  			const proc = await toolSafeSandboxSession.spawn({
 -				command: `node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ${shellQuote(workDir)} --home-dir ${shellQuote(homeDir)} --bridge-state-dir ${shellQuote(bridgeStateDir)} --bootstrap-dir ${shellQuote(bootstrapDir)}${isResume ? " --resume true" : ""}${settings.hostDisconnectTimeoutMs !== void 0 ? ` --host-disconnect-timeout-ms ${shellQuote(String(settings.hostDisconnectTimeoutMs))}` : ""}`,
--				env,
++				command: `${coords ? "" : `( for p in /proc/[0-9]*/cmdline; do { IFS= read -rd "" a; IFS= read -rd "" b; } <$p && [ "$a" = node ] && [ "$b" = ${shellQuote(`${bootstrapDir}/bridge.mjs`)} ] && kill -KILL -- "-$(cut -d' ' -f5 $(dirname $p)/stat)" && for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done ) 2>/dev/null; `}node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ${shellQuote(workDir)} --home-dir ${shellQuote(homeDir)} --bridge-state-dir ${shellQuote(bridgeStateDir)} --bootstrap-dir ${shellQuote(bootstrapDir)}${isResume ? " --resume true" : ""}${settings.hostDisconnectTimeoutMs !== void 0 ? ` --host-disconnect-timeout-ms ${shellQuote(String(settings.hostDisconnectTimeoutMs))}` : ""}`,
+ 				env,
 -				abortSignal: startOpts.abortSignal
-+				command: `${coords ? "" : `( for p in $(grep -lF -- ${shellQuote(`${bootstrapDir}/bridge.mjs`)} /proc/[0-9]*/cmdline); do { IFS= read -rd "" a; IFS= read -rd "" b; } <$p && [ "$a" = node ] && [ "$b" = ${shellQuote(`${bootstrapDir}/bridge.mjs`)} ] && kill -KILL -- "-$(cut -d' ' -f5 $(dirname $p)/stat)" && for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done ) 2>/dev/null; `}node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ${shellQuote(workDir)} --home-dir ${shellQuote(homeDir)} --bridge-state-dir ${shellQuote(bridgeStateDir)} --bootstrap-dir ${shellQuote(bootstrapDir)}${isResume ? " --resume true" : ""}${settings.hostDisconnectTimeoutMs !== void 0 ? ` --host-disconnect-timeout-ms ${shellQuote(String(settings.hostDisconnectTimeoutMs))}` : ""}`,
-+				env
++				abortSignal: launch.signal
  			});
++			abortSignal.removeEventListener("abort", stopLaunch);
 +			try {
  			const stderrTail = [];
  			const bridgeStderrDone = forwardBridgeProcessStream({
  				stream: proc.stderr,
-@@ -438,11 +441,16 @@ function createDeepAgents(settings = {}) {
+@@ -398,11 +408,14 @@ function createDeepAgents(settings = {}) {
+ 				})
+ 			});
+ 			drainBridgeProcessStream(proc.stdout);
+-			const bridgeEndpoint = await resolveBridgeEndpoint({
++			const bridgeEndpoint = await Promise.race([resolveBridgeEndpoint({
+ 				sandboxSession,
+ 				port: boundPort,
+ 				portEndpointOverride: settings.portEndpoint
+-			});
++			}), new Promise((_, reject) => {
++				if (abortSignal.aborted) reject(abortSignal.reason);
++				abortSignal.addEventListener("abort", () => reject(abortSignal.reason));
++			})]);
+ 			const channel = new SandboxChannel({
+ 				connect: createBridgeWebSocketConnect({
+ 					endpoint: bridgeEndpoint,
+@@ -438,11 +451,23 @@ function createDeepAgents(settings = {}) {
  				mcpServers: settings.mcpServers,
  				headers: startOpts.headers
  			});
 +			} catch (error) {
-+				await Promise.resolve(proc.kill()).then(() => proc.wait()).catch(() => {});
++				await endBridge(proc);
 +				throw error;
 +			}
  		}
  	};
  }
++async function endBridge(proc) {
++	let timer;
++	await Promise.race([Promise.resolve(proc?.kill()).then(() => proc?.wait()).catch(() => {}), new Promise((resolve) => {
++		timer = setTimeout(resolve, 5e3);
++	})]);
++	clearTimeout(timer);
++}
  function createSession({ sessionId, channel, proc, thinking, effort, bridgePort, bridgePrivateKey, sandboxId, sandboxCredentialEnvironment, isResume, sandbox, homeDir, skillsPaths, permissionMode, builtinToolFiltering, recursionLimit, mcpServers, headers }) {
  	let stopped = false;
 +	let turnStopped = false;
  	const wireTurn = (turnOpts) => {
  		let pendingResolve;
  		let pendingReject;
-@@ -504,6 +512,7 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
+@@ -504,6 +529,7 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
  		channel.onClose(onClose);
  		const onAbort = () => {
  			if (isSettled) return;
@@ -130,7 +178,7 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..a0adaf1ba3373aa869b8a0bfd4a30a92
  			try {
  				channel.send({ type: "abort" });
  			} catch {}
-@@ -644,11 +653,15 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
+@@ -644,11 +670,15 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
  		doStop: async () => {
  			if (stopped) throw new Error(`deepagents session ${sessionId} is already stopped; cannot stop.`);
  			stopped = true;
@@ -140,9 +188,9 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..a0adaf1ba3373aa869b8a0bfd4a30a92
 -				operation: "stop"
 -			});
 +			try {
-+				await saveAndStop({ channel, sessionId });
++				await saveAndStop({ channel, proc, sessionId });
 +			} catch (error) {
-+				await Promise.resolve(proc?.kill()).then(() => proc?.wait()).catch(() => {});
++				await endBridge(proc);
 +				channel.close();
 +				throw error;
 +			}
@@ -151,11 +199,11 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..a0adaf1ba3373aa869b8a0bfd4a30a92
  			return {
  				type: "resume-session",
  				harnessId: "deepagents",
-@@ -667,10 +680,28 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
+@@ -667,10 +697,29 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
  		}
  	};
  }
-+async function saveAndStop({ channel, sessionId }) {
++async function saveAndStop({ channel, proc, sessionId }) {
 +	const { promise, resolve, reject } = Promise.withResolvers();
 +	const fail = (why) => reject(/* @__PURE__ */ new Error(`deepagents session ${sessionId} was not saved: ${why}`));
 +	const timer = setTimeout(() => fail("no answer to stop within 30s"), 3e4);
@@ -164,7 +212,8 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..a0adaf1ba3373aa869b8a0bfd4a30a92
 +		if (data?.error) fail(data.error);
 +		else resolve();
 +	});
-+	channel.onClose(() => fail("the bridge closed the connection"));
++	if (proc) proc.wait().then(({ exitCode }) => exitCode === 0 ? resolve() : fail(`the bridge ended with ${exitCode}`), fail);
++	else channel.onClose(() => fail("the bridge closed the connection"));
 +	try {
 +		channel.send({ type: "stop" });
 +		await promise;
@@ -181,3 +230,14 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..a0adaf1ba3373aa869b8a0bfd4a30a92
  	} catch {}
  	let stopTimer;
  	try {
+@@ -680,9 +729,7 @@ async function teardown({ channel, proc, operation }) {
+ 		})]);
+ 	} finally {
+ 		if (stopTimer) clearTimeout(stopTimer);
+-		try {
+-			await proc?.kill();
+-		} catch {}
++		await endBridge(proc);
+ 		channel.close();
+ 	}
+ }

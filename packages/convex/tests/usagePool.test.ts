@@ -14,6 +14,7 @@ const NOW = Date.UTC(2026, 8, 23, 12);
 const PAYER = "auth_payer";
 const MEMBER = "auth_member";
 const PRO_EGRESS = PLAN_LIMITS.pro.caps.egressGb;
+const HOBBY_EGRESS = PLAN_LIMITS.free.caps.egressGb;
 const NO_SHARES = {
   sandboxHours: 0,
   hostedMcpHours: 0,
@@ -118,13 +119,13 @@ test("usage metered before the pool existed counts: reads sum the owner's meters
   vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
   vi.useFakeTimers({ now: NOW });
   const t = poolTest();
-  const a = await seedOrg(t, PAYER, "pro", "A");
-  const b = await seedOrg(t, PAYER, "pro", "B");
-  const other = await seedOrg(t, "auth_other", "pro", "Other");
+  const a = await seedOrg(t, PAYER, "free", "A");
+  const b = await seedOrg(t, PAYER, "free", "B");
+  const other = await seedOrg(t, "auth_other", "free", "Other");
   await t.run(async (ctx) => {
     for (const [accountId, egressGb, storageGb] of [
-      [a.accountId, 6, 2],
-      [b.accountId, 9, 3],
+      [a.accountId, 2, 2],
+      [b.accountId, 4, 3],
       [other.accountId, 30, 50],
     ] as const) {
       await ctx.db.insert("usageMeters", {
@@ -151,23 +152,128 @@ test("usage metered before the pool existed counts: reads sum the owner's meters
       (row) => ({ egressGb: row.egressGb, storageGb: row.storageGb }),
     );
 
-  // Before any write: (6 + 9) / 30 of egress, 5 / 50 of storage, no row.
+  // Before any write: (2 + 4) / 15 of egress, 5 / 10 of storage, no row.
   expect((await status(t, b.accountId))?.shares).toEqual({
     ...NO_SHARES,
-    egressGb: 50,
-    storageGb: 10,
+    egressGb: 40,
+    storageGb: 50,
   });
   expect(await pools()).toEqual([]);
 
   // The first write starts the row from the meters, the delta counted once.
   await record(t, a.accountId, { egressGb: 3 });
-  expect(await pools()).toEqual([{ egressGb: 18, storageGb: 5 }]);
+  expect(await pools()).toEqual([{ egressGb: 9, storageGb: 5 }]);
   await record(t, b.accountId, { egressGb: 3 });
-  expect(await pools()).toEqual([{ egressGb: 21, storageGb: 5 }]);
-  expect((await status(t, a.accountId))?.shares.egressGb).toBe(70);
+  expect(await pools()).toEqual([{ egressGb: 12, storageGb: 5 }]);
+  expect((await status(t, a.accountId))?.shares.egressGb).toBe(80);
+});
+
+test("after an upgrade, use made on Hobby does not count against Pro's limits", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+  vi.useFakeTimers({ now: NOW });
+  const t = poolTest();
+  const { accountId } = await seedOrg(t, PAYER, "free", "A");
+  await record(t, accountId, { egressGb: HOBBY_EGRESS });
+  expect(await status(t, accountId)).toMatchObject({ usedPercent: 100 });
+
+  await setPlan(t, PAYER, "pro");
+  expect(await status(t, accountId)).toMatchObject({
+    plan: "pro",
+    usedPercent: 0,
+    shares: NO_SHARES,
+  });
+  await record(t, accountId, { egressGb: PRO_EGRESS / 2 });
+
+  expect((await status(t, accountId))?.shares.egressGb).toBe(50);
+  const usage = await t.query(api.account.budget.getForActiveOrg, {});
+  expect(usage).toMatchObject({
+    usedPercent: 50,
+    level: "ok",
+    shares: { ...NO_SHARES, egressGb: 50 },
+  });
+  // What counts against the limit is the Pro use; the month's whole use stays in the totals.
+  expect(usage?.counted.egressGb).toBe(PRO_EGRESS / 2);
+  expect(usage?.totals.egressGb).toBe(HOBBY_EGRESS + PRO_EGRESS / 2);
+});
+
+test("back on Pro in the same month, the limit continues where it stopped, and Hobby counts the whole month", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+  vi.useFakeTimers({ now: NOW });
+  const t = poolTest();
+  const { accountId } = await seedOrg(t, PAYER, "free", "A");
+  const egress = async (): Promise<number | undefined> =>
+    (await status(t, accountId))?.shares.egressGb;
+  await record(t, accountId, { egressGb: 3 });
+  await setPlan(t, PAYER, "pro");
+  await record(t, accountId, { egressGb: 12 });
+  expect(await egress()).toBe(40);
+
+  await setPlan(t, PAYER, "free");
+  expect(await egress()).toBe(100);
+  await record(t, accountId, { egressGb: 3 });
+  expect(await egress()).toBe(120);
+
+  await setPlan(t, PAYER, "pro");
+  expect(await egress()).toBe(40);
+  await record(t, accountId, { egressGb: 3 });
+  expect(await egress()).toBe(50);
+});
+
+test("an earlier month with no use recorded on Pro still shows its whole use", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+  vi.useFakeTimers({ now: Date.UTC(2026, 7, 23, 12) });
+  const t = poolTest();
+  const { accountId } = await seedOrg(t, PAYER, "free", "A");
+  await record(t, accountId, { egressGb: HOBBY_EGRESS });
+
+  vi.setSystemTime(NOW);
+  await setPlan(t, PAYER, "pro");
+  await record(t, accountId, { egressGb: PRO_EGRESS / 5 });
+
+  const earlier = await t.query(api.account.budget.getForActiveOrg, {
+    month: "2026-08",
+  });
+  expect(earlier?.counted.egressGb).toBe(HOBBY_EGRESS);
+  expect(earlier?.usedPercent).toBe((HOBBY_EGRESS / PRO_EGRESS) * 100);
+  const current = await t.query(api.account.budget.getForActiveOrg, {});
+  expect(current?.counted.egressGb).toBe(PRO_EGRESS / 5);
+  expect(current?.usedPercent).toBe(20);
+});
+
+test("the 80% warning on Pro waits for 80% of use made on Pro", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+  vi.useFakeTimers({ now: NOW });
+  const t = poolTest();
+  const { accountId } = await seedOrg(t, PAYER, "free", "A");
+  await record(t, accountId, { egressGb: 11 });
+  await setPlan(t, PAYER, "pro");
+  await record(t, accountId, { egressGb: 15 });
+  const early = await claim(t, accountId);
+  await record(t, accountId, { egressGb: 9 });
+
+  expect([early, await claim(t, accountId)]).toEqual([false, true]);
+});
+
+test("taken off the unlimited list, a Pro owner is not stopped for use made while listed", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+  vi.stubEnv("BROODS_UNLIMITED_OWNERS", PAYER);
+  vi.useFakeTimers({ now: NOW });
+  const t = poolTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await record(t, accountId, { egressGb: PRO_EGRESS * 2 });
+
+  vi.stubEnv("BROODS_UNLIMITED_OWNERS", "");
+  expect(await status(t, accountId)).toMatchObject({
+    enforced: true,
+    usedPercent: 0,
+  });
+  await record(t, accountId, { egressGb: PRO_EGRESS / 2 });
+
+  expect((await status(t, accountId))?.usedPercent).toBe(50);
 });
 
 test("deleting an org leaves the owner's pool where it was", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
   vi.useFakeTimers({ now: NOW });
   const t = poolTest();
   const a = await seedOrg(t, PAYER, "pro", "A");
@@ -373,6 +479,18 @@ async function seedOrg(
     });
 
     return { orgId: orgId, accountId: accountId };
+  });
+}
+
+// What a plan change writes: the owner's row and every org they own.
+async function setPlan(t: T, owner: string, plan: Plan): Promise<void> {
+  await t.run(async (ctx) => {
+    await ctx.db.patch(await userId(ctx, owner, plan), { plan: plan });
+    const owned = await ctx.db
+      .query("orgs")
+      .withIndex("by_ownerAuthId", (q) => q.eq("ownerAuthId", owner))
+      .collect();
+    for (const org of owned) await ctx.db.patch(org._id, { plan: plan });
   });
 }
 

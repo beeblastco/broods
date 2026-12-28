@@ -45,16 +45,17 @@ const DEEPAGENTS_MEMORY_FIX: [string, string][] = [
 const LEFT_OVER_BRIDGE_FIX: [string, string][] = [
   [
     "command: `node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ",
-    `command: \`\${coords ? "" : \`( for p in $(grep -lF -- \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} /proc/[0-9]*/cmdline); do { IFS= read -rd "" a; IFS= read -rd "" b; } <$p && [ "$a" = node ] && [ "$b" = \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} ] && kill -KILL -- "-$(cut -d' ' -f5 $(dirname $p)/stat)" && for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done ) 2>/dev/null; \`}node \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} --workdir `,
+    `command: \`\${coords ? "" : \`( for p in /proc/[0-9]*/cmdline; do { IFS= read -rd "" a; IFS= read -rd "" b; } <$p && [ "$a" = node ] && [ "$b" = \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} ] && kill -KILL -- "-$(cut -d' ' -f5 $(dirname $p)/stat)" && for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done ) 2>/dev/null; \`}node \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} --workdir `,
   ],
 ];
 // The bridge exits without its engine, which holds about 400 MB of the machine's memory. The abort
-// comes first: a command the engine runs has its own process group and would go on without it. The
-// signal also ends an engine that is still starting, or that would start after the stop.
+// comes first: a command the engine runs has its own process group and would go on without it. Only
+// the first abort waits for the save, and a stopped turn has sent that, so the stop waits for it.
+// The signal also ends an engine that is still starting, or that would start after the stop.
 const OPENCODE_ENGINE_FIX: [string, string][] = [
   [
-    "\tonStop: () => runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {}\n",
-    "\tonDestroy: endRuntime,\n\tonStop: async () => {\n\t\tawait endRuntime();\n\t\treturn runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {};\n\t}\n",
+    "\tonStart: runTurn,\n\tonStop: () => runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {}\n",
+    "\tonStart: (start, turn) => runtime.turn = runTurn(start, turn),\n\tonDestroy: () => endRuntime(),\n\tonStop: async () => {\n\t\tawait endRuntime(runtime.turn);\n\t\treturn runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {};\n\t}\n",
   ],
   [
     "const runtime = {\n",
@@ -66,24 +67,49 @@ const OPENCODE_ENGINE_FIX: [string, string][] = [
   ],
   [
     "function closeRuntime() {\n",
-    "async function endRuntime() {\n\tconst { client, sessionId } = runtime;\n\tif (client && sessionId) await Promise.race([legacySessionAbort({ client, sessionId }).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2e3))]);\n\tengineStop.abort();\n\tcloseRuntime();\n}\nfunction closeRuntime() {\n",
+    "async function endRuntime(turn) {\n\tconst { client, sessionId } = runtime;\n\tif (client && sessionId) await Promise.race([Promise.allSettled([legacySessionAbort({ client, sessionId }), turn]), new Promise((resolve) => setTimeout(resolve, 2e3))]);\n\tengineStop.abort();\n\tcloseRuntime();\n}\nfunction closeRuntime() {\n",
   ],
 ];
-// The run's stop signal killed the bridge before it could end that command and answer the stop. A
-// stop while the bridge starts, or one it does not answer, still ends it, and the wait after that
-// removes its files. A bridge whose engine is not up yet does not know the chat's id: core does.
-const OPENCODE_STOP_FIX: [string, string][] = [
+// pnpm makes `.bin/opencode` a shell script that starts the engine as a child, so the stop signal
+// ended only that shell. Every install writes the script again, so the link comes right after it.
+const OPENCODE_ENGINE_LINK_FIX: [string, string][] = [
+  [
+    '{ command: "./node_modules/.bin/opencode --version" }',
+    '{ command: "ln -sf ../opencode-ai/bin/opencode.exe node_modules/.bin/opencode" }, { command: "./node_modules/.bin/opencode --version" }',
+  ],
+];
+// The run's stop signal killed the bridge before it could end its work and answer the stop. A stop
+// while the bridge starts, or one it does not answer, still ends it, and the wait after that
+// removes its files.
+const LAUNCH_FIX: [string, string][] = [
+  [
+    "\t\t\tconst proc = await toolSafeSandboxSession.spawn({\n",
+    '\t\t\tconst { abortSignal = new AbortController().signal } = startOpts;\n\t\t\tconst launch = new AbortController();\n\t\t\tconst stopLaunch = () => launch.abort(abortSignal.reason);\n\t\t\tabortSignal.addEventListener("abort", stopLaunch);\n\t\t\tif (abortSignal.aborted) stopLaunch();\n\t\t\tconst proc = await toolSafeSandboxSession.spawn({\n',
+  ],
   [
     "\t\t\t\tenv,\n\t\t\t\tabortSignal: startOpts.abortSignal\n\t\t\t});\n\t\t\tconst stderrTail = [];\n",
-    "\t\t\t\tenv\n\t\t\t});\n\t\t\ttry {\n\t\t\tconst stderrTail = [];\n",
+    '\t\t\t\tenv,\n\t\t\t\tabortSignal: launch.signal\n\t\t\t});\n\t\t\tabortSignal.removeEventListener("abort", stopLaunch);\n\t\t\ttry {\n\t\t\tconst stderrTail = [];\n',
   ],
   [
-    "\t\t\t});\n\t\t}\n\t};\n}\nfunction validateBuiltinToolFiltering(",
-    "\t\t\t});\n\t\t\t} catch (error) {\n\t\t\t\tawait Promise.resolve(proc.kill()).then(() => proc.wait()).catch(() => {});\n\t\t\t\tthrow error;\n\t\t\t}\n\t\t}\n\t};\n}\nfunction validateBuiltinToolFiltering(",
+    "\t\t\tconst bridgeEndpoint = await resolveBridgeEndpoint({\n\t\t\t\tsandboxSession,\n\t\t\t\tport: boundPort,\n\t\t\t\tportEndpointOverride: settings.portEndpoint\n\t\t\t});\n",
+    '\t\t\tconst bridgeEndpoint = await Promise.race([resolveBridgeEndpoint({\n\t\t\t\tsandboxSession,\n\t\t\t\tport: boundPort,\n\t\t\t\tportEndpointOverride: settings.portEndpoint\n\t\t\t}), new Promise((_, reject) => {\n\t\t\t\tif (abortSignal.aborted) reject(abortSignal.reason);\n\t\t\t\tabortSignal.addEventListener("abort", () => reject(abortSignal.reason));\n\t\t\t})]);\n',
   ],
+];
+// A bridge whose engine is not up yet does not know the chat's id: core does.
+const OPENCODE_STOP_FIX: [string, string][] = [
+  ...LAUNCH_FIX,
+  endBridgeFix("function validateBuiltinToolFiltering("),
   [
     '\t\t\t\t\tchannel.send({ type: "stop" });\n\t\t\t\t} catch (err) {\n\t\t\t\t\tclearTimeout(timer);\n\t\t\t\t\tunsub();\n\t\t\t\t\treject(err);\n\t\t\t\t}\n\t\t\t});\n',
-    '\t\t\t\t\tchannel.send({ type: "stop" });\n\t\t\t\t} catch (err) {\n\t\t\t\t\tclearTimeout(timer);\n\t\t\t\t\tunsub();\n\t\t\t\t\treject(err);\n\t\t\t\t}\n\t\t\t}).catch(async (error) => {\n\t\t\t\tawait Promise.resolve(proc?.kill()).then(() => proc?.wait()).catch(() => {});\n\t\t\t\tchannel.close();\n\t\t\t\tthrow error;\n\t\t\t});\n',
+    '\t\t\t\t\tchannel.send({ type: "stop" });\n\t\t\t\t} catch (err) {\n\t\t\t\t\tclearTimeout(timer);\n\t\t\t\t\tunsub();\n\t\t\t\t\treject(err);\n\t\t\t\t}\n\t\t\t}).catch(async (error) => {\n\t\t\t\tawait endBridge(proc);\n\t\t\t\tchannel.close();\n\t\t\t\tthrow error;\n\t\t\t});\n',
+  ],
+  [
+    "\t\t\t\t\ttry {\n\t\t\t\t\t\tawait proc?.kill();\n\t\t\t\t\t} catch {}\n",
+    "\t\t\t\t\tawait endBridge(proc);\n",
+  ],
+  [
+    "clearTimeout(stopTimer);\n\t\t\t\ttry {\n\t\t\t\t\tawait proc?.kill();\n\t\t\t\t} catch {}\n",
+    "clearTimeout(stopTimer);\n\t\t\t\tawait endBridge(proc);\n",
   ],
   [
     '\t\t\t\t\t...data != null && typeof data === "object" && !Array.isArray(data) ? { ...data } : {},\n',
@@ -101,16 +127,9 @@ const DEEPAGENTS_STOP_REPLY_FIX: [string, string][] = [
     "\tonStop: async () => {\n\t\tawait closeMcpClient().catch(() => {});\n",
   ],
 ];
-const DEEPAGENTS_STOP_WAIT_FIX: [string, string][] = [
-  // The turn's stop signal would kill the bridge that still has to save the chat.
-  [
-    "\t\t\t\tenv,\n\t\t\t\tabortSignal: startOpts.abortSignal\n\t\t\t});\n\t\t\tconst stderrTail = [];\n",
-    "\t\t\t\tenv\n\t\t\t});\n\t\t\ttry {\n\t\t\tconst stderrTail = [];\n",
-  ],
-  [
-    "\t\t\t});\n\t\t}\n\t};\n}\nfunction createSession(",
-    "\t\t\t});\n\t\t\t} catch (error) {\n\t\t\t\tawait Promise.resolve(proc.kill()).then(() => proc.wait()).catch(() => {});\n\t\t\t\tthrow error;\n\t\t\t}\n\t\t}\n\t};\n}\nfunction createSession(",
-  ],
+const DEEPAGENTS_STOP_FIX: [string, string][] = [
+  ...LAUNCH_FIX,
+  endBridgeFix("function createSession("),
   // The command of a stopped turn outlives the bridge, which exits as soon as it has saved.
   [
     "\tlet stopped = false;\n\tconst wireTurn",
@@ -123,9 +142,9 @@ const DEEPAGENTS_STOP_WAIT_FIX: [string, string][] = [
   [
     '\t\t\tawait teardown({\n\t\t\t\tchannel,\n\t\t\t\tproc,\n\t\t\t\toperation: "stop"\n\t\t\t});\n',
     `\t\t\ttry {
-\t\t\t\tawait saveAndStop({ channel, sessionId });
+\t\t\t\tawait saveAndStop({ channel, proc, sessionId });
 \t\t\t} catch (error) {
-\t\t\t\tawait Promise.resolve(proc?.kill()).then(() => proc?.wait()).catch(() => {});
+\t\t\t\tawait endBridge(proc);
 \t\t\t\tchannel.close();
 \t\t\t\tthrow error;
 \t\t\t}
@@ -135,7 +154,7 @@ const DEEPAGENTS_STOP_WAIT_FIX: [string, string][] = [
   ],
   [
     "async function teardown({ channel, proc, operation }) {\n\tchannel.beginClose();\n\ttry {\n\t\tif (!channel.isClosed())",
-    `async function saveAndStop({ channel, sessionId }) {
+    `async function saveAndStop({ channel, proc, sessionId }) {
 \tconst { promise, resolve, reject } = Promise.withResolvers();
 \tconst fail = (why) => reject(/* @__PURE__ */ new Error(\`deepagents session \${sessionId} was not saved: \${why}\`));
 \tconst timer = setTimeout(() => fail("no answer to stop within 30s"), 3e4);
@@ -144,7 +163,8 @@ const DEEPAGENTS_STOP_WAIT_FIX: [string, string][] = [
 \t\tif (data?.error) fail(data.error);
 \t\telse resolve();
 \t});
-\tchannel.onClose(() => fail("the bridge closed the connection"));
+\tif (proc) proc.wait().then(({ exitCode }) => exitCode === 0 ? resolve() : fail(\`the bridge ended with \${exitCode}\`), fail);
+\telse channel.onClose(() => fail("the bridge closed the connection"));
 \ttry {
 \t\tchannel.send({ type: "stop" });
 \t\tawait promise;
@@ -158,17 +178,37 @@ async function teardown({ channel, proc, operation }) {
 \ttry {
 \t\tif (operation && !channel.isClosed())`,
   ],
+  [
+    "\t\ttry {\n\t\t\tawait proc?.kill();\n\t\t} catch {}\n",
+    "\t\tawait endBridge(proc);\n",
+  ],
+];
+// The library reads the skills again only when its saved list is null, and a new bridge has no
+// agent yet to reset it with.
+const DEEPAGENTS_SKILLS_FIX: [string, string][] = [
+  [
+    "\t\tif (agent != null && start.skillsChanged === true) await agent.updateState(config, { skillsMetadata: new Overwrite([]) });\n",
+    "",
+  ],
+  [
+    "\tlet resumeInput = { messages: [{\n",
+    "\tlet resumeInput = { ...start.skillsChanged === true && start.skillsPaths?.length ? { skillsMetadata: null } : {}, messages: [{\n",
+  ],
 ];
 const BRIDGE_FIXES: Record<string, [string, string][]> = {
   "@ai-sdk/harness-deepagents": [
     ...DEEPAGENTS_MEMORY_FIX,
     ...DEEPAGENTS_STOP_REPLY_FIX,
+    ...DEEPAGENTS_SKILLS_FIX,
   ],
   "@ai-sdk/harness-opencode": OPENCODE_ENGINE_FIX,
 };
-const STOP_FIXES: Record<string, [string, string][]> = {
-  "@ai-sdk/harness-deepagents": DEEPAGENTS_STOP_WAIT_FIX,
-  "@ai-sdk/harness-opencode": OPENCODE_STOP_FIX,
+const CORE_FIXES: Record<string, [string, string][]> = {
+  "@ai-sdk/harness-deepagents": DEEPAGENTS_STOP_FIX,
+  "@ai-sdk/harness-opencode": [
+    ...OPENCODE_ENGINE_LINK_FIX,
+    ...OPENCODE_STOP_FIX,
+  ],
 };
 const BRIDGE_ASSET = /new URL\("\.\/bridge\/([^"]+)", import\.meta\.url\)/g;
 
@@ -226,7 +266,7 @@ async function adapterPatch(name: string, version: string): Promise<string> {
         : embedBridgeAssets(
             applyFixes(source, [
               ...LEFT_OVER_BRIDGE_FIX,
-              ...(STOP_FIXES[name] ?? []),
+              ...(CORE_FIXES[name] ?? []),
             ]),
           ),
     );
@@ -257,6 +297,16 @@ function applyFixes(source: string, fixes: [string, string][]): string {
 
     return before + to + after;
   }, source);
+}
+
+// `next` is the function after the launch, which differs per adapter.
+function endBridgeFix(next: string): [string, string] {
+  const end = "\t\t\t});\n\t\t}\n\t};\n}\n";
+
+  return [
+    end + next,
+    `\t\t\t});\n\t\t\t} catch (error) {\n\t\t\t\tawait endBridge(proc);\n\t\t\t\tthrow error;\n\t\t\t}\n\t\t}\n\t};\n}\nasync function endBridge(proc) {\n\tlet timer;\n\tawait Promise.race([Promise.resolve(proc?.kill()).then(() => proc?.wait()).catch(() => {}), new Promise((resolve) => {\n\t\ttimer = setTimeout(resolve, 5e3);\n\t})]);\n\tclearTimeout(timer);\n}\n${next}`,
+  ];
 }
 
 function embedBridgeAssets(source: string): string {
