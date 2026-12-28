@@ -528,20 +528,30 @@ export async function streamHarnessTurn(
 ): Promise<HarnessTurnStream> {
   const { abortSignal, agent, messages, nativeSession } = options;
   if (!("runId" in nativeSession)) {
+    const stream = await agent
+      .stream({
+        messages: messages,
+        session: nativeSession,
+        abortSignal: abortSignal,
+      })
+      .catch((error: unknown): never => {
+        throw TOOL_MISSING.test(toErrorMessage(error))
+          ? new Error(TOOL_MISSING_TEXT, { cause: error })
+          : error;
+      });
+
     return {
-      stream: await agent
-        .stream({
-          messages: messages,
-          session: nativeSession,
-          abortSignal: abortSignal,
-        })
-        .catch((error: unknown): never => {
-          throw TOOL_MISSING.test(toErrorMessage(error))
-            ? new Error(TOOL_MISSING_TEXT, { cause: error })
-            : error;
-        }),
+      stream: stream,
       openApprovals: (): string[] => [],
-      settled: async (): Promise<boolean> => true,
+      // Until its steps are in, the SDK suspends the turn where it should stop and save it.
+      settled: async (): Promise<boolean> => {
+        await Promise.race([
+          Promise.allSettled([stream.steps]),
+          Bun.sleep(HARNESS_CANCEL_TIMEOUT_MS),
+        ]);
+
+        return true;
+      },
     };
   }
   const prompt = await shrinkPromptImages(messages);

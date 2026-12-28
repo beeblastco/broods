@@ -1,9 +1,12 @@
 diff --git a/dist/bridge/index.mjs b/dist/bridge/index.mjs
-index 2a705360a1254b115548d8ff8e6e3fb982c5da36..0590ca3ea7c7311af89d4b82cba4cf7b16b24fcd 100644
+index 2a705360a1254b115548d8ff8e6e3fb982c5da36..493a739f6ab9f6a7a89bfed48b38e6088419edbd 100644
 --- a/dist/bridge/index.mjs
 +++ b/dist/bridge/index.mjs
-@@ -785,10 +785,15 @@ async function runBridge(options) {
+@@ -783,12 +783,18 @@ async function runBridge(options) {
+ 				drainThenExit(ws, 1e3, "destroy");
+ 				return;
  			case "stop":
++				if (activeTurn) turnAbort?.abort();
  				currentTurnState = "done";
  				writeBridgeMeta("done");
 -				sendControl(ws, {
@@ -22,7 +25,7 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..0590ca3ea7c7311af89d4b82cba4cf7b
  				drainThenExit(ws, 1e3, "stop");
  		}
  	};
-@@ -1509,6 +1514,7 @@ function getCheckpointStorageKey({ threadId, namespace, checkpointId }) {
+@@ -1509,6 +1515,7 @@ function getCheckpointStorageKey({ threadId, namespace, checkpointId }) {
  	]);
  }
  function pruneMemorySaver({ saver }) {
@@ -30,7 +33,7 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..0590ca3ea7c7311af89d4b82cba4cf7b
  	const retainedCheckpointKeys = /* @__PURE__ */ new Set();
  	for (const [threadId, namespaces] of Object.entries(saver.storage)) {
  		for (const [namespace, checkpoints] of Object.entries(namespaces)) {
-@@ -1589,14 +1595,13 @@ async function saveMemorySaver({ path, saver }) {
+@@ -1589,14 +1596,13 @@ async function saveMemorySaver({ path, saver }) {
  			};
  			await writeLine(SNAPSHOT_HEADER);
  			for (const [threadId, namespaces] of Object.entries(saver.storage)) for (const [namespace, checkpoints] of Object.entries(namespaces)) {
@@ -47,7 +50,7 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..0590ca3ea7c7311af89d4b82cba4cf7b
  				await writeLine([
  					"S",
  					encodeString(threadId),
-@@ -1604,8 +1609,9 @@ async function saveMemorySaver({ path, saver }) {
+@@ -1604,8 +1610,9 @@ async function saveMemorySaver({ path, saver }) {
  					encodeString(checkpointId),
  					encodeBytes(checkpoint),
  					encodeBytes(metadata),
@@ -58,7 +61,7 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..0590ca3ea7c7311af89d4b82cba4cf7b
  			}
  			for (const [key, indexedWrites] of Object.entries(saver.writes)) {
  				if (!retainedCheckpointKeys.has(key)) continue;
-@@ -1906,7 +1912,6 @@ async function runTurn(start, turn) {
+@@ -1906,7 +1913,6 @@ async function runTurn(start, turn) {
  		readableSkillRoots: start.readableSkillRoots
  	});
  	if (agent == null || agentConfigurationSignature !== nextAgentConfigurationSignature || start.skillsChanged === true) {
@@ -66,7 +69,7 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..0590ca3ea7c7311af89d4b82cba4cf7b
  		await closeMcpClient();
  		const builtinToolFilteringMiddleware = createBuiltinToolFilteringMiddleware({
  			builtinToolFiltering: start.builtinToolFiltering,
-@@ -1965,7 +1970,7 @@ async function runTurn(start, turn) {
+@@ -1965,7 +1971,7 @@ async function runTurn(start, turn) {
  			return [];
  		}
  	};
@@ -75,12 +78,7 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..0590ca3ea7c7311af89d4b82cba4cf7b
  		role: "user",
  		content: typeof start.prompt === "string" ? start.prompt : start.prompt.map((part) => {
  			switch (part.type) {
-@@ -2101,15 +2106,17 @@ await runBridge({
- 		try {
- 			await runTurn(start, turn);
- 		} finally {
-+			turn.hasEnded = true;
- 			pruneMemorySaver({ saver: checkpointer });
+@@ -2105,11 +2111,12 @@ await runBridge({
  		}
  	},
  	onStop: async () => {
@@ -90,7 +88,7 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..0590ca3ea7c7311af89d4b82cba4cf7b
  			path: conversationCheckpointPath,
  			saver: checkpointer
  		});
-+		if (currentTurn && (!currentTurn.hasEnded || currentTurn.abortSignal.aborted)) await endCommands().catch(() => {});
++		if (currentTurn?.abortSignal.aborted) await endCommands().catch(() => {});
  		return {};
  	},
  	onDestroy: async () => {

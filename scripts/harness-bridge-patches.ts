@@ -138,12 +138,12 @@ const DEEPAGENTS_STOP_REPLY_FIX: [string, string][] = [
 // group. What a turn that ended by itself left running goes on.
 const DEEPAGENTS_COMMANDS_FIX: [string, string][] = [
   [
-    "\t\t} finally {\n\t\t\tpruneMemorySaver(",
-    "\t\t} finally {\n\t\t\tturn.hasEnded = true;\n\t\t\tpruneMemorySaver(",
+    '\t\t\tcase "stop":\n',
+    '\t\t\tcase "stop":\n\t\t\t\tif (activeTurn) turnAbort?.abort();\n',
   ],
   [
     "\t\t\tsaver: checkpointer\n\t\t});\n\t\treturn {};\n",
-    "\t\t\tsaver: checkpointer\n\t\t});\n\t\tif (currentTurn && (!currentTurn.hasEnded || currentTurn.abortSignal.aborted)) await endCommands().catch(() => {});\n\t\treturn {};\n",
+    "\t\t\tsaver: checkpointer\n\t\t});\n\t\tif (currentTurn?.abortSignal.aborted) await endCommands().catch(() => {});\n\t\treturn {};\n",
   ],
   [
     "async function closeMcpClient() {\n",
