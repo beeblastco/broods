@@ -674,12 +674,34 @@ function freeCardPosition(nodes: CanvasNode[]): CanvasNode["position"] {
   );
 }
 
-/** Null without a config or the encryption secret: the save goes on and leaves the stored one. */
+/** The row's config with the card's edits in it, or an empty one when the card changed nothing. */
+async function editedSandboxConfig(
+  ctx: MutationCtx,
+  row: Doc<"sandboxConfigs">,
+  previous: Record<string, unknown>,
+  sent: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (stableJson(previous) === stableJson(sent) || !hasEncryptionSecret()) {
+    return {};
+  }
+  const stored = await decryptSandboxConfig(
+    row,
+    await accountCipherForWrite(ctx, row.accountId),
+  );
+  if (row.encryptedConfig && Object.keys(stored).length === 0) {
+    throw new ClientError(
+      `The stored settings of sandbox ${row.name} cannot be read, so its card cannot change them.`,
+    );
+  }
+
+  return mergeCanvasSandboxConfig(stored, previous, sent);
+}
+
+/** Null without a config or the encryption secret: the save goes on without one. */
 async function encryptSandboxConfigFields(
   ctx: MutationCtx,
   accountId: Id<"accounts">,
   config: Record<string, unknown>,
-  existing?: Doc<"sandboxConfigs">,
 ): Promise<{
   encryptedConfig: string;
   encryptionIv: string;
@@ -689,12 +711,7 @@ async function encryptSandboxConfigFields(
   const cipher = await accountCipherForWrite(ctx, accountId);
   const encrypted = await cipher.encrypt(
     "sandboxConfigs:encryptedConfig",
-    existing
-      ? mergeCanvasSandboxConfig(
-          await decryptSandboxConfig(existing, cipher),
-          config,
-        )
-      : config,
+    config,
   );
 
   return {
@@ -821,14 +838,20 @@ async function materializeSandboxNode(
         projectId: projectId,
         stageId: stageId,
         name: name,
-        description: description,
+        ...(description === previousData.description
+          ? {}
+          : { description: description }),
         managedBy: "dashboard",
         updatedAt: now,
         ...(await encryptSandboxConfigFields(
           ctx,
           account._id,
-          sandboxConfig,
-          existing,
+          await editedSandboxConfig(
+            ctx,
+            existing,
+            parseOr(configObject, previousData.config, {}),
+            sandboxConfig,
+          ),
         )),
       });
     }

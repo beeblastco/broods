@@ -1,8 +1,10 @@
-import { DEFAULT_SANDBOX_PROVIDER } from "./sandboxRules";
+import { ClientError } from "./clientError";
+import { stableJson } from "./objects";
+import { normalizeSandboxConfig } from "./sandboxRules";
 import { configObject, parseOr } from "./storedJson";
 
 // Layouts are read back verbatim: never envVars or options, which hold credentials. A key
-// the config tab edits belongs in this list, or a canvas save cannot clear it.
+// the config tab edits belongs in this list, or its change is lost on the next load.
 const DISPLAY_KEYS = [
   "image",
   "network",
@@ -13,29 +15,41 @@ const DISPLAY_KEYS = [
 ] as const;
 
 /**
- * The config a canvas save stores: what the card sent, plus the stored settings it never shows.
- * Another provider has its own options and limits, so only the env vars move to it.
+ * The config a canvas save stores: the stored one with only what the card changed, `null` or a
+ * missing key being a removal. A setting the card never shows goes only when the change makes the
+ * rules refuse it, or as `options` when the provider they belong to changed.
  */
 export function mergeCanvasSandboxConfig(
   stored: Record<string, unknown>,
+  previous: Record<string, unknown>,
   sent: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (Object.keys(stored).length === 0) return sent;
-  const { provider = DEFAULT_SANDBOX_PROVIDER } = stored;
-  if ((sent.provider ?? DEFAULT_SANDBOX_PROVIDER) !== provider) {
-    return stored.envVars === undefined
-      ? sent
-      : { envVars: stored.envVars, ...sent };
+  const next = { ...stored };
+  for (const key of Object.keys({ ...previous, ...sent })) {
+    if (stableJson(previous[key] ?? null) === stableJson(sent[key] ?? null)) {
+      continue;
+    }
+    if (sent[key] == null) delete next[key];
+    else next[key] = sent[key];
+  }
+  if (next.provider !== stored.provider && sent.options === undefined) {
+    delete next.options;
   }
 
-  const kept = { ...stored };
-  for (const key of DISPLAY_KEYS) delete kept[key];
-  // Neither a platform image nor a reserved sandbox can have a fallback.
-  if (sent.image !== undefined || sent.persistent === true) {
-    delete kept.fallbackProvider;
+  const before = sandboxDisplayConfig(stored);
+  const after = sandboxDisplayConfig(next);
+  if (!isAllowed(after)) return next;
+  for (const key of Object.keys(next)) {
+    const setting = { [key]: next[key] };
+    if (
+      isAllowed({ ...before, ...setting }) &&
+      !isAllowed({ ...after, ...setting })
+    ) {
+      delete next[key];
+    }
   }
 
-  return { ...kept, ...sent };
+  return next;
 }
 
 export function sandboxDisplayConfig(value: unknown): Record<string, unknown> {
@@ -52,4 +66,15 @@ export function sandboxDisplayConfig(value: unknown): Record<string, unknown> {
   }
 
   return display;
+}
+
+function isAllowed(config: Record<string, unknown>): boolean {
+  try {
+    normalizeSandboxConfig(config);
+
+    return true;
+  } catch (error) {
+    if (error instanceof ClientError) return false;
+    throw error;
+  }
 }

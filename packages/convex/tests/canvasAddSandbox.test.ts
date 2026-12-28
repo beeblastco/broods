@@ -282,15 +282,22 @@ test("a canvas edit keeps the settings its card never shows", async () => {
     });
   };
 
+  await t.run(
+    async (ctx) => await ctx.db.patch(sandboxId, { description: "Build box" }),
+  );
+
   expect(await save({ label: "renamed" })).toEqual(stored);
   expect(
     await save({ config: { ...CONFIG, permissionMode: "bypass" } }),
   ).toEqual({ ...stored, permissionMode: "bypass" });
-  expect(await save({ config: { ...CONFIG, provider: "daytona" } })).toEqual({
-    ...CONFIG,
-    provider: "daytona",
-    envVars: stored.envVars,
-  });
+  expect(await t.run(async (ctx) => await ctx.db.get(sandboxId))).toMatchObject(
+    { name: "renamed", description: "Build box" },
+  );
+
+  await t.run(
+    async (ctx) => await ctx.db.patch(sandboxId, { encryptionTag: "broken" }),
+  );
+  await expect(save({ config: CONFIG })).rejects.toThrow("cannot be read");
 });
 
 async function seed(t: T): Promise<Scope> {
