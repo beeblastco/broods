@@ -26,7 +26,11 @@ import {
 import { EXTRA_USAGE_RATES_EUR } from "./model/extraUsageRates";
 import { currentOf } from "./model/orgBilling";
 import { userByAuthId } from "./model/ownership/org";
-import { isManagedService, type ResourceCaps } from "./model/planLimits";
+import {
+  isManagedService,
+  limitsApply,
+  type ResourceCaps,
+} from "./model/planLimits";
 import { meterMonth } from "./model/pricing";
 import { stripeApi } from "./stripe";
 
@@ -221,8 +225,18 @@ export const claimCharge = internalMutation({
   returns: v.union(v.null(), pendingChargeValidator),
   handler: async (ctx, args): Promise<PendingCharge | null> => {
     const charge = await ctx.db.get(args.chargeId);
-    // Taking the first charged month away also stops charges that are not at Stripe yet.
-    if (charge?.status !== "pending" || !chargesExtraUsage(charge.month)) {
+    if (charge?.status !== "pending") return null;
+    // An owner made unlimited after the charge was opened is never billed for it.
+    if (!limitsApply(charge.ownerAuthId)) {
+      await ctx.db.patch(charge._id, { status: "void", updatedAt: Date.now() });
+
+      return null;
+    }
+    // Taking the first charged month away also stops charges that are not at Stripe yet. The
+    // row goes to the back of the retry queue, so it cannot hold up a month that is charged.
+    if (!chargesExtraUsage(charge.month)) {
+      await ctx.db.patch(charge._id, { updatedAt: Date.now() });
+
       return null;
     }
     const subs = await ctx.runQuery(

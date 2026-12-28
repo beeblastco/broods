@@ -809,13 +809,14 @@ function toPercent(part: number, base: number): number {
   return base > 0 ? Math.round((part / base) * 1000) / 10 : 0;
 }
 
-// A write made while the owner is on Pro also counts in the pool's Pro-time usage.
+// A write made while the owner is on Pro, and not listed as unlimited, also counts in the
+// pool's Pro-time usage. Only that usage can be billed.
 function proUsageOf(
   org: Doc<"orgs">,
   before: UsageQuantities | undefined,
   usage: Partial<UsageQuantities>,
 ): { proUsage?: UsageQuantities } {
-  return org.plan === "pro"
+  return org.plan === "pro" && limitsApply(org.ownerAuthId)
     ? { proUsage: addQuantities({ ...EMPTY_USAGE, ...before }, usage) }
     : {};
 }

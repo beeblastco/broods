@@ -82,6 +82,20 @@ test("past 100% the notice names what is over and the owner sees the amount and 
   });
 });
 
+test("an amount at the early charge level is said to be charged within the hour, not at the month's close", () => {
+  const extra: ExtraUsage = { ...ON, cents: { ...NONE, egressGb: 6_000 } };
+
+  expect(extraUsageNotice(extra, over({ egressGb: 900 }), OWNER)?.detail).toBe(
+    "€60.00 extra · charged within the hour",
+  );
+  expect(extraUsageRows(extra, "2027-01")).toEqual([
+    {
+      label: "Extra usage so far in January · charged within the hour",
+      amount: "€60.00",
+    },
+  ]);
+});
+
 test("a rest under the smallest charge is said to be not charged", () => {
   const extra: ExtraUsage = { ...ON, cents: { ...NONE, storageGb: 30 } };
 

@@ -158,9 +158,11 @@ export function extraUsageRows(extra: ExtraUsage, month: string): ExtraRow[] {
   const rest =
     unbilled === 0
       ? ""
-      : unbilled >= EXTRA_USAGE_MIN_CHARGE_CENTS
-        ? `, the rest on ${day(extra.closesOn)}`
-        : `, the rest ${restNote(extra, unbilled)}`;
+      : unbilled >= extra.earlyChargeCents
+        ? ", the rest within the hour"
+        : unbilled >= EXTRA_USAGE_MIN_CHARGE_CENTS
+          ? `, the rest on ${day(extra.closesOn)}`
+          : `, the rest ${restNote(extra, unbilled)}`;
 
   return [
     ...failed,
@@ -209,7 +211,10 @@ function monthName(month: string): string {
   });
 }
 
+// From the early charge amount on, the hourly check charges it before the month closes.
 function restNote(extra: ExtraUsage, unbilled: number): string {
+  if (unbilled >= extra.earlyChargeCents) return "charged within the hour";
+
   return unbilled >= EXTRA_USAGE_MIN_CHARGE_CENTS
     ? `charged ${day(extra.closesOn)}`
     : `under ${euros(EXTRA_USAGE_MIN_CHARGE_CENTS)} is not charged`;

@@ -486,13 +486,41 @@ test("with the first charged month taken away again, a charge not yet at Stripe 
   vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "");
   await sweepAt(t, MAR_2 + 60 * 60 * 1000);
   expect(stripe.finalized).toEqual([]);
-  expect((await charges(t)).map((charge) => charge.status)).toEqual([
-    "pending",
+  // It goes to the back of the retry queue, so rows like it cannot hold up charged months.
+  expect(await charges(t)).toMatchObject([
+    { status: "pending", updatedAt: MAR_2 + 60 * 60 * 1000 },
   ]);
 
   vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "2027-02");
   await sweepAt(t, MAR_2 + 2 * 60 * 60 * 1000);
   expect(stripe.finalized).toHaveLength(1);
+});
+
+test("a charge still waiting when its owner is listed as unlimited is dropped, not sent", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+  stripe.failNext = "finalize";
+  await sweepAt(t, MAR_2);
+
+  vi.stubEnv("BROODS_UNLIMITED_OWNERS", PAYER);
+  await sweepAt(t, MAR_2 + 60 * 60 * 1000);
+
+  expect(stripe.finalized).toEqual([]);
+  expect((await charges(t)).map((charge) => charge.status)).toEqual(["void"]);
+});
+
+test("use made while listed as unlimited is not billed after the owner is taken off the list", async () => {
+  vi.stubEnv("BROODS_UNLIMITED_OWNERS", PAYER);
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 600 });
+
+  vi.stubEnv("BROODS_UNLIMITED_OWNERS", "");
+  await recordAt(t, FEB_20, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+  await sweepAt(t, MAR_2);
+
+  expect((await charges(t)).map(centsOf)).toEqual([150]);
 });
 
 test("a crash between two lines adds only the missing line on the retry", async () => {
