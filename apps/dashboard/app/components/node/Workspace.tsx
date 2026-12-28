@@ -8,7 +8,10 @@ import {
   type ChipStatus,
 } from "@/app/components/node/ResourceChip";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
-import { workspaceMemberStatus } from "@/app/lib/memberStatus";
+import {
+  workspaceMemberStatus,
+  type MemberStatus,
+} from "@/app/lib/memberStatus";
 import { workspaceStateText } from "@broods/convex/model/canvasLayout";
 import type { NodeProps } from "@xyflow/react";
 import { FolderOpen } from "lucide-react";
@@ -23,7 +26,8 @@ export function WorkspaceNode({
   const infraAnalysis = useInfraAnalysis();
   const state = infraAnalysis.workspaceStates[id];
   const sharedCount = infraAnalysis.agentRefCounts[id] ?? 0;
-  const status = workspaceChipStatus(state, sharedCount);
+  const memberStatus = workspaceMemberStatus(state, nodeData.config);
+  const status = workspaceChipStatus(state, sharedCount, memberStatus);
 
   if (parentId !== undefined) {
     const expanded = expandedMemberId === id;
@@ -49,6 +53,7 @@ export function WorkspaceNode({
       nodeType="workspace"
       data={nodeData}
       icon={<FolderOpen className="size-3.5" />}
+      liveStatus={memberStatus?.level === "warn" ? memberStatus : undefined}
       showSideHandles={true}
     />
   );
@@ -57,14 +62,14 @@ export function WorkspaceNode({
 function workspaceChipStatus(
   state: WorkspaceSandboxState | undefined,
   sharedCount: number,
+  status: MemberStatus | null,
 ): ChipStatus | undefined {
   const shared = sharedCount > 1 ? `shared ×${sharedCount}` : undefined;
-  if (!state) return shared ? { text: shared } : undefined;
-  const status = workspaceMemberStatus(state);
-  if (!status || state.kind === "readonly") {
+  if (!status) return shared ? { text: shared } : undefined;
+  if (!state || status.level === "warn" || state.kind === "readonly") {
     return {
-      color: status?.color,
-      text: [status?.label, shared].filter(Boolean).join(" · "),
+      color: status.color,
+      text: [status.label, shared].filter(Boolean).join(" · "),
     };
   }
 

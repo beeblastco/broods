@@ -59,6 +59,7 @@ export async function idsForStage(
   const workspaces = await ctx.db
     .query("workspaceConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
     .collect();
   const agents = await ctx.db
     .query("agentConfigs")
@@ -149,6 +150,7 @@ export async function resourcesForStage(
   const workspaces = await ctx.db
     .query("workspaceConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
     .collect();
   const agents = await ctx.db
     .query("agentConfigs")

@@ -10,6 +10,10 @@ import {
   type SkillManifestConfig,
 } from "../src/manifest.ts";
 import {
+  defineGmailChannel,
+  defineGmailConnection,
+  defineNotionChannel,
+  defineNotionConnection,
   defineSandbox,
   defineTelegramChannel,
   defineTelegramConnection,
@@ -273,7 +277,7 @@ test("compileProject rejects a sandbox listed twice", async (): Promise<void> =>
 import { defineAgent, defineSandbox } from "${RESOURCES_MODULE}";
 
 export const runner = defineSandbox({ name: "runner", provider: "lambda" });
-export const browser = defineSandbox({ name: "browser", provider: "lambda" });
+export const browser = defineSandbox({ name: "browser", provider: "sandbox" });
 
 export const support = defineAgent({
   name: "support",
@@ -471,8 +475,8 @@ test("compileProject rejects a later sandbox that also backs a workspace", async
 import { defineAgent, defineSandbox, defineWorkspace } from "${RESOURCES_MODULE}";
 
 export const repo = defineWorkspace({ name: "repo", storage: { provider: "s3" } });
-export const runner = defineSandbox({ name: "runner", provider: "lambda" });
-export const browser = defineSandbox({ name: "browser", provider: "lambda" });
+export const runner = defineSandbox({ name: "runner", provider: "sandbox" });
+export const browser = defineSandbox({ name: "browser", provider: "sandbox" });
 
 export const support = defineAgent({
   name: "support",
@@ -495,7 +499,7 @@ test("compileProject accepts the first sandbox backing a workspace", async (): P
 import { defineAgent, defineSandbox, defineWorkspace } from "${RESOURCES_MODULE}";
 
 export const repo = defineWorkspace({ name: "repo", storage: { provider: "s3" } });
-export const runner = defineSandbox({ name: "runner", provider: "lambda" });
+export const runner = defineSandbox({ name: "runner", provider: "sandbox" });
 
 export const support = defineAgent({
   name: "support",
@@ -609,7 +613,7 @@ export const repo = defineWorkspace({
   );
 });
 
-test("compileProject rejects S3 workspaces on an incompatible default sandbox", async (): Promise<void> => {
+test("compileProject rejects a workspace on a sandbox that cannot mount it", async (): Promise<void> => {
   const cwd = await fixtureProject(
     "",
     `
@@ -634,34 +638,37 @@ export const support = defineAgent({
   );
 
   await expect(compileProject({ cwd: cwd, command: "dev" })).rejects.toThrow(
-    'Agent "support" workspace "repo" uses sandbox "runner" (e2b) which does not support S3 workspace mounts',
+    'Agent "support" workspace "repo" uses sandbox "runner" (e2b): a workspace mounts only on a sandbox whose provider is one of machine, sandbox, daytona, vercel',
   );
 });
 
-test("compileProject puts a disk workspace only on a persistent worker sandbox", async (): Promise<void> => {
-  const project = (persistent: boolean): Promise<string> =>
+test("compileProject refuses the removed disk storage and a workspace on an e2b sandbox", async (): Promise<void> => {
+  const project = (storage: string): Promise<string> =>
     fixtureProject(
       "",
       `
 import { defineAgent, defineSandbox, defineWorkspace } from "${RESOURCES_MODULE}";
 
-export const project = defineWorkspace({ name: "project", storage: { provider: "disk" } });
+export const project = defineWorkspace({ name: "project"${storage} });
 
-export const disk = defineSandbox({ name: "disk", provider: "worker", persistent: ${persistent} });
+export const box = defineSandbox({ name: "box", provider: "e2b", persistent: true });
 
-export const coder = defineAgent({ name: "coder", sandboxes: [disk], workspaces: [project] });
+export const coder = defineAgent({ name: "coder", sandboxes: [box], workspaces: [project] });
 `,
     );
 
   await expect(
-    compileProject({ cwd: await project(true), command: "dev" }),
-  ).resolves.toBeDefined();
+    compileProject({
+      cwd: await project(', storage: { provider: "disk" as never }'),
+      command: "dev",
+    }),
+  ).rejects.toThrow('storage.provider "disk" was removed');
   await expect(
-    compileProject({ cwd: await project(false), command: "dev" }),
-  ).rejects.toThrow('a "disk" workspace lives on its sandbox\'s own disk');
+    compileProject({ cwd: await project(""), command: "dev" }),
+  ).rejects.toThrow('uses sandbox "box" (e2b): a workspace mounts only');
 });
 
-test("compileProject accepts S3 workspaces on a vercel sandbox", async (): Promise<void> => {
+test("compileProject accepts a workspace on a vercel sandbox", async (): Promise<void> => {
   const cwd = await fixtureProject(
     "",
     `
@@ -692,7 +699,7 @@ export const support = defineAgent({
   );
 });
 
-test("compileProject rejects S3 workspaces on an incompatible workspace sandbox override", async (): Promise<void> => {
+test("compileProject rejects a workspace on an incompatible workspace sandbox override", async (): Promise<void> => {
   const cwd = await fixtureProject(
     "",
     `
@@ -722,7 +729,7 @@ export const support = defineAgent({
   );
 
   await expect(compileProject({ cwd: cwd, command: "dev" })).rejects.toThrow(
-    'Agent "support" workspace "repo" uses sandbox "e2b-runner" (e2b) which does not support S3 workspace mounts',
+    'Agent "support" workspace "repo" uses sandbox "e2b-runner" (e2b): a workspace mounts only',
   );
 });
 
@@ -832,6 +839,7 @@ import {
   defineSlackConnection,
   defineDiscordConnection,
   defineGoogleChatConnection,
+  defineGmailConnection,
   defineLinearConnection,
   definePancakeConnection,
   defineTeamsConnection,
@@ -840,6 +848,7 @@ import {
   defineZaloConnection,
   defineInstagramConnection,
   defineMessengerConnection,
+  defineNotionConnection,
   env,
 } from "${RESOURCES_MODULE}";
 
@@ -903,6 +912,12 @@ export const linear = defineLinearConnection({
   userName: "support-ai",
   allowedChannelIds: ["ENG"],
 });
+export const notion = defineNotionConnection({
+  token: env("NOTION_TOKEN"),
+  verificationToken: env("NOTION_VERIFICATION_TOKEN"),
+  userName: "support-ai",
+  allowedChannelIds: ["*"],
+});
 export const twilio = defineTwilioConnection({
   accountSid: env("TWILIO_ACCOUNT_SID"),
   authToken: env("TWILIO_AUTH_TOKEN"),
@@ -915,6 +930,17 @@ export const gchat = defineGoogleChatConnection({
   credentials: env("GCHAT_SERVICE_ACCOUNT_KEY"),
   googleChatProjectNumber: "123456789012",
   allowedChannelIds: ["spaces/AAA"],
+});
+export const gmail = defineGmailConnection({
+  clientId: "client.apps.googleusercontent.com",
+  clientSecret: env("GMAIL_CLIENT_SECRET"),
+  refreshToken: env("GMAIL_REFRESH_TOKEN"),
+  mailbox: "agent@example.com",
+  serviceAccountEmail: "push@project.iam.gserviceaccount.com",
+  subscription: "projects/p/subscriptions/gmail",
+  topicName: "projects/p/topics/gmail",
+  allowedChannelIds: ["*"],
+  allowedUserIds: ["boss@example.com"],
 });
 export const teams = defineTeamsConnection({
   appId: env("TEAMS_APP_ID"),
@@ -937,7 +963,9 @@ export const support = defineAgent({
     telegram,
     gchat,
     github,
+    gmail,
     linear,
+    notion,
     slack,
     discord,
     pancake,
@@ -981,6 +1009,7 @@ export const support = defineAgent({
         apiUrl: "https://discord.example/api/v10",
       },
       linear: { userName: "support-ai", allowedChannelIds: ["ENG"] },
+      notion: { userName: "support-ai", allowedChannelIds: ["*"] },
       pancake: { senderId: "staff-1", allowedChannelIds: ["*"] },
       twilio: {
         phoneNumber: "+15550001111",
@@ -996,6 +1025,12 @@ export const support = defineAgent({
       gchat: {
         googleChatProjectNumber: "123456789012",
         allowedChannelIds: ["spaces/AAA"],
+      },
+      gmail: {
+        mailbox: "agent@example.com",
+        topicName: "projects/p/topics/gmail",
+        allowedChannelIds: ["*"],
+        allowedUserIds: ["boss@example.com"],
       },
       teams: {
         appTenantId: "tenant-1",
@@ -1028,9 +1063,11 @@ export const support = defineAgent({
     { alias: "discord", type: "discord", agentName: "support" },
     { alias: "gchat", type: "gchat", agentName: "support" },
     { alias: "github", type: "github", agentName: "support" },
+    { alias: "gmail", type: "gmail", agentName: "support" },
     { alias: "instagram", type: "instagram", agentName: "support" },
     { alias: "linear", type: "linear", agentName: "support" },
     { alias: "messenger", type: "messenger", agentName: "support" },
+    { alias: "notion", type: "notion", agentName: "support" },
     { alias: "pancake", type: "pancake", agentName: "support" },
     { alias: "slack", type: "slack", agentName: "support" },
     { alias: "teams", type: "teams", agentName: "support" },
@@ -1040,6 +1077,7 @@ export const support = defineAgent({
     { alias: "zalo", type: "zalo", agentName: "support" },
   ]);
   expect(collectEnvRefNames(manifest)).toContain("GITHUB_PRIVATE_KEY");
+  expect(collectEnvRefNames(manifest)).toContain("GMAIL_REFRESH_TOKEN");
 });
 
 test("compileProject rejects a channel reused by two agents", async (): Promise<void> => {
@@ -2052,7 +2090,7 @@ export const docs = defineSkill({
 });
 export const repo = defineWorkspace({ name: "repo", storage: { provider: "s3" } });
 export const readonly = defineWorkspace({ name: "readonly", storage: { provider: "s3" } });
-export const runner = defineSandbox({ name: "runner", provider: "lambda" });
+export const runner = defineSandbox({ name: "runner", provider: "sandbox" });
 export const helper = defineAgent({
   name: "helper",
   model: { provider: "openai", modelId: "gpt-5-mini" },
@@ -2809,6 +2847,54 @@ export const internal = defineZaloChannel({
   });
 });
 
+test("defineNotionChannel refuses a page id that is not 32 hex digits", (): void => {
+  const notion = defineNotionConnection({ token: env("NOTION_TOKEN") });
+
+  expect(
+    defineNotionChannel({
+      name: "roadmap",
+      connection: notion,
+      pageId: "1f2e3d4c-0000-4000-8000-00000000000a",
+    }).config.externalId,
+  ).toBe("1f2e3d4c-0000-4000-8000-00000000000a");
+  expect((): unknown =>
+    defineNotionChannel({
+      name: "roadmap",
+      connection: notion,
+      pageId: "my-page",
+    }),
+  ).toThrow('Notion pageId "my-page" must be the page\'s 32 hex digits');
+});
+
+test("defineNotionChannel stores a page id copied from a URL in the API's hyphenated form", async (): Promise<void> => {
+  const cwd = await fixtureProject(
+    "",
+    `
+import { defineAgent, defineNotionChannel, defineNotionConnection, env } from "${RESOURCES_MODULE}";
+
+export const notion = defineNotionConnection({ token: env("NOTION_TOKEN") });
+
+export const docs = defineAgent({ name: "docs", connections: [notion] });
+
+export const roadmap = defineNotionChannel({
+  name: "roadmap",
+  connection: notion,
+  pageId: "1F2E3D4C00004000800000000000000A",
+});
+`,
+  );
+
+  const { manifest } = await compileProject({ cwd: cwd, command: "dev" });
+  const record = manifest.resources.find(
+    (resource): boolean => resource.kind === "channelRecord",
+  );
+
+  expect(record?.config).toMatchObject({
+    platform: "notion",
+    externalId: "1f2e3d4c-0000-4000-8000-00000000000a",
+  });
+});
+
 test("compileProject leaves a single chat id as one record under its own name", async (): Promise<void> => {
   const cwd = await fixtureProject("", zaloChannelSource(`chatId: "7788"`));
 
@@ -2952,6 +3038,36 @@ export const support = defineAgent({
 
   return cwd;
 }
+
+test("defineGmailChannel refuses a mailbox its connection does not read", (): void => {
+  const gmail = defineGmailConnection({
+    clientId: "client",
+    clientSecret: env("GMAIL_CLIENT_SECRET"),
+    refreshToken: env("GMAIL_REFRESH_TOKEN"),
+    mailbox: "Agent@example.com",
+    serviceAccountEmail: "push@project.iam.gserviceaccount.com",
+    subscription: "projects/p/subscriptions/gmail",
+    topicName: "projects/p/topics/gmail",
+    allowedUserIds: ["*"],
+  });
+
+  expect(
+    defineGmailChannel({
+      name: "inbox",
+      connection: gmail,
+      mailbox: "agent@example.com",
+    }).name,
+  ).toBe("inbox");
+  expect((): unknown =>
+    defineGmailChannel({
+      name: "other",
+      connection: gmail,
+      mailbox: "other@example.com",
+    }),
+  ).toThrow(
+    'Channel "other" mailbox "other@example.com" is not its connection\'s mailbox',
+  );
+});
 
 test("a 1:1 channel record is tied to a number or bot only when it names one", (): void => {
   const whatsapp = defineWhatsAppConnection({

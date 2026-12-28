@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createHmac, generateKeyPairSync } from "node:crypto";
-import type { ChannelAdapter } from "../src/shared/channels.ts";
+import type { ChannelAdapter, ChannelClose } from "../src/shared/channels.ts";
 import { createGitHubChannel } from "../src/shared/github-channel.ts";
 import { normalizeHeaders, requestUrl } from "./helpers/http.ts";
 
@@ -211,6 +211,42 @@ describe("github channel adapter", () => {
       channelName: "github",
       conversationKey: "gh:owner/repo:pr:12",
     });
+  });
+
+  it("names the conversation a request closes and when, and none for any other request", () => {
+    const adapter = githubAdapter();
+    const closes = (event: string, payload: object): ChannelClose | undefined =>
+      adapter.closes?.(
+        createRequest(
+          JSON.stringify({ repository: createRepository(), ...payload }),
+          { "x-github-event": event, "x-github-delivery": "delivery" },
+        ),
+      );
+
+    expect(
+      closes("issues", {
+        action: "closed",
+        issue: { number: 7, closed_at: "2026-12-27T10:00:00Z" },
+      }),
+    ).toEqual({
+      conversationKey: "gh:owner/repo:issue:7",
+      closedAt: Date.UTC(2026, 11, 27, 10),
+    });
+    expect(
+      closes("pull_request", {
+        action: "closed",
+        pull_request: { number: 12 },
+      }),
+    ).toEqual({
+      conversationKey: "gh:owner/repo:pr:12",
+      closedAt: undefined,
+    });
+    expect(
+      closes("issues", { action: "reopened", issue: { number: 7 } }),
+    ).toBeUndefined();
+    expect(
+      closes("issue_comment", { action: "created", issue: { number: 7 } }),
+    ).toBeUndefined();
   });
 
   it("ignores issue comments from bot actors", async () => {

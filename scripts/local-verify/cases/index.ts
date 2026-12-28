@@ -1,6 +1,7 @@
 import type { VerifyCase } from "../harness.ts";
 import { agentRun } from "./agent-run.ts";
 import { cronInheritedContext, cronRun } from "./cron-run.ts";
+import { dreaming } from "./dreaming.ts";
 import { asyncToolHandback } from "./async-tool-handback.ts";
 import { auditLedger } from "./audit-ledger.ts";
 import { authFailures } from "./auth-failures.ts";
@@ -8,17 +9,21 @@ import { autoCompaction } from "./auto-compaction.ts";
 import { bashTimeout } from "./bash-timeout.ts";
 import { bodyBudget } from "./body-budget.ts";
 import { browserSandbox } from "./browser-sandbox.ts";
+import { closedLambdaWorkspace } from "./closed-lambda-workspace.ts";
 import { cloudflareSandbox } from "./cloudflare-sandbox.ts";
 import { connections } from "./connections.ts";
+import { conversationClose } from "./conversation-close.ts";
 import { conversationFiles } from "./conversation-files.ts";
 import { credentialPrefixes } from "./credential-prefixes.ts";
 import { devWatch } from "./dev-watch.ts";
 import { directRunStage } from "./direct-run-stage.ts";
 import { edgeHeaders } from "./edge-headers.ts";
+import { gmailChannel } from "./gmail-channel.ts";
 import { githubRepo } from "./github-repo.ts";
 import { deployHistory } from "./deploy-history.ts";
 import { handChanges } from "./hand-changes.ts";
 import { harnessCheckpoint } from "./harness-checkpoint.ts";
+import { workdirSandbox } from "./workdir-sandbox.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
 import { heldMcpBundle } from "./held-mcp-bundle.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
@@ -36,6 +41,8 @@ import { modelPrices } from "./model-prices.ts";
 import { modelTimeout } from "./model-timeout.ts";
 import { orgSeatBilling } from "./org-seat-billing.ts";
 import { ownBucketSandbox } from "./own-bucket-sandbox.ts";
+import { ownBucketKeys } from "./own-bucket-keys.ts";
+import { legacyImport } from "./legacy-import.ts";
 import { productionRegion } from "./production-region.ts";
 import { projectUsage } from "./project-usage.ts";
 import { providerTools } from "./provider-tools.ts";
@@ -73,12 +80,23 @@ import { webhookHandshake } from "./webhook-handshake.ts";
 import { websocketAttachAbort } from "./websocket-attach-abort.ts";
 import { websocketRuntimeKey } from "./websocket-runtime-key.ts";
 import { workToolWebhooks } from "./work-tool-webhooks.ts";
-import { workspaceIsolation } from "./workspace-isolation.ts";
+import { workspaceFilesApi } from "./workspace-files-api.ts";
+import { workspaceStatus } from "./workspace-status.ts";
+import { workspaceDurability } from "./workspace-durability.ts";
+import { workspaceLostMount } from "./workspace-lost-mount.ts";
+import { workspaceMountToken } from "./workspace-mount-token.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
+import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
+import { workspaceIsolation } from "./workspace-isolation.ts";
+import { workspaceFull, workspaceRevoke } from "./workspace-revoke.ts";
+import { workspaceSharing } from "./workspace-sharing.ts";
+import { workspaceTrash } from "./workspace-trash.ts";
+import { workspaceTurnCheckpoints } from "./workspace-turn-checkpoints.ts";
 
 export const verifyCases: readonly VerifyCase[] = [
   agentRun,
   cronRun,
+  dreaming,
   cronInheritedContext,
   websocketAttachAbort,
   websocketRuntimeKey,
@@ -105,13 +123,18 @@ export const verifyCases: readonly VerifyCase[] = [
   secretMask,
   providerTools,
   ownBucketSandbox,
+  ownBucketKeys,
+  legacyImport,
   snapshotStage,
   browserSandbox,
   mcpCommand,
   cloudflareSandbox,
   workerSandbox,
+  conversationClose,
   conversationFiles,
   vercelSandbox,
+  workdirSandbox,
+  closedLambdaWorkspace,
   trailingSlash,
   edgeHeaders,
   credentialPrefixes,
@@ -143,14 +166,26 @@ export const verifyCases: readonly VerifyCase[] = [
   sensitiveMcp,
   traceReveal,
   workToolWebhooks,
+  gmailChannel,
   webhookHandshake,
   bodyBudget,
   connections,
   auditLedger,
   runToken,
   workspaceIsolation,
+  workspaceSharing,
+  workspaceCheckpoints,
+  workspaceTrash,
+  workspaceTurnCheckpoints,
+  cliWorkspaceSandbox,
+  workspaceFilesApi,
+  workspaceStatus,
+  workspaceDurability,
+  workspaceLostMount,
+  workspaceMountToken,
+  workspaceRevoke,
+  workspaceFull,
   orgSeatBilling,
   // Last: it blocks a source address on the config plane for 15 minutes.
   authFailures,
-  cliWorkspaceSandbox,
 ];

@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
 import { MAX_TIMEOUT_MS } from "../../cloudflare-worker/src/limits.ts";
 import * as planLimits from "../src/harness/plan-limits.ts";
+import { verifyFileSystemToken } from "../src/harness/sandbox/file-system-mount.ts";
 import * as instanceStore from "../src/harness/sandbox/instance-store.ts";
 import {
   WorkerSandboxExecutor,
@@ -77,6 +78,7 @@ beforeEach((): void => {
     });
     if (requestUrl(input).endsWith("/exec")) return Response.json(EXEC_OK);
     if (init?.method === "GET") return Response.json({ exists: true });
+    if (requestUrl(input).includes("/v1/disks/")) return Response.json({});
 
     return new Response(null, { status: 204 });
   });
@@ -245,40 +247,6 @@ it("reserves one persistent sandbox, keeps its files across runs and mirrors it"
   expect(mirrored).toEqual(["upsert acct:workspace false"]);
 });
 
-// The id under the namespace is where the files of a `disk` workspace are: another key loses them.
-it("keeps a disk workspace's files under its namespace, whichever sandbox config runs", async (): Promise<void> => {
-  const keys: string[] = [];
-  spyOn(instanceStore, "getSandboxExternalId").mockImplementation(
-    async (_provider, key): Promise<string | null> => {
-      keys.push(key);
-
-      return key === "fs-notes" ? "files" : null;
-    },
-  );
-  for (const sandboxConfigId of ["first", "second"])
-    await new WorkerSandboxExecutor({
-      ...config,
-      persistent: true,
-      controlPlane: {
-        accountId: "acct",
-        name: "box",
-        specs: { vcpu: 1, memoryMb: 128, storageGb: 0 },
-        sandboxConfigId: sandboxConfigId,
-      },
-    }).run({
-      code: "true",
-      namespace: "fs-notes",
-      timeoutSeconds: 10,
-      outputLimitBytes: 1024,
-    });
-
-  expect(keys).toEqual(["fs-notes", "fs-notes"]);
-  expect(calls.map((call): string => call.url)).toEqual([
-    "https://worker.example.com/v1/sandboxes/files/exec",
-    "https://worker.example.com/v1/sandboxes/files/exec",
-  ]);
-});
-
 it("runs commands on one reservation one at a time, so none starts from stale files", async (): Promise<void> => {
   const inFlight: string[] = [];
   let peak = 0;
@@ -353,14 +321,65 @@ it("reports stored files as a kept sandbox and drops them on release", async ():
   expect(mirrored).toEqual(["delete acct:workspace"]);
 });
 
-it("refuses a workspace mount and a plain-HTTP Worker outside loopback", (): void => {
-  expect(
-    (): WorkerSandboxExecutor =>
-      new WorkerSandboxExecutor({
-        ...config,
-        storage: { provider: "s3", bucket: "b" } as never,
-      }),
-  ).toThrow("cannot mount workspaces");
+it("refuses a command for a workspace that nobody names, as it would run without its files", async (): Promise<void> => {
+  stored = "fp-p-existing";
+
+  await expect(
+    new WorkerSandboxExecutor(config).run({
+      ...request,
+      reservationKey: "fs-0123abcd@sb_1",
+    }),
+  ).rejects.toThrow("only its agent");
+  expect(calls).toEqual([]);
+});
+
+it("mounts a workspace's disk through core with a token for that disk that dies with the call", async (): Promise<void> => {
+  process.env.FILE_SYSTEM_URL = "http://file-system.test:7002";
+  process.env.FILE_SYSTEM_ADMIN_SECRET =
+    "admin-secret-0123456789abcdef0123456789";
+  process.env.FILE_SYSTEM_TOKEN_SECRET =
+    "token-secret-0123456789abcdef0123456789";
+  process.env.PUBLIC_BASE_URL = "https://api.example.com/";
+  try {
+    await new WorkerSandboxExecutor(config).run({
+      ...request,
+      reservationKey: undefined,
+      namespace: "fs-0123abcd",
+    });
+  } finally {
+    delete process.env.FILE_SYSTEM_URL;
+    delete process.env.FILE_SYSTEM_ADMIN_SECRET;
+    delete process.env.FILE_SYSTEM_TOKEN_SECRET;
+    delete process.env.PUBLIC_BASE_URL;
+  }
+  const exec = calls.find((call): boolean => call.url.endsWith("/exec"));
+  const workspace = exec?.body?.workspace as Record<string, string>;
+
+  expect(calls[0]?.url).toBe(
+    "http://file-system.test:7002/v1/disks/fs-0123abcd?mode=511",
+  );
+  expect(exec?.body?.cwd).toBe("/workspace/fs-0123abcd");
+  expect(workspace).toMatchObject({
+    path: "/workspace/fs-0123abcd",
+    url: "https://api.example.com/v1/file-system",
+    disk: "fs-0123abcd",
+  });
+  const claims = verifyFileSystemToken(
+    "token-secret-0123456789abcdef0123456789",
+    workspace.token ?? "",
+  );
+  // A files token for the run's account, which core's pass-through takes and a mount never gets.
+  expect(claims).toMatchObject({
+    disk: "fs-0123abcd",
+    write: true,
+    aud: "files",
+    account: "acct",
+  });
+  expect(claims?.sub).toBe(exec?.url.split("/").at(-2));
+  expect((claims?.exp ?? 0) - Date.now() / 1000).toBeLessThanOrEqual(25);
+});
+
+it("refuses a plain-HTTP Worker outside loopback", (): void => {
   process.env.CLOUDFLARE_WORKER_URL = "http://worker.example.com";
   expect(workerConnection).toThrow("must be https outside loopback");
   process.env.CLOUDFLARE_WORKER_URL = "http://127.0.0.1:8787/";

@@ -2097,13 +2097,13 @@ export function errorMessage(error: unknown): string {
     return (
       `${message} The conversation references a file or skill uploaded to a different ` +
       `provider's storage. Re-upload it for the "${error.provider}" provider, switch ` +
-      `config.model.provider back, or attach the content as workspace (S3) files instead.`
+      `config.model.provider back, or attach the content as workspace files instead.`
     );
   }
   if (UnsupportedFunctionalityError.isInstance(error)) {
     return (
       `${message} The configured model provider does not support this capability; ` +
-      `use a provider that does, or attach the content as workspace (S3) files instead of ` +
+      `use a provider that does, or attach the content as workspace files instead of ` +
       `provider uploads.`
     );
   }
@@ -2512,7 +2512,7 @@ function hasTracePublisher(): boolean {
   return getSharedNatsConn() !== null;
 }
 
-function publishSpan(row: ObservabilitySpanRow): Promise<void> {
+export function publishSpan(row: ObservabilitySpanRow): Promise<void> {
   const connPromise = getSharedNatsConn();
   if (!connPromise) return Promise.resolve();
 
@@ -2536,7 +2536,7 @@ function publishSpan(row: ObservabilitySpanRow): Promise<void> {
     .catch(() => {});
 }
 
-async function recordTaskUsage(input: TaskUsageInput): Promise<void> {
+export async function recordTaskUsage(input: TaskUsageInput): Promise<void> {
   await getStorage().taskUsage.record(input);
 }
 
@@ -2944,7 +2944,7 @@ function recordCompactionTask(
 }
 
 // A noop tracer (OTel not initialised) has all-zero ids, so live NATS rows mint their own.
-function startRunRoot(
+export function startRunRoot(
   session: Session,
   name: string,
   startedAt: number,
@@ -3006,7 +3006,7 @@ function scheduleAttributes(session: Session): Record<string, string> {
   };
 }
 
-function sessionObservabilityScope(
+export function sessionObservabilityScope(
   session: Session,
 ): Parameters<typeof observabilityAttributes>[0] {
   return {

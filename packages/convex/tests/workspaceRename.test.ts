@@ -1,56 +1,97 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { clientErrorData } from "../model/clientError";
 import { renameWorkspacePath } from "../model/workspaceFs";
 import { workspaceNamespace } from "../model/workspaceRules";
-
-const objects = vi.hoisted(() => new Map<string, string>());
-
-vi.mock("../model/s3", () => ({
-  copyS3Object: vi.fn(
-    async (_from: string, source: string, _to: string, key: string) => {
-      objects.set(key, objects.get(source) ?? "missing");
-    },
-  ),
-  deleteS3Object: vi.fn(async (_bucket: string, key: string) => {
-    objects.delete(key);
-  }),
-  ensureS3DirectoryMarkers: vi.fn(),
-  listS3Prefix: vi.fn(async (_bucket: string, prefix: string) =>
-    [...objects.keys()]
-      .filter((key) => key.startsWith(prefix))
-      .sort()
-      .map((key) => ({ key: key })),
-  ),
-  s3ObjectExists: vi.fn(async (_bucket: string, key: string) =>
-    objects.has(key),
-  ),
-}));
+import {
+  fakeFileSystemServer,
+  type FakeFileSystemServer,
+} from "../../../apps/core/tests/helpers/fake-file-system";
 
 const REF = { accountId: "account_a", workspaceId: "workspace_a" };
-const ROOT = `${await workspaceNamespace(REF.accountId, REF.workspaceId)}/`;
+const DISK = await workspaceNamespace(REF.accountId, REF.workspaceId);
+
+let fileSystem: FakeFileSystemServer;
 
 beforeEach(() => {
-  vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
-  objects.clear();
+  fileSystem = fakeFileSystemServer();
+  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+  vi.stubEnv(
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "admin-secret-0123456789abcdef0123456789",
+  );
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+    fileSystem.handle(new Request(url, init)),
+  );
 });
 
-// S3 lists `a.txt` before `b/` and `x.txt` after it, so each loses a different file.
-test.each(["a.txt", "x.txt"])(
-  "a move up that would overwrite its own %s is refused and changes nothing",
-  async (name) => {
-    fill({ [`a/b/${name}`]: "outer", [`a/b/b/${name}`]: "inner" });
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
-    await expect(renameWorkspacePath(REF, "a/b", "a")).rejects.toThrow(
-      `a/b/b/${name} would overwrite another file in this move`,
-    );
-
-    expect(files()).toEqual({
-      [`a/b/${name}`]: "outer",
-      [`a/b/b/${name}`]: "inner",
-    });
+test.each<{
+  name: string;
+  files: Record<string, string>;
+  move: [string, string];
+  taken: string;
+}>([
+  {
+    name: "a file onto a file",
+    files: { "x.txt": "new", "y.txt": "old" },
+    move: ["x.txt", "y.txt"],
+    taken: "y.txt",
   },
-);
+  {
+    name: "a file onto a folder",
+    files: { x: "file", "b/y.txt": "old" },
+    move: ["x", "b"],
+    taken: "b",
+  },
+  {
+    name: "a folder onto a file",
+    files: { "a/x.txt": "new", b: "old" },
+    move: ["a", "b"],
+    taken: "b",
+  },
+  {
+    name: "a folder into one that has files, also without a clash",
+    files: { "a/x.txt": "new", "b/z.txt": "other" },
+    move: ["a", "b"],
+    taken: "b",
+  },
+  {
+    name: "a folder up onto its parent",
+    files: { "a/b/x.txt": "outer", "a/b/b/x.txt": "inner" },
+    move: ["a/b", "a"],
+    taken: "a",
+  },
+  {
+    name: "a file into a folder whose name is a file",
+    files: { "x.txt": "new", notes: "old" },
+    move: ["x.txt", "notes/x.txt"],
+    taken: "notes",
+  },
+  {
+    name: "a folder two levels below a file",
+    files: { "a/x.txt": "new", b: "old" },
+    move: ["a", "b/c/d"],
+    taken: "b",
+  },
+])("moving $name is refused and changes nothing", async (row) => {
+  fill(row.files);
 
-test("the two renames the refusal asks for keep both files", async () => {
+  const refused = await renameWorkspacePath(REF, ...row.move).catch(
+    (error: unknown) => error,
+  );
+
+  expect(clientErrorData(refused)).toEqual({
+    code: "conflict",
+    message: `${row.taken} already exists, so this move changed nothing`,
+  });
+  expect(files()).toEqual(row.files);
+});
+
+test("two renames through an unused name keep both files", async () => {
   fill({ "a/b/x.txt": "outer", "a/b/b/x.txt": "inner" });
 
   await renameWorkspacePath(REF, "a/b", "moving");
@@ -59,21 +100,23 @@ test("the two renames the refusal asks for keep both files", async () => {
   expect(files()).toEqual({ "a/x.txt": "outer", "a/b/x.txt": "inner" });
 });
 
-test("a move up with no shared name still works", async () => {
-  fill({ "a/b/": "", "a/b/x.txt": "outer", "a/b/b/": "", "a/b/b/y.txt": "in" });
-
-  expect(await renameWorkspacePath(REF, "a/b", "a")).toBe(4);
-
-  expect(files()).toMatchObject({ "a/x.txt": "outer", "a/b/y.txt": "in" });
-});
-
 function files(): Record<string, string> {
   return Object.fromEntries(
-    [...objects].map(([key, body]) => [key.slice(ROOT.length), body]),
+    [...(fileSystem.disks.get(DISK) ?? [])].map(([path, bytes]) => [
+      path,
+      new TextDecoder().decode(bytes),
+    ]),
   );
 }
 
 function fill(entries: Record<string, string>): void {
-  for (const [path, body] of Object.entries(entries))
-    objects.set(`${ROOT}${path}`, body);
+  fileSystem.disks.set(
+    DISK,
+    new Map(
+      Object.entries(entries).map(([path, text]) => [
+        path,
+        new TextEncoder().encode(text),
+      ]),
+    ),
+  );
 }

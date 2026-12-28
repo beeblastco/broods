@@ -74,6 +74,11 @@ function executor(
 
 function stores(external: string | null): void {
   spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(external);
+  spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
+    external === null
+      ? null
+      : { externalId: external, claimedAt: 0, expiresAt: 0 },
+  );
   spyOn(instanceStore, "claimSandboxInstance").mockResolvedValue(true);
   spyOn(instanceStore, "saveSandboxInstance").mockResolvedValue(
     undefined as never,

@@ -13,6 +13,7 @@ import {
 } from "./model/agentSync";
 import { deleteMachineKeys } from "./account/machineKeys";
 import { copyAccountHooksToStage } from "./account/hookCopies";
+import { endMachineMounts } from "./sandbox/machineMounts";
 import { NO_MCP_CONNECTION } from "./account/mcp";
 import { deleteAgentConfig } from "./model/agentRuntimeSecrets";
 import { accountIdForProject } from "./model/auditEvents";
@@ -409,6 +410,7 @@ export async function deleteStageContents(
         )
         .collect(),
     );
+    await endMachineMounts(ctx, sandbox._id);
     await ctx.db.delete(sandbox._id);
   }
 
@@ -417,13 +419,12 @@ export async function deleteStageContents(
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
     .collect();
   for (const workspace of workspaces) {
-    // Managed files live in our S3; bring-your-own buckets are the customer's to keep.
-    if (!workspace.config?.storage?.bucket) {
-      await ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.purge, {
-        accountId: workspace.accountId,
-        workspaceId: workspace._id,
-      });
-    }
+    // Drops its file system disks; an own bucket's files stay the customer's.
+    await ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.purgeDeleted, {
+      accountId: workspace.accountId,
+      workspaceId: workspace._id,
+      ...(workspace.pending ? { purge: true } : {}),
+    });
     await ctx.db.delete(workspace._id);
   }
 

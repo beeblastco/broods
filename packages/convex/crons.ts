@@ -43,6 +43,14 @@ crons.interval(
   internal.agent.crons.pruneExpiredRuns,
   {},
 );
+// 03:00 UTC, when most agents are quiet; one with no new chat costs nothing.
+crons.cron("dream", "0 3 * * *", internal.agent.dreams.sweep, {});
+crons.interval(
+  "prune dream history",
+  { hours: 24 },
+  internal.agent.dreams.pruneExpired,
+  {},
+);
 crons.interval(
   "prune runtime persistence",
   { hours: 1 },
@@ -120,6 +128,20 @@ crons.interval(
   internal.aws.storageMeter.snapshotAll,
   {},
 );
+// A deleted workspace's disks normally go with it; this catches any a failed purge left.
+crons.interval(
+  "sweep orphan workspace disks",
+  { hours: 24 },
+  internal.aws.workspaceFiles.sweepOrphanDisks,
+  {},
+);
+// Only while LEGACY_WORKSPACE_BUCKET is set: an unfinished import's keys last an hour.
+crons.interval(
+  "refresh workspace import keys",
+  { minutes: 20 },
+  internal.workspace.legacyImport.refreshKeys,
+  {},
+);
 // The write seams keep this live; the sweep heals any seam a future writer forgets.
 crons.interval(
   "reconcile channel endpoints",
@@ -139,6 +161,14 @@ crons.interval(
   "bill extra usage",
   { hours: 1 },
   internal.extraUsageBilling.sweep,
+  {},
+);
+
+// A Gmail watch lapses after seven days; renewing daily leaves room for misses.
+crons.interval(
+  "renew gmail watches",
+  { hours: 24 },
+  internal.channel.gmail.renewAll,
   {},
 );
 

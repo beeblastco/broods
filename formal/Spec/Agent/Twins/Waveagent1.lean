@@ -577,9 +577,6 @@ private def extraTwins : List Twin :=
        field (field (field (Twin.arg args 0) "harness") "memory") "enabled" != toJson false)),
    Twin.traced "apps/core/src/harness/tool-execute.ts#runBefore" (hook "before"),
    Twin.traced "apps/core/src/harness/tool-execute.ts#runAfter" runAfter,
-   Twin.traced "apps/core/src/shared/skills.ts#contentTypeForSkillPath" (fun c => do
-     let ext ← extensionEffect c
-     pure (toJson (if ext == ".json" then "application/json" else "text/plain; charset=utf-8"))),
    Twin.traced "apps/core/src/shared/skills.ts#isExecutableSkillPath" (fun c => do
      let ext ← extensionEffect c
      pure (toJson ([".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts"].contains ext))),
@@ -1285,16 +1282,6 @@ private def deleteStaleFrom (bucket access : Json) (prefixText : String) (keep :
           | .threw error _ => Prog.fail error
           | _ => pure ()
 
-private def deleteStaleStagedSkillFiles (call : Json) : Prog Json := do
-  let target := Twin.callArg call 0
-  let bucket := field target "bucket"
-  let access := field target "access"
-  let prefixText := str (Twin.callArg call 1)
-  let keep := arr (field (Twin.callArg call 2) "$set")
-  let objects ← Prog.effect "listS3Prefix" [bucket, toJson prefixText, access]
-  deleteStaleFrom bucket access prefixText keep ((arr objects).filter fun o => !(str (field o "key")).endsWith "/")
-  pure Twin.undefinedJson
-
 /-- Whether `a` sorts before `b`: the sort's comparator, which only its sign matters to. -/
 private def bundleLess (a b : Json) : Prog Bool := do
   let order ← Prog.effect "compareSkillBundlePath" [field a "path", field b "path"]
@@ -1489,7 +1476,6 @@ private def batch2Twins : List Twin :=
    Twin.traced "apps/core/src/harness/policy.ts#loadPolicyDocuments" loadPolicyDocuments,
    Twin.traced (session ++ "Session.assertCurrentOwner") assertCurrentOwner,
    Twin.traced (session ++ "Session.appendConversationEvents") appendConversationEvents,
-   Twin.traced "apps/core/src/harness/skills.ts#deleteStaleStagedSkillFiles" deleteStaleStagedSkillFiles,
    Twin.traced "apps/core/src/harness/skills.ts#listSkillSourceFiles" listSkillSourceFiles,
    Twin.traced "apps/core/src/harness/ai-sdk-harness/session.ts#parkAiSdkHarnessSession" parkAiSdkHarnessSession,
    Twin.traced (provider ++ "withToolImagesMoved") withToolImagesMoved,
@@ -1550,7 +1536,8 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
     | .ok value => return value
     | .pending => return ← Prog.unsupported "resume never settled"
     | .threw error _ =>
-      if !truth (← Prog.effect "isSandboxGoneError" [error]) then
+      let errorClass := field (field error "$error") "$class"
+      if errorClass != toJson "SandboxGoneError" && errorClass != toJson "MicrovmGoneError" then
         return ← (.fail error : Prog Json)
   if kind == toJson "pi" then
     Prog.effect "startHarnessSession" [opts, create, resumed]

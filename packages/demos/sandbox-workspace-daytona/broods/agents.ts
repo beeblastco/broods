@@ -7,13 +7,12 @@ export const daytonaSandbox = defineSandbox({
   permissionMode: "bypass",
   timeout: 120,
   outputLimitBytes: 65536,
-  // A Daytona image with mount-s3, which the workspace mount needs.
-  snapshot: "fuse-s3",
+  // A Daytona image with file-system and fusermount3, which the workspace mount needs.
+  snapshot: "fuse-file-system",
   options: {
     apiKey: env("DAYTONA_API_KEY"),
     region: "eu",
     workspaceRoot: "/mnt/workspaces",
-    mountAwsS3Buckets: true,
   },
 });
 

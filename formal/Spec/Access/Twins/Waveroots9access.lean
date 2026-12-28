@@ -81,7 +81,8 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
   let _ ← Prog.effect "sendObs" [socket, ready]
   if (!isTruthy sandboxId || isTruthy range) && isPositiveNumber backfill then
     Prog.spawn "sendBackfill"
-      [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId]
+      [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId,
+       Twin.callArg call 12]
   return undefinedResult
 
 /-- This file's twins. -/

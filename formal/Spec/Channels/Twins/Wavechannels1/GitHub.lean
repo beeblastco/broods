@@ -76,7 +76,7 @@ private def createChannel (call : Json) : Prog Json := do
      ("botUserId", Twin.callArg call 7), ("logger", logger)])]
   return Json.mkObj [("name", .str "github"), ("canHandle", fnJson "canHandle"),
     ("authenticate", fnJson "authenticate"), ("parse", fnJson "parse"),
-    ("actions", fnJson "actions")]
+    ("closes", fnJson "closes"), ("actions", fnJson "actions")]
 
 private def trimTrailingSlashes (value : String) : String :=
   String.ofList ((value.toList.reverse.dropWhile (· == '/')).reverse)
@@ -352,6 +352,11 @@ private def openedMessage (kind : Kind) (call payload number : Json) : Prog Json
   return messageResult (.str ("gh:" ++ text (Twin.callArg call 3)))
     (.str s!"gh:{text full}:{kind.segment}:{show' number}") body identity undef source
 
+/-- `threadConversationKey`: one conversation per issue and per pull request. -/
+private def threadConversationKey (call : Json) : Prog Json :=
+  let kind := if Twin.callArg call 0 == .str "issue" then issueKind else pullKind
+  return .str s!"gh:{text (Twin.callArg call 1)}:{kind.segment}:{show' (Twin.callArg call 2)}"
+
 /-- `parseThreadEvent`: argument 0 names the resource. -/
 private def parseThreadEvent (call : Json) : Prog Json := do
   let kind := if Twin.callArg call 0 == .str "issue" then issueKind else pullKind
@@ -359,11 +364,11 @@ private def parseThreadEvent (call : Json) : Prog Json := do
   let number := get (get payload kind.field) "number"
   if !jsTruthy number || !jsTruthy (get (get payload "installation") "id") then return ignored
   let action := get payload "action"
+  let key ← Prog.effect "threadConversationKey" [Twin.callArg call 0, Twin.callArg call 6, number]
   if action == .str "closed" then
     return Json.mkObj [("kind", .str "cleanup"), ("ack", ack),
       ("eventId", .str ("gh:" ++ text (Twin.callArg call 3))), ("channelName", .str "github"),
-      ("conversationKey",
-        .str s!"gh:{text (Twin.callArg call 6)}:{kind.segment}:{show' number}")]
+      ("conversationKey", key)]
   if action == .str "assigned" then
     let assigned ← Prog.effect "isBotAssignee" [payload, Twin.callArg call 8]
     if !jsTruthy assigned then return ignored
@@ -387,6 +392,7 @@ def twins : List Twin :=
    Twin.traced (source "commentToAnswer") commentToAnswer,
    Twin.traced (source "parseIssueCommentEvent") parseIssueComment,
    Twin.traced (source "parseReviewCommentEvent") parseReviewComment,
+   Twin.traced (source "threadConversationKey") threadConversationKey,
    Twin.traced (source "parseThreadEvent") parseThreadEvent]
 
 end Spec.Channels.Wavechannels1.GitHub

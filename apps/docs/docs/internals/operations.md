@@ -229,7 +229,7 @@ flowchart LR
 - One release serves every config plane. Plane `dev` reads its admin key from `CONVEX_DEPLOY_KEY_DEV`. Add a plane to the array, never a release per stage.
 - Convex decrypts and returns only the token and webhook path. The forwarder never holds `ACCOUNT_CONFIG_ENCRYPTION_SECRET`.
 - A plane that errors keeps its last answer, so a Convex blip closes no socket. `/healthz` never waits on Convex; `/readyz` is `503` until the first plane answers.
-- A webhook that still rejects an event after three tries loses it.
+- A webhook gets three tries when the request fails (a timeout, a network error, a redirect) or it answers `408`, `429` or a `5xx`. Any other refusal loses the event on the first try.
 
 A Discord socket, from `apps/discord-forwarder/src/socket.ts`:
 
@@ -239,6 +239,7 @@ stateDiagram-v2
   connecting --> ready: READY or RESUMED
   connecting --> exhausted: no IDENTIFY left
   exhausted --> connecting: window has room
+  connecting --> backoff: other close, or not ready in 30 s
   ready --> backoff: socket closed
   backoff --> connecting: after backoff delay
   connecting --> fatal: close 4004, 4010 to 4014
@@ -251,12 +252,45 @@ stateDiagram-v2
 - A RESUME spends no IDENTIFY and only dials a host under `.discord.gg`, so the bot token cannot be sent elsewhere.
 - Events go out as `GATEWAY_MESSAGE_CREATE` with a credential derived from the bot token (`discordForwarderToken` in `apps/core/src/shared/discord-wire.ts`) in `x-discord-gateway-token`, plus `thread` for a message in a thread. The bot token itself never crosses the edge, and core refuses it there.
 
+## Upgrading the file system
+
+The Broods file system's server, the sandbox images that carry `file-system` and core speak one version, so they change together:
+
+1. The first upgrade from a version without the file system also moves the old files: follow [Cutover import](storage.md#cutover-import), which has these steps in its order. Else release every reserved sandbox (not the `worker` one of a [retired `disk` workspace](storage.md#retired-disk-workspaces), which holds its only files), also a MicroVM on the old image: `broods sandbox terminate <sandbox> --key <key>`, or terminate on the dashboard's Instances. Wait for background jobs to end. An old client cannot talk to a new server, and an old image does not know how core ends a workspace, so what such a sandbox still holds could not be saved afterwards.
+2. Replace the file server first, with the released v0.2.0 or later ([why](self-hosting.md#file-system)); `file-system --version` shows which build runs, as `file-system 0.2.0 (<commit>)`. Then publish the images (MicroVM, workdir and any `config.snapshot` or `options.image` of your own), deploy Convex, and last core with `MICROVM_IMAGE_IDENTIFIER` on the new image.
+3. Take new snapshots: one from before boots the old `file-system`.
+
+Core and Convex need a file system build that knows `exclude_patterns`, on `plain` and on `import`, and answers `hidden`: deploy it before them. With an older one, an own-bucket workspace and a managed one that still has to import answer 503 "This deployment's workspace file server cannot keep private folders apart". Do not go back to an older build afterwards: it would show those folders in the shared disk.
+
+The build must also take `before` with a `sub` in `POST /v1/disks/{id}/revoke`. An older one ignores it and ends the whole session, so after a snapshot a sandbox could not mount its workspace again.
+
+The build must take `replace` in `POST /v1/disks/{id}/rename` as well. An older one ignores it, so a rename through the API or the dashboard would overwrite the file that has the new name.
+
+A server does not read the store of a file system from before `file-system session`: start it with an empty data dir and store.
+
+## A closed `lambda` network
+
+A `lambda` sandbox whose network is `deny-all` (the default) or `restricted` runs behind `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`. The connector `apps/core/sst.config.ts` makes reaches the managed bucket and nothing else, so such a sandbox runs but cannot use a workspace. To allow that, give core a second closed network that reaches the file server's mount port and nothing else:
+
+- `MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN`: its connector, the output `microvmFileSystemNetworkConnectorArn` of a deploy that had `FILE_SYSTEM_MOUNT_IPV6` ([self-hosting](self-hosting.md)).
+- `FILE_SYSTEM_CLOSED_MOUNT_ADDRESS`: the mount address as that network reaches it, such as `tls://host:7070`.
+
+Core uses the pair for a closed sandbox that mounts a workspace. A closed one without a workspace stays on the shared connector, and an `allow-all` one keeps `FILE_SYSTEM_MOUNT_ADDRESS`. One of the two alone counts as none, and core logs a warning about it when it starts. A running sandbox keeps the network it started with. Open nothing else of the file server there: its API port takes the admin secret and no sandbox needs it.
+
+Without the pair, this read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show. First define `rows` as in [Cutover import](storage.md#cutover-import). The count is whole only when it ends with `end of list`:
+
+```bash
+rows sandboxInstances && jq -rs 'map(select(.provider == "lambda" and (.egress // "deny-all") != "allow-all" and
+  .workspaceName != null) | .accountId) | group_by(.)[] | "\(length) \(.[0])"' sandboxInstances.all &&
+  echo "end of list"
+```
+
 ## Runbooks
 
 | Symptom                                                        | Fix                                                                                             |
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | Core exits at boot naming a secret                             | Set the missing service secret in the pod env                                                   |
-| New route answers `404`, or reaches the wrong plane            | `bun run --filter @broods/edge generate kubernetes`, land it in infra                           |
+| New route answers `404`, or reaches the wrong plane            | `bun run --cwd apps/edge generate kubernetes`, land it in infra                                 |
 | Crons never fire, sandbox deletes leave reservations           | Point `BROODS_ACCOUNT_MANAGE_URL` at core in-cluster; match `SERVICE_AUTH_SECRET` on both sides |
 | Every agent config fails to decrypt                            | Put the value that wrapped the keys back in `ACCOUNT_CONFIG_ENCRYPTION_SECRET`                  |
 | `deny-all` or `restricted` `lambda` sandboxes fail to launch   | Set `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN` from the `microvmEgressNetworkConnectorArn` output   |

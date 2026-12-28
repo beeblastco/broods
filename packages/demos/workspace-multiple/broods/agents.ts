@@ -2,7 +2,7 @@ import { defineAgent, defineSandbox, defineWorkspace, env } from "broods";
 
 export const lambdaSandbox = defineSandbox({
   name: "lambda-sandbox",
-  provider: "lambda",
+  provider: "sandbox",
   permissionMode: "bypass",
   timeout: 30,
   outputLimitBytes: 65536,

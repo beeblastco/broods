@@ -125,6 +125,28 @@ test("account env vars: list, set, and delete use write-only config-plane routes
   expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({ value: "secret-value" });
 });
 
+test("dreams: list, start and undo go to the agent's own routes", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    { status: 200, body: { dreams: [{ dreamId: "d1" }] } },
+    { status: 200, body: { started: false } },
+    { status: 200, body: { undone: true } },
+  ]);
+
+  expect((await client.listDreams("agent_1"))[0]?.dreamId).toBe("d1");
+  expect(await client.startDream("agent_1")).toBe(false);
+  await client.undoDream("agent_1", "d1");
+  expect(calls.map((call): string[] => [call.method, call.url])).toEqual([
+    ["GET", "https://gateway.example.com/v1/agents/agent_1/dreams"],
+    ["POST", "https://gateway.example.com/v1/agents/agent_1/dreams"],
+    ["POST", "https://gateway.example.com/v1/agents/agent_1/dreams/d1/undo"],
+  ]);
+});
+
+test("listDreams names a missing agent instead of returning no dreams", async (): Promise<void> => {
+  const { client } = mockClient([{ status: 404, body: {} }]);
+  await expect(client.listDreams("nope")).rejects.toThrow("Agent not found");
+});
+
 test("envPlaceholder validates account env-var names", (): void => {
   expect(envPlaceholder("OVH_API_KEY")).toBe("${OVH_API_KEY}");
   expect((): string => envPlaceholder("lowercase")).toThrow();
@@ -404,7 +426,7 @@ test("workspace files: upload unwraps the file, rename and delete return object 
     },
     { status: 200, body: { renamed: 1 } },
     { status: 200, body: { deleted: 1 } },
-    { status: 200, body: { url: "https://s3.example.com/signed" } },
+    { status: 200, body: { downloadPath: "/v1/downloads/tok_1" } },
   ]);
 
   const file = await client.uploadWorkspaceFile("ws_1", {
@@ -427,11 +449,110 @@ test("workspace files: upload unwraps the file, rename and delete return object 
   expect(calls[2]?.method).toBe("DELETE");
 
   expect(await client.getWorkspaceFileUrl("ws_1", "memory/renamed.md")).toBe(
-    "https://s3.example.com/signed",
+    "https://gateway.example.com/v1/downloads/tok_1",
   );
   expect(calls[3]?.url).toBe(
     "https://gateway.example.com/v1/workspaces/ws_1/files?path=memory%2Frenamed.md",
   );
+});
+
+test("workspace checkpoints: list, create, changes, restore and delete hit the checkpoint paths", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    {
+      status: 200,
+      body: {
+        checkpoints: [{ name: "v1.2", createdAt: "2026-12-12T10:00:00Z" }],
+        writers: 2,
+      },
+    },
+    {
+      status: 201,
+      body: { checkpoint: { name: "v1.3", createdAt: "2026-12-12T11:00:00Z" } },
+    },
+    {
+      status: 200,
+      body: {
+        changes: [{ path: "notes.md", change: "changed", kind: "file" }],
+        truncated: false,
+      },
+    },
+    {
+      status: 200,
+      body: { restored: "v1.2", savedAs: "before-restore-20261212-110000" },
+    },
+    { status: 200, body: { deleted: true } },
+    {
+      status: 409,
+      body: {
+        error: {
+          message:
+            "Checkpoints are not available on a workspace in your own bucket",
+        },
+      },
+    },
+  ]);
+
+  expect((await client.listWorkspaceCheckpoints("ws 1")).writers).toBe(2);
+  expect(calls[0]?.url).toBe(
+    "https://gateway.example.com/v1/workspaces/ws%201/checkpoints",
+  );
+  expect((await client.createWorkspaceCheckpoint("ws_1", "v1.3")).name).toBe(
+    "v1.3",
+  );
+  expect(calls[1]?.method).toBe("POST");
+  expect(calls[1]?.body).toBe(JSON.stringify({ name: "v1.3" }));
+  expect(
+    (await client.listWorkspaceChanges("ws_1", "v1.2", { to: "v1.3" }))
+      .changes[0]?.change,
+  ).toBe("changed");
+  expect(calls[2]?.url).toBe(
+    "https://gateway.example.com/v1/workspaces/ws_1/checkpoints/v1.2/changes?to=v1.3",
+  );
+  expect(
+    (await client.restoreWorkspaceCheckpoint("ws_1", "v1.2")).savedAs,
+  ).toBe("before-restore-20261212-110000");
+  expect(calls[3]?.url).toBe(
+    "https://gateway.example.com/v1/workspaces/ws_1/checkpoints/v1.2/restore",
+  );
+  expect(await client.deleteWorkspaceCheckpoint("ws_1", "v1.2")).toBe(true);
+  expect(calls[4]?.method).toBe("DELETE");
+  const refused = await client
+    .listWorkspaceCheckpoints("ws_byo")
+    .catch((error: unknown): unknown => error);
+  expect(refused).toBeInstanceOf(BroodsAccountApiError);
+  expect((refused as BroodsAccountApiError).status).toBe(409);
+  expect(String((refused as Error).message)).toContain("your own bucket");
+});
+
+test("deleteWorkspace keeps the files in the trash unless asked to purge them", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    { status: 200, body: { deleted: true } },
+    { status: 200, body: { deleted: true } },
+  ]);
+
+  expect(await client.deleteWorkspace("ws_1")).toBe(true);
+  expect(await client.deleteWorkspace("ws 2", { purge: true })).toBe(true);
+  expect(calls.map((call): string => `${call.method} ${call.url}`)).toEqual([
+    "DELETE https://gateway.example.com/v1/workspaces/ws_1",
+    "DELETE https://gateway.example.com/v1/workspaces/ws%202?purge=1",
+  ]);
+});
+
+test("forkWorkspaceCheckpoint posts the name to the checkpoint's fork path", async (): Promise<void> => {
+  const fork = {
+    workspace: { workspaceId: "ws_2", name: "docs-fork" },
+    forkedFrom: { workspaceId: "ws_1", checkpoint: "v1" },
+  };
+  const { client, calls } = mockClient([{ status: 201, body: fork }]);
+
+  expect(
+    await client.forkWorkspaceCheckpoint("ws_1", "v1", { name: "docs-fork" }),
+  ).toEqual(fork);
+  expect(calls[0]).toMatchObject({
+    method: "POST",
+    url: "https://gateway.example.com/v1/workspaces/ws_1/checkpoints/v1/fork",
+    body: JSON.stringify({ name: "docs-fork" }),
+  });
 });
 
 test("a missing workspace file has no url, and renaming it says the path may be gone", async (): Promise<void> => {
@@ -444,6 +565,19 @@ test("a missing workspace file has no url, and renaming it says the path may be 
   await expect(
     client.renameWorkspaceFile("ws_1", "gone.md", "kept.md"),
   ).rejects.toThrow("Workspace or path not found");
+});
+
+test("a write and an append name the version they expect, an empty one too", async (): Promise<void> => {
+  const { client, calls } = mockClient([]);
+
+  await client.writeWorkspaceFile("ws_1", "a.md", "x", { ifMatch: '"v1"' });
+  await client.appendWorkspaceFile("ws_1", "a.md", "x", { ifMatch: '"v1"' });
+  await client.appendWorkspaceFile("ws_1", "a.md", "x", { ifMatch: "" });
+  await client.appendWorkspaceFile("ws_1", "a.md", "x");
+
+  expect(
+    calls.map(({ headers }): string | undefined => headers["If-Match"]),
+  ).toEqual(['"v1"', '"v1"', "", undefined]);
 });
 
 test("resource usage asks the usage route for the resources view and skips unset filters", async (): Promise<void> => {

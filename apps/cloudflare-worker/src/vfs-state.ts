@@ -1,8 +1,7 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import { Bash, InMemoryFs, type IFileSystem } from "just-bash/browser";
+import { MAX_FS_BYTES } from "./limits.ts";
 
-// Fits an isolate's memory and keeps the header under the 32 MiB an RPC message may carry.
-const MAX_FS_BYTES = 24 * 1024 * 1024;
 const DEFAULT_PATHS: ReadonlySet<string> = defaultPaths();
 const HEADER_LENGTH_BYTES = 4;
 const UTF8_ENCODER = new TextEncoder();
@@ -118,11 +117,11 @@ export function samePacked(
   b: Uint8Array | null,
 ): boolean {
   if (a === null || b === null) return a === b;
+  if (a.byteLength !== b.byteLength) return false;
+  // A loop, not every(): the disk can be 24 MiB and a callback per byte is several times slower.
+  for (let i = 0; i < a.byteLength; i += 1) if (a[i] !== b[i]) return false;
 
-  return (
-    a.byteLength === b.byteLength &&
-    a.every((byte, index): boolean => byte === b[index])
-  );
+  return true;
 }
 
 function defaultPaths(): ReadonlySet<string> {
