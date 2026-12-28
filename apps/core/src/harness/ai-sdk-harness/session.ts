@@ -28,7 +28,9 @@ import type {
 } from "../session.ts";
 import { extractText } from "../../shared/channels.ts";
 import type { AgentConfig } from "../../shared/domain/agent-config.ts";
+import { toErrorMessage } from "../../shared/errors.ts";
 import { logInfo, logWarn } from "../../shared/log.ts";
+import { ISOLATED_SANDBOX_RELEASE_SECONDS } from "../../shared/sandbox.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
 import type { ResolvedAgentSandbox } from "../../shared/workspaces.ts";
 import type { HookDispatcher } from "../hook-dispatcher.ts";
@@ -44,14 +46,24 @@ import type {
   HarnessStepCallbacks,
 } from "./runtime.ts";
 
+const APPROVAL_FIRST_TEXT =
+  "An approval is still waiting. Approve or deny it first and then send your message again. If you cannot, send /compact to give it up.";
 const APPROVAL_SUPERSEDED_REASON =
   "The user did not approve this and sent a new message instead.";
 const HARNESS_CANCEL_RETRY_MS = 100;
 // A stopped turn gets this long to record its end; past it the run ends without a checkpoint.
 const HARNESS_CANCEL_TIMEOUT_MS = 10_000;
 const HARNESS_LEASE_RENEWAL_FAILURE_LIMIT = 3;
-// An unshared machine frees after a day idle, not the default week: abandoned tasks hold none.
-const ISOLATED_SANDBOX_RELEASE_SECONDS = 24 * 60 * 60;
+const NOTHING_WAITS_TEXT =
+  "Nothing is waiting for an answer any more. Send a message to continue.";
+// The SDK continues a waiting turn only with every tool the turn began with.
+const TOOL_MISSING = /cannot continue turn because tool .* is no longer/;
+const TOOL_MISSING_TEXT =
+  "A tool this conversation was using is not available. Send a message to start over. If the tool comes back, you can also send your answer again.";
+const TURN_LOST_TEXT =
+  "The last turn was ended and cannot go on. Your files are still there, but the agent starts over and knows at most a summary of this conversation. Send any message to continue; your last one is included.";
+const WRONG_ANSWER_TEXT =
+  "Your answer does not match the approval that is waiting. Approve or deny that one.";
 export const MID_TURN_STEERING_UNSUPPORTED = new Set<AiSdkHarnessType>();
 
 export interface HarnessReservationOptions {
@@ -69,6 +81,8 @@ export interface OpenAiSdkHarnessSessionOptions {
   machine: string;
   sandbox: AiSdkHarnessRuntime["sandbox"];
   stored: StoredHarnessSession | null;
+  /** Throws when another run took the conversation while the machine was opening. */
+  throwIfLost?: () => void;
   type: AiSdkHarnessType;
 }
 
@@ -99,6 +113,8 @@ export interface HarnessTurnStream {
 export interface HarnessTurn extends OpenedHarnessSession {
   dispose: () => Promise<void>;
   environment: string;
+  /** The conversation has a stored session, so its files are on the machine. */
+  isStored: boolean;
   /** Provider and reservation: another adapter version, sandbox config or provider is another. */
   machine: string;
   reservationKey: string;
@@ -129,6 +145,7 @@ export interface PrepareHarnessTurnOptions {
 export interface ParkAiSdkHarnessSessionOptions extends OpenedHarnessSession {
   agent: HarnessAgent;
   broodsSession: Session;
+  isStored: boolean;
   machine: string;
   reservationKey: string;
   settled: boolean;
@@ -160,12 +177,16 @@ export async function openAiSdkHarnessSession(
   }
 
   const { createSession, providerId, resumeSession } = options.sandbox;
-  const fresh = { sessionId: crypto.randomUUID() };
   // A row an older adapter saved has only the state its harness-v1 session left.
   const resumeFrom =
     harnessSessionParking(options.type) === "checkpoint"
       ? stored?.checkpoint?.state
       : stored?.resumeState;
+  // A session that lost its turn keeps its id: the SDK names the folder with the files after it.
+  const fresh = {
+    sessionId:
+      stored && resumeFrom === null ? stored.sessionId : crypto.randomUUID(),
+  };
   if (!stored || !resumeFrom) {
     return startHarnessSession(options, createSession, fresh);
   }
@@ -241,7 +262,7 @@ export async function parkAiSdkHarnessSession(
       ? await nativeSession
           .detach()
           .catch(async (error: unknown): Promise<never> => {
-            await destroyHarnessSession(options);
+            await destroyHarnessSession(options, options.isStored);
             throw error;
           })
       : await nativeSession
@@ -266,8 +287,9 @@ export async function prepareHarnessTurn(
   const harnessType = agentConfig.harness.type;
   // No step boundary carries the turn's input on this path: store it now.
   await session.flushPendingStoredEvents();
-  await options.applySteering();
   const stored = await session.loadHarnessSession();
+  // A waiting harness-v1 turn takes only its answer. What is queued stays for a turn of its own.
+  if (!stored?.resumeState?.continueFrom) await options.applySteering();
   const reservationKey = harnessReservationKey({
     agentReservationKey: options.agentReservationKey,
     conversationKey: session.conversationKey,
@@ -315,6 +337,19 @@ export async function prepareHarnessTurn(
     tools: options.tools,
   });
   const machine = `${compute.provider}:${runtime.reservationKey}`;
+  const isNewMessage = turnContext.messages.at(-1)?.role === "user";
+  const waiting = (
+    stored?.resumeState?.continueFrom?.pendingToolApprovals ?? []
+  ).map((approval) => approval.approvalId);
+  // Harness-v1 takes no message while an approval waits. The machine is not opened for it.
+  // One nobody can answer any more ends below, as a cut off turn.
+  if (
+    isNewMessage &&
+    stored?.machine === machine &&
+    waiting.some((id) => turnContext.openApprovalIds?.includes(id))
+  ) {
+    throw new Error(APPROVAL_FIRST_TEXT);
+  }
   options.onOccupied(
     occupySandbox(runtime.reservationKey, session.eventId, {
       agentId: session.agentId,
@@ -324,16 +359,16 @@ export async function prepareHarnessTurn(
   // Opening can outlast the lease, so renewal starts first. A lease lost mid-open aborts once
   // the open settles: cancelling it would leave a booting machine with no session to destroy.
   let opened = false;
-  let lostDuringOpen: { reason: unknown } | undefined;
+  let lostDuringOpen: { reason: unknown; toAnotherRun: boolean } | undefined;
   const stopLeaseMonitor = startHarnessLeaseMonitor(
     session,
     options.abortController.signal,
     options.stopMessage,
-    (reason: unknown): void => {
+    (reason: unknown, toAnotherRun: boolean): void => {
       if (opened) {
         options.abortController.abort(reason);
       } else {
-        lostDuringOpen = { reason: reason };
+        lostDuringOpen = { reason: reason, toAnotherRun: toAnotherRun };
       }
     },
   );
@@ -344,6 +379,9 @@ export async function prepareHarnessTurn(
       machine: machine,
       sandbox: runtime.sandbox,
       stored: stored,
+      throwIfLost: (): void => {
+        if (lostDuringOpen?.toAnotherRun) throw lostDuringOpen.reason;
+      },
       type: harnessType,
     })
     .catch((error: unknown): never => {
@@ -354,10 +392,86 @@ export async function prepareHarnessTurn(
   if (lostDuringOpen) {
     options.abortController.abort(lostDuringOpen.reason);
   }
-  const dispose = async (): Promise<void> => {
+  // Untouched: this turn sent the bridge nothing, so a Deep Agents bridge, which alone holds the
+  // chat, stays up.
+  const dispose = async (untouched = false): Promise<void> => {
     stopLeaseMonitor();
-    await destroyHarnessSession(harnessSession);
+    // The row of another machine stays: a turn can still wait there.
+    if (!stored || stored.machine !== machine) {
+      await destroyHarnessSession(harnessSession, stored !== null);
+
+      return;
+    }
+    const { nativeSession, sandboxSession } = harnessSession;
+    try {
+      // The row of a harness-v2 session still says where its last turn ended.
+      if ("runId" in nativeSession) await sandboxSession.stop();
+      else
+        await parkAiSdkHarnessSession({
+          ...harnessSession,
+          agent: runtime.agent,
+          broodsSession: session,
+          isStored: true,
+          machine: machine,
+          reservationKey: reservationKey,
+          settled: false,
+          successful: untouched,
+          type: harnessType,
+        });
+    } catch (error) {
+      logWarn("Harness session not parked after a turn that did not start", {
+        conversationKey: session.conversationKey,
+        error: toErrorMessage(error),
+      });
+    }
   };
+  const { nativeSession } = harnessSession;
+  if (
+    stored &&
+    isNewMessage &&
+    !("runId" in nativeSession) &&
+    nativeSession.hasUnfinishedTurn()
+  ) {
+    stopLeaseMonitor();
+    // Saved first: a run that lost the conversation is refused here and must touch nothing.
+    await session
+      .saveHarnessSession({ ...stored, resumeState: null })
+      .catch(async (error: unknown): Promise<never> => {
+        await nativeSession.detach().catch(() => {});
+        throw error;
+      });
+    // A stopped session would leave the turn and its bridge on the machine.
+    await destroyHarnessSession(harnessSession, true);
+    throw new Error(TURN_LOST_TEXT);
+  }
+  if (
+    turnContext.messages.at(-1)?.role === "tool" &&
+    !("runId" in nativeSession)
+  ) {
+    const unfinished = nativeSession.hasUnfinishedTurn();
+    const asked = approvalIds(turnContext.messages, "tool-approval-request");
+    const answered = approvalIds(
+      turnContext.messages.slice(-1),
+      "tool-approval-response",
+    );
+    // The SDK skips an id that does not wait, and then reads on until the deadline.
+    if (
+      !unfinished ||
+      answered.length === 0 ||
+      answered.some((id) => !waiting.includes(id) || !asked.includes(id))
+    ) {
+      await dispose(true);
+      throw new Error(
+        unfinished &&
+          waiting.some(
+            (id) =>
+              asked.includes(id) || turnContext.openApprovalIds?.includes(id),
+          )
+          ? WRONG_ANSWER_TEXT
+          : NOTHING_WAITS_TEXT,
+      );
+    }
+  }
   let environment: string;
   try {
     environment = session.environmentText(
@@ -372,7 +486,7 @@ export async function prepareHarnessTurn(
       }),
     );
   } catch (error) {
-    await dispose();
+    await dispose(true);
     throw error;
   }
 
@@ -380,6 +494,7 @@ export async function prepareHarnessTurn(
     ...harnessSession,
     dispose: dispose,
     environment: environment,
+    isStored: stored !== null,
     machine: machine,
     reservationKey: reservationKey,
     runtime: runtime,
@@ -434,11 +549,17 @@ export async function streamHarnessTurn(
   const { abortSignal, agent, messages, nativeSession } = options;
   if (!("runId" in nativeSession)) {
     return {
-      stream: await agent.stream({
-        messages: messages,
-        session: nativeSession,
-        abortSignal: abortSignal,
-      }),
+      stream: await agent
+        .stream({
+          messages: messages,
+          session: nativeSession,
+          abortSignal: abortSignal,
+        })
+        .catch((error: unknown): never => {
+          throw TOOL_MISSING.test(toErrorMessage(error))
+            ? new Error(TOOL_MISSING_TEXT, { cause: error })
+            : error;
+        }),
       openApprovals: (): string[] => [],
       settled: async (): Promise<boolean> => true,
     };
@@ -529,6 +650,20 @@ function answerApprovals(
   };
 }
 
+// The history keeps the request its last message answers, unless /compact removed it.
+function approvalIds(
+  messages: ModelMessage[],
+  type: "tool-approval-request" | "tool-approval-response",
+): string[] {
+  return messages.flatMap(({ content }) =>
+    typeof content === "string"
+      ? []
+      : content.flatMap((part) =>
+          part.type === type && "approvalId" in part ? [part.approvalId] : [],
+        ),
+  );
+}
+
 // A sandbox session handed to createSession() stays ours to stop and destroy.
 async function startHarnessSession(
   options: OpenAiSdkHarnessSessionOptions,
@@ -547,6 +682,8 @@ async function startHarnessSession(
     sessionId: start.sessionId,
     abortSignal: options.abortSignal,
   });
+  // The machine is the new owner's now: neither stop it nor start a bridge on it.
+  options.throwIfLost?.();
   try {
     return {
       nativeSession: await options.agent.createSession({
@@ -567,11 +704,15 @@ async function startHarnessSession(
 
 async function destroyHarnessSession(
   session: OpenedHarnessSession,
+  keepsMachine: boolean,
 ): Promise<void> {
   if (!("runId" in session.nativeSession)) {
     await session.nativeSession.destroy().catch(() => {});
   }
-  await Promise.resolve(session.sandboxSession.destroy()).catch(() => {});
+  const { sandboxSession } = session;
+  await Promise.resolve(
+    keepsMachine ? sandboxSession.stop() : sandboxSession.destroy(),
+  ).catch(() => {});
 }
 
 function requireHarnessSandbox(
@@ -590,7 +731,7 @@ function startHarnessLeaseMonitor(
   session: Session,
   signal: AbortSignal,
   stopMessage: string,
-  onLost: (reason: unknown) => void,
+  onLost: (reason: unknown, toAnotherRun: boolean) => void,
 ): () => void {
   let checking = false;
   let consecutiveFailures = 0;
@@ -599,10 +740,10 @@ function startHarnessLeaseMonitor(
     done = true;
     clearInterval(timer);
   };
-  const lose = (reason: unknown): void => {
+  const lose = (reason: unknown, toAnotherRun = false): void => {
     if (done) return;
     stop();
-    onLost(reason);
+    onLost(reason, toAnotherRun);
   };
   const timer = setInterval(async () => {
     if (checking || done || signal.aborted) {
@@ -617,6 +758,7 @@ function startHarnessLeaseMonitor(
       } else if (renewal === "stale") {
         lose(
           new Error("Conversation ownership changed during HarnessAgent turn"),
+          true,
         );
       }
     } catch (error) {

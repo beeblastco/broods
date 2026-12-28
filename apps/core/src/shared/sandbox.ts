@@ -8,6 +8,8 @@ const DEFAULT_OUTPUT_LIMIT_BYTES = 64 * 1024;
 export const DEFAULT_IDLE_TIMEOUT_SECONDS = 15 * 60;
 // Keep equal to SANDBOX_RESERVATION_TTL_SECONDS in `packages/convex/runtime.ts`.
 export const DEFAULT_RELEASE_GRACE_SECONDS = 7 * 24 * 60 * 60;
+/** An unshared harness machine frees after a day idle, so abandoned tasks hold none. */
+export const ISOLATED_SANDBOX_RELEASE_SECONDS = 24 * 60 * 60;
 export const MAX_CONCURRENT_BACKGROUND_JOBS = 10;
 
 export interface ResolvedSandboxLifecycle {
