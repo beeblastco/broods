@@ -61,7 +61,7 @@ export interface RowWindow {
   to: number;
 }
 
-interface VisibleRows<T> extends RowWindow {
+interface VisibleRows<T> {
   visible: T[];
   /** Rows listed below the drawn ones. */
   remaining: number;
@@ -283,7 +283,6 @@ export function useVisibleRows<T>({
   }, [newerHidden, boxRef, pageSize, goToTop, isGoingToTop]);
 
   return {
-    ...drawn,
     visible: visible,
     remaining: Math.max(0, rows.length - drawn.to),
     show: show,
