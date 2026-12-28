@@ -646,6 +646,31 @@ const GITHUB = channelSchema({
   botUserName: optionalString,
   botUserId: z.optional(positiveInteger(Number.MAX_SAFE_INTEGER)),
 });
+const emailAddress = patternString(
+  /^[^\s@]+@[^\s@]+$/,
+  "must be an email address",
+);
+const GMAIL = channelSchema({
+  audience: optionalString,
+  autoSend: optionalBoolean,
+  clientId: optionalString,
+  clientSecret: optionalString,
+  mailbox: z.optional(emailAddress),
+  refreshToken: optionalString,
+  serviceAccountEmail: z.optional(emailAddress),
+  subscription: z.optional(
+    patternString(
+      /^projects\/[^/]+\/subscriptions\/[^/]+$/,
+      "must be projects/{project}/subscriptions/{name}",
+    ),
+  ),
+  topicName: z.optional(
+    patternString(
+      /^projects\/[^/]+\/topics\/[^/]+$/,
+      "must be projects/{project}/topics/{name}",
+    ),
+  ),
+});
 // Linear has no bots: the agent posts as the key's member, mentioned by userName.
 const LINEAR = channelSchema({
   apiKey: optionalString,
@@ -760,6 +785,7 @@ const CHANNELS = z.looseObject({
   telegram: z.nullish(TELEGRAM),
   gchat: z.nullish(GCHAT),
   github: z.nullish(GITHUB),
+  gmail: z.nullish(GMAIL),
   linear: z.nullish(LINEAR),
   notion: z.nullish(NOTION),
   slack: z.nullish(SLACK),
@@ -1191,8 +1217,18 @@ function assertMetaCredentials(
   }
 }
 
+const GMAIL_RECEIVE_KEYS = [
+  "clientId",
+  "clientSecret",
+  "mailbox",
+  "serviceAccountEmail",
+  "subscription",
+  "topicName",
+] as const;
+
 function assertCompleteChannels(channels: AgentChannelsConfig): void {
-  const { gchat, linear, notion, teams, instagram, messenger } = channels;
+  const { gchat, gmail, linear, notion, teams, instagram, messenger } =
+    channels;
   if (
     gchat?.credentials !== undefined &&
     gchat.endpointUrl === undefined &&
@@ -1201,6 +1237,26 @@ function assertCompleteChannels(channels: AgentChannelsConfig): void {
     throw new ClientError(
       "config.channels.gchat needs endpointUrl or googleChatProjectNumber to verify webhooks",
     );
+  }
+  // Anyone can write to an address: a mailbox needs a sender allow list, and sending without
+  // review needs one that names senders.
+  const senders = gmail?.allowedUserIds ?? [];
+  if (
+    gmail?.autoSend === true &&
+    (senders.length === 0 || senders.includes("*"))
+  ) {
+    throw new ClientError(
+      "config.channels.gmail.autoSend needs allowedUserIds that name senders, not * or an empty list",
+    );
+  }
+  if (gmail?.refreshToken !== undefined) {
+    const missing: string[] = GMAIL_RECEIVE_KEYS.filter((key) => !gmail[key]);
+    if (senders.length === 0) missing.push("allowedUserIds");
+    if (missing.length > 0) {
+      throw new ClientError(
+        `config.channels.gmail needs ${missing.join(", ")} to receive mail`,
+      );
+    }
   }
   // Core runs the channel only with the key, userName and webhook secret together.
   if (linear?.apiKey !== undefined) {

@@ -10,13 +10,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { allCases } from "./cases/index.ts";
 import {
+  CLEAR_SHARE,
   compareToBaselines,
   confirmFailures,
   formatNs,
   measureCases,
   type BenchBaselineFile,
   type BenchComparison,
-  type BenchMeasurement,
   type BenchResultFile,
   type BenchStatus,
 } from "./runner.ts";
@@ -93,13 +93,6 @@ const baselines =
   mode === "check"
     ? (JSON.parse(readFileSync(BASELINES_PATH, "utf8")) as BenchBaselineFile)
     : null;
-if (baselines)
-  result.measurements = await confirmFailures(
-    result.measurements,
-    baselines,
-    result,
-    measureInFreshProcess,
-  );
 const measurements = result.measurements;
 
 const outIndex = process.argv.indexOf("--out");
@@ -137,6 +130,7 @@ const { comparisons, machineRatio, orphaned } = compareToBaselines(
   result,
 );
 printComparisons(result, comparisons, machineRatio);
+const suspects = comparisons.filter((comparison) => comparison.failing);
 
 if (orphaned.length > 0) {
   console.error(
@@ -149,7 +143,12 @@ if (orphaned.length > 0) {
   process.exit(1);
 }
 
-const failures = comparisons.filter((comparison) => comparison.failing);
+const failures =
+  suspects.length > 0
+    ? (await confirmInFreshProcess(suspects, baselines)).filter(
+        (comparison) => comparison.failing,
+      )
+    : [];
 if (failures.length > 0) {
   console.error(
     `\n${failures.length} blocking performance regression${failures.length === 1 ? "" : "s"}:`,
@@ -165,23 +164,26 @@ if (failures.length > 0) {
 
 console.log("\nNo blocking performance regressions.");
 
-// Bun can settle on slow machine code for one case and keep it for the whole process.
-async function measureInFreshProcess(name: string): Promise<BenchMeasurement> {
+// Bun can settle on slow machine code for one case and keep it for the whole process. The whole
+// suite runs again, because a case alone is faster than after the cases before it.
+async function confirmInFreshProcess(
+  suspects: readonly BenchComparison[],
+  against: BenchBaselineFile,
+): Promise<BenchComparison[]> {
+  const names = suspects.map(({ measurement }) => measurement.name).join(", ");
+  console.log(`\nMeasuring the whole suite again, because of ${names}.`);
   const dir = mkdtempSync(join(tmpdir(), "broods-bench-"));
   const out = join(dir, "again.json");
   try {
-    console.error(
-      `  ${name} looks slower, so a fresh process measures it again`,
+    await Bun.$`${process.execPath} ${import.meta.path} --out ${out}`.quiet();
+    const again = JSON.parse(readFileSync(out, "utf8")) as BenchResultFile;
+    const graded = compareToBaselines(again.measurements, against, again);
+    printComparisons(again, graded.comparisons, graded.machineRatio);
+    console.log(
+      `\nTo clear here, a case must be under its ceiling, within ${CLEAR_SHARE * 100}% of its allowance, and at a spread within ${against.policy.noiseCeilingPct}%.`,
     );
-    await Bun.$`${process.execPath} ${import.meta.path} --only ${name} --out ${out}`.quiet();
-    const { measurements: again } = JSON.parse(
-      readFileSync(out, "utf8"),
-    ) as BenchResultFile;
-    const found = again.find((measurement) => measurement.name === name);
-    if (!found) throw new Error(`${name} was not measured again`);
-    console.error(`  measured ${name} again (${formatNs(found.nsPerOp)}/op)`);
 
-    return found;
+    return confirmFailures(suspects, graded.comparisons, against.policy);
   } finally {
     rmSync(dir, { recursive: true });
   }
