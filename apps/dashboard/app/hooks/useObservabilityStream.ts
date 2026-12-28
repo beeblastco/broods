@@ -299,6 +299,8 @@ export function useObservabilityStream(
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attemptRef = useRef(0);
+  // The next connect leaves the last error on the page until the gateway answers.
+  const isQuietRef = useRef(false);
   const onlineRedialAtRef = useRef(0);
   const destroyedRef = useRef(false);
   const connectRef = useRef<() => void>(() => {});
@@ -397,6 +399,8 @@ export function useObservabilityStream(
   }, [timeWindow, open]);
 
   const connect = useCallback(() => {
+    const isQuiet = isQuietRef.current;
+    isQuietRef.current = false;
     if (destroyedRef.current) return;
     if (coreErrorMessage) {
       setStatus("error");
@@ -408,7 +412,6 @@ export function useObservabilityStream(
 
     closeSocket();
     clearReconnect();
-    setStatus("connecting");
     const resumeSeq = resumeSeqFor(
       cursorRef.current,
       connKey,
@@ -417,11 +420,18 @@ export function useObservabilityStream(
     );
     const keepsHistory =
       resumeSeq !== undefined && cursorRef.current?.historyLoaded === true;
-    if (!keepsHistory) setHistory(backfill > 0 ? "loading" : "none");
-    // An older page on its way is lost with its socket: the end of the list asks for it again.
-    else setHistory((current) => (current === "loading" ? "loaded" : current));
-    setError(null);
-    setLookup(null);
+    const clearFailure = (): void => {
+      if (!keepsHistory) setHistory(backfill > 0 ? "loading" : "none");
+      // An older page on its way is lost with its socket: the end of the list asks for it again.
+      else
+        setHistory((current) => (current === "loading" ? "loaded" : current));
+      setError(null);
+      setLookup(null);
+    };
+    if (!isQuiet) {
+      setStatus("connecting");
+      clearFailure();
+    }
     historyBusyRef.current = !keepsHistory && backfill > 0;
     const to = Number.isFinite(timeWindow?.to) ? timeWindow!.to : Date.now();
     if (!keepsHistory)
@@ -482,6 +492,25 @@ export function useObservabilityStream(
       socket.send(JSON.stringify(subscribeMsg));
     };
 
+    const redial = (delay: number | null, isQuietRedial: boolean): void => {
+      clearReconnect();
+      if (delay === null) return;
+      attemptRef.current += 1;
+      const schedule = (wait: number): void => {
+        reconnectTimerRef.current = setTimeout(() => {
+          if (isQuietRedial && traceFetchRef.current) {
+            // Finish the run lookup on this open socket before replacing it.
+            schedule(RECONNECT_DELAY_MS);
+
+            return;
+          }
+          isQuietRef.current = isQuietRedial;
+          connectRef.current();
+        }, wait);
+      };
+      schedule(delay);
+    };
+
     let newestPageRows = 0;
     socket.onmessage = (event) => {
       if (
@@ -502,6 +531,7 @@ export function useObservabilityStream(
 
       if (msg.type === "ready") {
         attemptRef.current = 0;
+        if (isQuiet) clearFailure();
         setStatus("live");
         cursorRef.current =
           msg.seq === undefined
@@ -587,6 +617,8 @@ export function useObservabilityStream(
         setError(msg.error);
         setHistory((current) => (current === "loading" ? "failed" : current));
         setLookup((current) => failedLookup(current, msg.error));
+        // Without a live feed this socket still finds a run by id, so it stays until the redial.
+        redial(reconnectDelay(undefined, attemptRef.current), true);
       }
     };
 
@@ -602,6 +634,7 @@ export function useObservabilityStream(
       socketRef.current = null;
 
       if (event.code === 1000) {
+        clearReconnect();
         setStatus("idle");
 
         return;
@@ -614,12 +647,7 @@ export function useObservabilityStream(
       );
       setHistory((current) => (current === "loading" ? "failed" : current));
       setLookup((current) => failedLookup(current, "The connection dropped."));
-      const delay = reconnectDelay(event.code, attemptRef.current);
-      if (delay === null) return;
-      attemptRef.current += 1;
-      reconnectTimerRef.current = setTimeout(() => {
-        if (!destroyedRef.current) connectRef.current();
-      }, delay);
+      redial(reconnectDelay(event.code, attemptRef.current), false);
     };
   }, [
     wsBaseUrl,
@@ -651,7 +679,7 @@ export function useObservabilityStream(
     // oxlint-disable-next-line react/set-state-in-effect -- connect marks the socket connecting
     if (projectSlug && stageSlug && apiKey) connect();
 
-    // Only a pending redial moves up: an open, connecting or revoked socket has none.
+    // Only a pending redial moves up: a live, connecting or revoked socket has none.
     const redialOnline = (): void => {
       const now = Date.now();
       if (
@@ -854,7 +882,10 @@ export function mergeLive<
 }
 
 /** Doubles from 3 s to a minute; null when the close means a new credential is needed. */
-export function reconnectDelay(code: number, attempt: number): number | null {
+export function reconnectDelay(
+  code: number | undefined,
+  attempt: number,
+): number | null {
   if (code === REVOKED_CLOSE_CODE) return null;
 
   return Math.min(RECONNECT_DELAY_MS * 2 ** attempt, RECONNECT_MAX_DELAY_MS);

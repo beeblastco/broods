@@ -68,6 +68,10 @@ let held: ObservabilitySpanRow[] = [];
 let hasOlder = false;
 let fetchTrace = (_traceId: string): boolean => false;
 let historyStatus = "";
+let streamStatus = "";
+let isLiveDown = false;
+let fetchTraceDelayMs = 0;
+let shownError: string | null = null;
 let onCommit = (): void => {};
 let endNote: string | undefined;
 let loadOlder = (): void => {};
@@ -113,10 +117,20 @@ class FakeSocket {
       const { traceId } = message;
       const stored = published.find(({ row }) => row.traceId === traceId);
       const entry = stored?.row ?? spanRow(traceId, 2 * HOUR);
-      this.emit({ type: "backfill", stream: "traces", entries: [entry] });
+      const reply = (): void => {
+        if (this.readyState === FakeSocket.OPEN)
+          this.emit({ type: "backfill", stream: "traces", entries: [entry] });
+      };
+      if (fetchTraceDelayMs > 0) setTimeout(reply, fetchTraceDelayMs);
+      else reply();
     }
     if (message.type !== "subscribe") return;
     subscribes.push({ ...message });
+    if (isLiveDown) {
+      this.emit({ type: "error", error: "Live transport is down" });
+
+      return;
+    }
     if (message.historyOnly) {
       setTimeout((): void => this.answerPage(message), PAGE_MS);
 
@@ -208,6 +222,8 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+  isLiveDown = false;
+  fetchTraceDelayMs = 0;
   onCommit = (): void => {};
   unmount();
   jest.useRealTimers();
@@ -299,6 +315,72 @@ test("a connection lost in the middle of history asks for all of it again", () =
   expect(subscribes.at(-1)).toMatchObject({ backfill: 50 });
   expect(historyStatus).toBe("loaded");
   expectEveryRow();
+});
+
+test("a list opened without a live feed says so steadily and fills once the feed is back", () => {
+  startStage(20);
+  isLiveDown = true;
+  openList({ rangeMs: HOUR });
+  advance(10);
+  const shown: string[] = [];
+  onCommit = (): void => {
+    shown.push(`${streamStatus}/${historyStatus}: ${shownError}`);
+  };
+  act(() => expect(fetchTrace("linked-run")).toBe(true));
+  const before = sockets.length;
+  advance(5 * MINUTE);
+  // 3, 6, 12, 24 and 48 seconds apart, then at most once a minute.
+  expect(sockets.length - before).toBe(8);
+  expect(new Set(shown)).toEqual(
+    new Set(["error/failed: Live transport is down"]),
+  );
+  expect(held.map((row) => row.traceId)).toEqual(["trace-linked-run"]);
+
+  isLiveDown = false;
+  advance(MINUTE + 1_000);
+  expect(streamStatus).toBe("live");
+  expect(shownError).toBeNull();
+  expect(historyStatus).toBe("loaded");
+  expectEveryRow();
+  expect(held.map((row) => row.traceId)).toContain("trace-linked-run");
+  const settled = sockets.length;
+  advance(5 * MINUTE);
+  expect(sockets).toHaveLength(settled);
+});
+
+test("a slow run lookup finishes before a quiet redial replaces its socket", () => {
+  startStage(10);
+  isLiveDown = true;
+  fetchTraceDelayMs = 4_000;
+  openList({ rangeMs: HOUR });
+  advance(10);
+  const before = sockets.length;
+  act(() => expect(fetchTrace("slow-run")).toBe(true));
+  advance(5_000);
+  expect(held.map((row) => row.traceId)).toEqual(["trace-slow-run"]);
+  expect(sockets.length).toBe(before);
+  advance(2_000);
+  expect(sockets.length).toBe(before + 1);
+});
+
+test("Refresh, another range and a drop leave one redial, not two", () => {
+  startStage(20);
+  isLiveDown = true;
+  openList({ rangeMs: HOUR });
+  advance(10);
+  for (const [dialNow, act_] of [
+    [true, (): void => act(() => refresh())],
+    [true, (): void => switchTo({ rangeMs: 24 * HOUR })],
+    [false, (): void => act(() => sockets.at(-1)?.drop())],
+  ] as const) {
+    const opened = sockets.length;
+    act_();
+    if (dialNow) expect(sockets.length).toBe(opened + 1);
+    advance(10);
+    const before = sockets.length;
+    advance(MINUTE);
+    expect(sockets.length - before).toBeLessThanOrEqual(4);
+  }
 });
 
 test("only the same list within 30 minutes resumes, and Refresh never does", () => {
@@ -1038,6 +1120,8 @@ function List({
   endNote = end.note;
   hasOlder = list.hasOlder;
   historyStatus = list.history;
+  streamStatus = list.status;
+  shownError = list.error;
   fetchTrace = list.fetchTrace;
   loadOlder = list.loadOlder;
   refresh = list.refresh;
