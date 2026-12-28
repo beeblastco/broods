@@ -229,6 +229,7 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   ],
   org: ["list", "use", "create"],
   project: ["list", "delete"],
+  runs: ["stop"],
   sandbox: SANDBOX_VERBS,
   stage: ["list", "use", "create", "delete"],
   update: UPDATE_VERBS,
@@ -577,9 +578,13 @@ Options:
 
 ${GLOBAL_OPTIONS}`,
   runs: `Usage: broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
+       broods runs stop <run-id> [--json]
 
 Prints the stage's recent runs, newest first, with the trace id \`broods trace\`
 takes. Authenticates with your \`broods login\`.
+
+\`stop\` ends a run at its next model step. It takes the \`run_...\` id a
+background run or the agent-run tool of \`broods mcp\` answered with.
 
 Options:
   --limit <n>           How many to print. Default 20
@@ -3402,6 +3407,24 @@ async function audit(args: string[]): Promise<void> {
 
 async function runs(args: string[]): Promise<void> {
   const configured = resolveProjectStage(args);
+  const [verb, runId] = positionalArgs(args);
+  if (verb !== undefined) {
+    if (verb !== "stop" || !runId) throw new Error(commandHelp("runs"));
+    const { status } = await (
+      await accountClient(args)
+    ).stopRun(configured, runId);
+    console.log(
+      hasFlag(args, "--json")
+        ? JSON.stringify({ runId: runId, status: status })
+        : status === "working"
+          ? "Stopping at the next model step."
+          : status === "cancelled"
+            ? "Stopped."
+            : `Not stopped: the run is ${status}.`,
+    );
+
+    return;
+  }
   const agent = optionValue(args, "--agent");
   const status = optionValue(args, "--status");
   const auth = await accountAuth(args);

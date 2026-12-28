@@ -121,6 +121,62 @@ test("a member's login, which cannot switch org, still writes", async (): Promis
   expect(plane.written).toEqual(["org_a"]);
 });
 
+test("a login runs and stops an agent on a ticket for the asked stage", async (): Promise<void> => {
+  const { asked, baseUrl } = runPlane();
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: baseUrl,
+      sessionToken: "bcli_test",
+    }),
+    scope: { project: "app", stage: "development" },
+  });
+
+  const answer = await client.callTool({
+    name: "agent-run",
+    arguments: { action: "ask", agent: "helper", prompt: "Hi" },
+  });
+  expect(resultText(answer)).toBe('"Hello"');
+  const stopped = await client.callTool({
+    name: "agent-run",
+    arguments: { action: "stop", runId: "run_1" },
+  });
+  expect(resultText(stopped)).toBe('{"runId":"run_1","status":"working"}');
+  expect(asked.map(({ method }): string => method)).toEqual([
+    "tools/call",
+    "tasks/cancel",
+    "tasks/get",
+  ]);
+  expect(new Set(asked.map(({ token }): string => token))).toEqual(
+    new Set(["Bearer bdts_ticket"]),
+  );
+});
+
+test("a key runs the named agent of the asked stage, never the same name elsewhere", async (): Promise<void> => {
+  const { asked, baseUrl } = runPlane();
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: baseUrl,
+      sessionToken: "bsts_role",
+    }),
+    scope: { project: "app" },
+  });
+  const ask = async (agent: string, stage: string): Promise<string> =>
+    resultText(
+      await client.callTool({
+        name: "agent-run",
+        arguments: { action: "ask", agent: agent, prompt: "Hi", stage: stage },
+      }),
+    );
+
+  await ask("helper", "development");
+  expect(asked.at(-1)?.args).toEqual({
+    agent: "agent_development",
+    prompt: "Hi",
+  });
+  expect(await ask("helper", "staging")).toContain("No agent helper");
+  expect(asked.at(-1)?.name).toBe("list_agents");
+});
+
 test("audit answers to the shell's credential, so a role's policy still bounds it beside a login", async (): Promise<void> => {
   process.env.BROODS_SESSION_TOKEN = "bsts_role";
   const seen: (string | null)[] = [];
@@ -277,6 +333,60 @@ async function connect(
   await client.connect(clientTransport);
 
   return client;
+}
+
+/** A Broods server with one agent named helper in two stages; records what `/mcp` was asked. */
+function runPlane(): {
+  asked: Array<{
+    method: string;
+    name?: string;
+    args?: unknown;
+    token: string;
+  }>;
+  baseUrl: string;
+} {
+  const asked: ReturnType<typeof runPlane>["asked"] = [];
+  const agents = ["production", "development"].map(
+    (stage): Record<string, string> => ({
+      id: `agent_${stage}`,
+      name: "helper",
+      project: "app",
+      stage: stage,
+    }),
+  );
+  openPlane = Bun.serve({
+    port: 0,
+    fetch: async (request): Promise<Response> => {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/v1/account/stage-session")
+        return Response.json({ token: "bdts_ticket" });
+      const { method, params } = (await request.json()) as {
+        method: string;
+        params: { name?: string; arguments?: unknown };
+      };
+      asked.push({
+        method: method,
+        name: params.name,
+        args: params.arguments,
+        token: request.headers.get("authorization") ?? "",
+      });
+      const text =
+        params.name === "list_agents"
+          ? JSON.stringify({ agents: agents })
+          : "Hello";
+
+      return Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        result:
+          method === "tools/call"
+            ? { content: [{ type: "text", text: text }] }
+            : { status: "working" },
+      });
+    },
+  });
+
+  return { asked: asked, baseUrl: `http://127.0.0.1:${openPlane.port}` };
 }
 
 // `broods mcp` on a login, against a config plane that has already answered its startup check.

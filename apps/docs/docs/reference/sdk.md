@@ -350,7 +350,7 @@ The entry point has no dependencies and uses plain `fetch`, so it runs in Convex
 | Policies      | `listPolicies`, `createPolicy`, `getPolicy`, `updatePolicy`, `deletePolicy`                                                                                                       |
 | Machines      | `listMachines`, `registerMachine`, `setMachineAgents`, `revokeMachine`                                                                                                            |
 | Roles         | `listRoles`, `createRole`, `getRole`, `updateRole`, `deleteRole`                                                                                                                  |
-| Logs and runs | `readLogPage`, `readLogs`, `listRuns`, `readTrace`, `openObservabilitySession`. See [Logs and runs](#logs-and-runs)                                                               |
+| Logs and runs | `readLogPage`, `readLogs`, `listRuns`, `readTrace`, `askAgent`, `continueRun`, `stopRun`, `openObservabilitySession`. See [Logs and runs](#logs-and-runs)                         |
 | Usage         | `readUsage`, `readResourceUsage`, `readBill`. See [Usage, cost and audit](#usage-cost-and-audit)                                                                                  |
 | Audit         | `readAudit`, `audit.list`, `audit.verify`, `audit.getSink`, `audit.setSink`, `audit.deleteSink`                                                                                   |
 | Channels      | `listChannels`, `createChannel`, `getChannel`, `updateChannel`, `deleteChannel`                                                                                                   |
@@ -390,13 +390,18 @@ See [Security](../guides/security.md) for roles and sessions, and the [API refer
 
 These methods only accept a `broods login` token whose user may read the stage's runs. Pass it as `sessionToken`; the CLI stores it in `~/.broods/config.json`. An account key or role session gets a `403`. They read over a WebSocket and need Node or Bun, not an edge runtime. `scope` is `{ project, stage }`.
 
-| Method                                     | Returns                                 | What it does                                                                                                                   |
-| ------------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `readLogPage(scope, options)`              | `{ logs, range, nextTo?, incomplete? }` | One page of log lines. `range` is required; also `level`, `limit`, `sandboxId` and `allSandboxes` (what background jobs print) |
-| `readLogs(scope, options)`                 | `LogLine[]`                             | The newest lines, with the same options and `range` optional. Throws when the read fails                                       |
-| `listRuns(scope, options)`                 | `{ runs, nextTo?, incomplete? }`        | Runs, newest first, with status, duration, tokens and trace id. Takes `range`, `limit`, `agentId` and `status`                 |
-| `readTrace(scope, traceId, { reveal })`    | `TraceStep[]`                           | One run's model steps and tool calls in order                                                                                  |
-| `openObservabilitySession(project, stage)` | Base URL, credential and scope          | The short-lived read-only ticket the methods above open for themselves                                                         |
+| Method                                                | Returns                                 | What it does                                                                                                                   |
+| ----------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `readLogPage(scope, options)`                         | `{ logs, range, nextTo?, incomplete? }` | One page of log lines. `range` is required; also `level`, `limit`, `sandboxId` and `allSandboxes` (what background jobs print) |
+| `readLogs(scope, options)`                            | `LogLine[]`                             | The newest lines, with the same options and `range` optional. Throws when the read fails                                       |
+| `listRuns(scope, options)`                            | `{ runs, nextTo?, incomplete? }`        | Runs, newest first, with status, duration, tokens and trace id. Takes `range`, `limit`, `agentId` and `status`                 |
+| `readTrace(scope, traceId, { reveal })`               | `TraceStep[]`                           | One run's model steps and tool calls in order                                                                                  |
+| `askAgent(scope, { agent, prompt, conversationId? })` | `string`                                | Runs an agent by name or id and waits up to 50 seconds for its answer. A longer run answers with its run id                    |
+| `continueRun(scope, runId, answers?)`                 | `string`                                | Waits up to 50 seconds more, or answers what the run asked                                                                     |
+| `stopRun(scope, runId)`                               | `{ runId, status }`                     | Stops a run at its next model step. `working` until then                                                                       |
+| `openObservabilitySession(project, stage)`            | Base URL, credential and scope          | The short-lived read-only ticket the methods above open for themselves                                                         |
+
+`askAgent`, `continueRun` and `stopRun` also take an account key, or a role session pinned to the stage with `runs:write`.
 
 `level` defaults to `INFO`. `limit` defaults to 50 log lines or 20 runs. `reveal: true` opens the content of [sensitive tools](../guides/observability.md#sensitive-tools) when the login may see it, and writes an audit row per step.
 

@@ -31,6 +31,7 @@ import {
   type TraceStep,
 } from "./observability-read.ts";
 import type { Cron, CronRun, Dream, Skill } from "./types.ts";
+import { MCP_PROTOCOL_VERSION } from "../../../apps/core/src/shared/mcp-protocol.ts";
 import type {
   Connection,
   ConnectionCode,
@@ -44,6 +45,7 @@ export { BroodsApiError };
 // Copy of `DEFAULT_CORE_BASE_URL`: importing client.ts would pull in Node-only code.
 const DEFAULT_ACCOUNT_BASE_URL = "https://gateway.broods.app";
 const ACCOUNT_ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+const LOGIN_TOKEN_PREFIX = "bcli_";
 
 /** Objects merge key by key, `null` deletes a key, arrays and scalars replace. */
 export type ConfigPatch<T> = T extends readonly unknown[]
@@ -752,6 +754,58 @@ export class BroodsAccountClient {
       ...(result.nextTo !== undefined ? { nextTo: result.nextTo } : {}),
       ...(error ? { incomplete: error } : {}),
     };
+  }
+
+  /**
+   * Runs one agent of the stage and waits up to 50 seconds for its answer. A run that takes
+   * longer, or asks something, answers with the run id `continueRun` takes.
+   */
+  async askAgent(
+    scope: StageScope,
+    input: { agent: string; prompt: string; conversationId?: string },
+  ): Promise<string> {
+    const token = await this.runToken(scope);
+    // A ticket reaches one stage; a key reaches more, so find a name in this stage first.
+    const agent =
+      token === this.bearerToken
+        ? await this.stageAgentId(scope, token, input.agent)
+        : input.agent;
+
+    return await this.callRunTool(token, "ask_agent", {
+      ...input,
+      agent: agent,
+    });
+  }
+
+  /** Waits up to 50 seconds more for a run; `answers` maps the question ids it asked to answers. */
+  async continueRun(
+    scope: StageScope,
+    runId: string,
+    answers?: Record<string, string>,
+  ): Promise<string> {
+    return await this.callRunTool(await this.runToken(scope), "continue_run", {
+      runId: runId,
+      ...(answers ? { answers: answers } : {}),
+    });
+  }
+
+  /**
+   * Asks a run to stop at its next model step, and says where it stands: `working` until that
+   * step, then `cancelled`. A run that finished, waits on input or is queued stays as it is.
+   */
+  async stopRun(
+    scope: StageScope,
+    runId: string,
+  ): Promise<{ runId: string; status: string }> {
+    const token = await this.runToken(scope);
+    await this.callHostedMcp(token, "tasks/cancel", { taskId: runId });
+    const run = await this.callHostedMcp<{ status: string }>(
+      token,
+      "tasks/get",
+      { taskId: runId },
+    );
+
+    return { runId: runId, status: run.status };
   }
 
   /** Newest first and without the hash chain; says how much of the ledger it looked at. */
@@ -1898,6 +1952,124 @@ export class BroodsAccountClient {
       throw new BroodsAccountApiError("POST", path, 404, "Sandbox not found");
 
     return result;
+  }
+
+  // One request to core's `/mcp`, which holds the run rules this client would otherwise repeat.
+  private async callHostedMcp<T>(
+    token: string,
+    method: string,
+    params: { taskId: string } | { name: string; arguments: object },
+  ): Promise<T> {
+    const response = await this.fetchImpl(`${this.baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+        "Mcp-Method": method,
+        "Mcp-Name": "taskId" in params ? params.taskId : params.name,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: method,
+        params: {
+          ...params,
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+            "io.modelcontextprotocol/clientInfo": {
+              name: "broods",
+              version: "1",
+            },
+            // `tasks/*` needs the tasks extension, which would turn a tool's answer into a task.
+            "io.modelcontextprotocol/clientCapabilities":
+              "taskId" in params
+                ? { extensions: { "io.modelcontextprotocol/tasks": {} } }
+                : {},
+          },
+        },
+      }),
+    });
+    const body = await response.text();
+    if (!response.ok)
+      throw new BroodsAccountApiError("POST", "/mcp", response.status, body);
+    const answer = JSON.parse(body) as {
+      result: T;
+      error?: { message: string };
+    };
+    if (answer.error) throw new Error(answer.error.message);
+
+    return answer.result;
+  }
+
+  private async callRunTool(
+    token: string,
+    name: string,
+    args: object,
+  ): Promise<string> {
+    const result = await this.callHostedMcp<{
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    }>(token, "tools/call", { name: name, arguments: args });
+    const text = result.content.map((part): string => part.text).join("\n");
+    if (result.isError) throw new Error(text);
+
+    return text;
+  }
+
+  // Core takes no login on its run routes, so a login first opens a ticket for the stage.
+  private async runToken(scope: StageScope): Promise<string> {
+    if (!this.bearerToken.startsWith(LOGIN_TOKEN_PREFIX))
+      return this.bearerToken;
+    const session = await this.request<{ token: string }>(
+      "POST",
+      "/v1/account/stage-session",
+      { project: scope.project, stage: scope.stage },
+    );
+    if (!session)
+      throw new Error(
+        `Project ${scope.project} (stage ${scope.stage}) was not found, or has nothing deployed.`,
+      );
+
+    return session.token;
+  }
+
+  // An id is taken as it is; a name only from the asked stage, never from another one.
+  private async stageAgentId(
+    scope: StageScope,
+    token: string,
+    wanted: string,
+  ): Promise<string> {
+    const listed = await this.callRunTool(token, "list_agents", {});
+    const agents = listed.startsWith("{")
+      ? (
+          JSON.parse(listed) as {
+            agents: Array<{
+              id: string;
+              name: string;
+              project?: string;
+              stage?: string;
+            }>;
+          }
+        ).agents
+      : [];
+    const same = (left: string, right: string | undefined): boolean =>
+      left.toLowerCase() === right?.toLowerCase();
+    const found =
+      agents.find(({ id }): boolean => id === wanted) ??
+      agents.find(
+        ({ name, project, stage }): boolean =>
+          same(wanted, name) &&
+          same(scope.project, project) &&
+          same(scope.stage, stage),
+      );
+    if (!found)
+      throw new Error(
+        `No agent ${wanted} that this credential may run in project ${scope.project} (stage ${scope.stage}).`,
+      );
+
+    return found.id;
   }
 
   private async request<T>(
