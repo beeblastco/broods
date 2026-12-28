@@ -1,7 +1,10 @@
 /// <reference types="vite/client" />
 
 import { describe, expect, test } from "vitest";
-import { sandboxDisplayConfig } from "../model/sandboxDisplayConfig";
+import {
+  mergeCanvasSandboxConfig,
+  sandboxDisplayConfig,
+} from "../model/sandboxDisplayConfig";
 
 describe("sandboxDisplayConfig", () => {
   test("keeps the fields the canvas renders", () => {
@@ -43,5 +46,33 @@ describe("sandboxDisplayConfig", () => {
     expect(sandboxDisplayConfig([{ network: { mode: "allow-all" } }])).toEqual(
       {},
     );
+  });
+});
+
+describe("mergeCanvasSandboxConfig", () => {
+  const stored = {
+    provider: "lambda",
+    fallbackProvider: "daytona",
+    snapshot: "snap-1",
+    timeout: 60,
+  };
+
+  test("clears a shown field the card no longer sends", () => {
+    expect(mergeCanvasSandboxConfig(stored, { provider: "lambda" })).toEqual({
+      provider: "lambda",
+      fallbackProvider: "daytona",
+      timeout: 60,
+    });
+  });
+
+  test("drops the fallback an image or a reserved sandbox cannot have", () => {
+    for (const field of [{ image: "obscura" }, { persistent: true }]) {
+      const sent = { provider: "lambda", ...field };
+
+      expect(mergeCanvasSandboxConfig(stored, sent)).toEqual({
+        ...sent,
+        timeout: 60,
+      });
+    }
   });
 });

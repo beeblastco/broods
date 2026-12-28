@@ -26,6 +26,7 @@ import {
   accountFromSecretHash,
   assertNoAccountScopedResourceConflict,
   authIdForAccount,
+  decryptSandboxConfig,
 } from "./model/cliSync";
 import { assertAgentRuntimeRefs } from "./model/agentRules";
 import { toNestedAgentConfig } from "./model/agentConfigCodec";
@@ -38,7 +39,10 @@ import { resolveProjectStage } from "./model/projectScope";
 import { hasReservation } from "./model/cliSyncResources";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
 import { assertComputerNameFree } from "./model/registeredComputers";
-import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
+import {
+  mergeCanvasSandboxConfig,
+  sandboxDisplayConfig,
+} from "./model/sandboxDisplayConfig";
 import { loadMcpServersByNode } from "./model/mcp";
 import { getOwnedStage, getProjectStage } from "./model/ownership/stage";
 import {
@@ -670,21 +674,27 @@ function freeCardPosition(nodes: CanvasNode[]): CanvasNode["position"] {
   );
 }
 
-/** Null without the encryption secret: the row is stored config-less, the save goes on. */
+/** Null without a config or the encryption secret: the save goes on and leaves the stored one. */
 async function encryptSandboxConfigFields(
   ctx: MutationCtx,
   accountId: Id<"accounts">,
   config: Record<string, unknown>,
+  existing?: Doc<"sandboxConfigs">,
 ): Promise<{
   encryptedConfig: string;
   encryptionIv: string;
   encryptionTag: string;
 } | null> {
-  if (!hasEncryptionSecret()) return null;
+  if (Object.keys(config).length === 0 || !hasEncryptionSecret()) return null;
   const cipher = await accountCipherForWrite(ctx, accountId);
   const encrypted = await cipher.encrypt(
     "sandboxConfigs:encryptedConfig",
-    config,
+    existing
+      ? mergeCanvasSandboxConfig(
+          await decryptSandboxConfig(existing, cipher),
+          config,
+        )
+      : config,
   );
 
   return {
@@ -767,11 +777,6 @@ async function materializeSandboxNode(
     options;
   const { resourceId, changed, now, previousData } = options;
   const sandboxConfig = parseOr(configObject, data.config, {});
-  const hasConfig = Object.keys(sandboxConfig).length > 0;
-  const encrypted =
-    changed && hasConfig
-      ? await encryptSandboxConfigFields(ctx, account._id, sandboxConfig)
-      : null;
   const normalized = resourceId
     ? ctx.db.normalizeId("sandboxConfigs", resourceId)
     : null;
@@ -819,7 +824,12 @@ async function materializeSandboxNode(
         description: description,
         managedBy: "dashboard",
         updatedAt: now,
-        ...encrypted,
+        ...(await encryptSandboxConfigFields(
+          ctx,
+          account._id,
+          sandboxConfig,
+          existing,
+        )),
       });
     }
 
@@ -851,7 +861,9 @@ async function materializeSandboxNode(
     managedBy: "dashboard",
     createdAt: now,
     updatedAt: now,
-    ...encrypted,
+    ...(changed
+      ? await encryptSandboxConfigFields(ctx, account._id, sandboxConfig)
+      : null),
   });
 
   return sandboxLayoutNode(node, data, createdId, data.config);

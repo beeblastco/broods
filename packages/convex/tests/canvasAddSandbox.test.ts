@@ -6,7 +6,9 @@ import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
+import { accountCipher } from "../model/accountKeys";
 import { sha256Hex } from "../model/accountSecrets";
+import { decryptSandboxConfig } from "../model/cliSync";
 import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");
@@ -242,6 +244,53 @@ test("a canvas save from before the add keeps the new card, a later one can dele
     seen: fresh.updatedAt,
   });
   expect(await ids()).not.toContain(added.sandboxId);
+});
+
+test("a canvas edit keeps the settings its card never shows", async () => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  const caller = t.withIdentity({ subject: AUTH_ID });
+  const stored = {
+    ...CONFIG,
+    envVars: { API_KEY: "kept" },
+    options: { region: "eu-west-1" },
+    timeout: 60,
+  };
+  const { sandboxId } = await caller.mutation(api.canvas.addSandbox, {
+    ...scope,
+    name: "builder",
+    config: stored,
+  });
+  const save = async (
+    data: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> => {
+    const layout = (await caller.query(api.canvas.getByProject, scope))!;
+    const [card] = layout.nodes;
+    await caller.mutation(api.canvas.saveLayout, {
+      ...scope,
+      nodes: [{ ...card, data: { ...card.data, ...data } }],
+      edges: [],
+    });
+
+    return await t.run(async (ctx) => {
+      const row = (await ctx.db.get(sandboxId))!;
+
+      return await decryptSandboxConfig(
+        row,
+        await accountCipher(ctx, row.accountId),
+      );
+    });
+  };
+
+  expect(await save({ label: "renamed" })).toEqual(stored);
+  expect(
+    await save({ config: { ...CONFIG, permissionMode: "bypass" } }),
+  ).toEqual({ ...stored, permissionMode: "bypass" });
+  expect(await save({ config: { ...CONFIG, provider: "daytona" } })).toEqual({
+    ...CONFIG,
+    provider: "daytona",
+    envVars: stored.envVars,
+  });
 });
 
 async function seed(t: T): Promise<Scope> {
