@@ -6,6 +6,7 @@ import {
   it,
   jest,
   mock,
+  setSystemTime,
   spyOn,
 } from "bun:test";
 import { existsSync } from "node:fs";
@@ -2150,6 +2151,179 @@ describe("createSandboxExecutor", () => {
       expect(posts).toBe(1);
     },
   );
+
+  it("sends a command again when the endpoint refused it with 429", async () => {
+    storedSandboxExternalId = "microvm-1";
+    let commands = 0;
+    globalThis.fetch = guestFetch(async () => {
+      commands += 1;
+
+      return commands === 1
+        ? new Response("Rate limit exceeded", { status: 429 })
+        : Response.json(microvmExecPayload);
+    });
+    const {
+      MicrovmSandboxExecutor,
+    } = require("../src/harness/sandbox/microvm-executor.ts");
+
+    const result = await new MicrovmSandboxExecutor({
+      provider: "lambda",
+    }).runHarnessCommand({
+      microvmId: "microvm-1",
+      endpoint: "microvm-1.lambda-microvm.us-east-1.on.aws",
+      reservationKey: microvmNamespace(),
+      code: "echo hi",
+    });
+
+    expect(result.stdout).toBe("shell ok\n");
+    expect(commands).toBe(2);
+  });
+
+  it.each(["command", "file write"])(
+    "never sends a refused harness %s again once the run is stopped",
+    async (kind) => {
+      storedSandboxExternalId = "microvm-1";
+      const {
+        MicrovmHarnessDriver,
+      } = require("../src/harness/sandbox/microvm-harness-driver.ts");
+      const {
+        MicrovmSandboxExecutor,
+      } = require("../src/harness/sandbox/microvm-executor.ts");
+      const session = await new MicrovmHarnessDriver(
+        {
+          config: { provider: "lambda", persistent: true },
+          reservationKey: microvmNamespace(),
+        },
+        new MicrovmSandboxExecutor({ provider: "lambda", persistent: true }),
+      ).resumeSession({});
+      const run = new AbortController();
+      // What the stop must not send again; looks, kills and cleanup still go out.
+      const wanted = {
+        command: "setsid",
+        "file write": "/tmp/x",
+      }[kind]!;
+      let calls = 0;
+      globalThis.fetch = guestFetch(async (_url, init) => {
+        if (!JSON.parse(requestBodyText(init?.body)).code.includes(wanted)) {
+          return Response.json(microvmExecPayload);
+        }
+        calls += 1;
+        run.abort(new Error("run stopped"));
+
+        return calls === 1
+          ? new Response("Rate limit exceeded", { status: 429 })
+          : Response.json(microvmExecPayload);
+      });
+      const send = async (): Promise<unknown> => {
+        if (kind === "command") {
+          return session.runCommand({ command: "x", abortSignal: run.signal });
+        }
+
+        return session.writeFile({
+          path: "/tmp/x",
+          content: new Uint8Array(1),
+          abortSignal: run.signal,
+        });
+      };
+
+      await expect(send()).rejects.toThrow("run stopped");
+      expect(calls).toBe(1);
+    },
+  );
+
+  it.each(["acquireHarnessReservation", "resumeHarnessReservation"])(
+    "never sends a refused setup command again once the run is stopped (%s)",
+    async (reserve) => {
+      storedSandboxExternalId = "microvm-1";
+      const run = new AbortController();
+      let calls = 0;
+      globalThis.fetch = guestFetch(async (_url, init) => {
+        if (!requestBodyText(init?.body).includes("uv sync")) {
+          return Response.json(microvmExecPayload);
+        }
+        calls += 1;
+        run.abort(new Error("run stopped"));
+
+        return calls === 1
+          ? new Response("Rate limit exceeded", { status: 429 })
+          : Response.json(microvmExecPayload);
+      });
+      const {
+        MicrovmSandboxExecutor,
+      } = require("../src/harness/sandbox/microvm-executor.ts");
+      const executor = new MicrovmSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+        onResume: ["uv sync"],
+      });
+
+      await expect(
+        executor[reserve]({
+          reservationKey: microvmNamespace(),
+          abortSignal: run.signal,
+        }),
+      ).rejects.toThrow("run stopped");
+      expect(calls).toBe(1);
+    },
+  );
+
+  it("never sends a harness command whose run stopped while its token was fetched", async () => {
+    const run = new AbortController();
+    const send = microvmSendMock.getMockImplementation()!;
+    microvmSendMock.mockImplementationOnce(async (command) => {
+      run.abort(new Error("run stopped"));
+
+      return send(command);
+    });
+    let calls = 0;
+    globalThis.fetch = guestFetch(async () => {
+      calls += 1;
+
+      return Response.json(microvmExecPayload);
+    });
+    const {
+      MicrovmSandboxExecutor,
+    } = require("../src/harness/sandbox/microvm-executor.ts");
+
+    await expect(
+      new MicrovmSandboxExecutor({ provider: "lambda" }).runHarnessCommand({
+        microvmId: "microvm-token",
+        endpoint: "microvm-token.lambda-microvm.us-east-1.on.aws",
+        reservationKey: microvmNamespace(),
+        code: "echo hi",
+        sendSignal: run.signal,
+      }),
+    ).rejects.toThrow("run stopped");
+    expect(calls).toBe(0);
+  });
+
+  it("starts no try after the time for sending a refused command again", async () => {
+    let calls = 0;
+    globalThis.fetch = guestFetch(async () => {
+      calls += 1;
+      // The wait before the next try is 150 ms, so that one would start too late.
+      setSystemTime(Date.now() + 29_900);
+
+      return new Response("Rate limit exceeded", { status: 429 });
+    });
+    const {
+      MicrovmSandboxExecutor,
+    } = require("../src/harness/sandbox/microvm-executor.ts");
+
+    try {
+      await expect(
+        new MicrovmSandboxExecutor({ provider: "lambda" }).runHarnessCommand({
+          microvmId: "microvm-1",
+          endpoint: "microvm-1.lambda-microvm.us-east-1.on.aws",
+          reservationKey: microvmNamespace(),
+          code: "echo hi",
+        }),
+      ).rejects.toThrow("did not become ready within 30000ms");
+    } finally {
+      setSystemTime();
+    }
+    expect(calls).toBe(1);
+  });
 
   it.each([502, 503])(
     "never resends an MCP call the proxy answered with %i once the VM was ready",
@@ -4837,6 +5011,7 @@ describe("MicroVM capacity refusal", () => {
       budgets: {
         get: async () => ({
           enforced: true,
+          extraUsage: "off",
           plan: "free",
           month: "2026-09",
           usedPercent: 100,

@@ -61,6 +61,15 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
         (if (historyOnly && isTruthy range) || sandboxId == Twin.undefinedJson then Json.null
          else sandboxId)
     else cleaned
+  let wantsHistory := (!isTruthy sandboxId || isTruthy range) && isPositiveNumber backfill
+  let hasReplay := stream == "traces" && wantsHistory && !historyOnly && !isTruthy sandboxId
+  let endedBefore ←
+    if hasReplay && isTruthy range then do
+      let now ← Prog.effect "Date.now"
+      pure (decide ((field range "to").getInt?.toOption.getD 0 <
+        now.getInt?.toOption.getD 0 - 1800000))
+    else pure false
+  let waits := hasReplay && !endedBefore
   let live ←
     if historyOnly && (!isTruthy sandboxId || isTruthy range) then
       pure (Json.mkObj [("unsubscribe", Json.mkObj [("$fn", toJson "unsubscribe")])])
@@ -71,7 +80,8 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
     else
       Prog.effect "startLiveSubscription"
         [socket, scope, streamJson, current, run, Twin.callArg call 4, Twin.callArg call 6,
-         Twin.callArg call 10]
+         Twin.callArg call 10,
+         if waits then Json.mkObj [("$fn", toJson "")] else undefinedResult]
   if !isTruthy live then
     return ← Prog.unsupported "a null subscription may mean superseded, which is not recorded"
   let sealed ← Prog.effect "sealedSeq" [socket, field live "cursor"]
@@ -79,10 +89,13 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
     (if isTruthy agentId then [("agentId", agentId)] else []) ++
     (match sealed with | .obj kvs => kvs.toList | _ => []))
   let _ ← Prog.effect "sendObs" [socket, ready]
-  if (!isTruthy sandboxId || isTruthy range) && isPositiveNumber backfill then
+  if wantsHistory && isTruthy (field (field state "subs") stream) then
+    return ← Prog.unsupported "the backfill may wait for the replaced one, and a pending promise is not recorded"
+  if wantsHistory then
     Prog.spawn "sendBackfill"
       [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId,
-       Twin.callArg call 12]
+       Twin.callArg call 12,
+       if waits then Json.mkObj [("$opaque", toJson "Promise")] else undefinedResult]
   return undefinedResult
 
 /-- This file's twins. -/

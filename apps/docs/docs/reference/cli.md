@@ -465,6 +465,7 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 
 - `delete` asks first; without a terminal it needs `--yes`.
 - `put` uploads files up to 512 KiB. `cat` and `link` have no size limit of their own.
+- `mv` refuses a name that is taken, unless it is an exact copy of the file. Pick another name, or check what is there and delete it first. `rm` on a folder deletes everything in it.
 
 ## sandbox
 
@@ -485,6 +486,7 @@ broods sandbox snapshot <sandbox> <name> --key <reservation-key>
 - `get` shows the config with secrets redacted.
 - `snapshot` makes an image that this provider's sandboxes can pin. On `lambda` it builds for a few minutes.
 - `delete` and `terminate` ask first; without a terminal they need `--yes`.
+- On a `broods login`, `suspend`, `resume`, `terminate` and `snapshot` need an owner or admin.
 
 ### add
 
@@ -525,7 +527,7 @@ broods usage [--range <1h|3h|1d|7d|30d|1y>] [--json]
 broods usage bill [--json]
 ```
 
-- The Broods plan is a flat monthly price. Usage past a plan limit stops runs; it is never billed. Extra developer seats are billed on top and are not shown.
+- The Broods plan is a flat monthly price. Past a plan limit, Hobby stops runs and is never billed. Pro keeps running where extra usage is switched on, and the bill shows what the extra usage costs so far and how much of it is already invoiced. Extra developer seats are billed on top and are not shown.
 - Model tokens are what your model provider bills. They are estimated at each model's public per-million USD rate; a model with no public rate is named and left out.
 - The forecast carries this month's daily pace so far to the month's last day. Each limit shows the UTC day it runs out at that pace, when that is within the month. Storage is a size, so it has no forecast.
 
@@ -677,18 +679,25 @@ Tools are few on purpose, since each one costs the agent context on every sessio
 
 With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `create-project`, `list-stages`, `list-deploys`, `create-stage` and `add-sandbox`. `create-project` makes the project with its Development stage. A name already in use returns that project. `create-stage` needs the project to exist. `add-sandbox` does what `broods sandbox add` does.
 
-The server reads credentials from the environment once, at startup.
+The server picks its credential once, at startup: a role session or account key in the environment, else the stored login.
 
-| Credential                               | What the agent can reach                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------- |
-| `BROODS_SESSION_TOKEN`, a role session   | What the role's policy allows. Preferred                                        |
-| `BROODS_ACCOUNT_SECRET`, the account key | The whole account                                                               |
-| Stored `broods login` only               | Org, project and stage tools, plus run, log, trace, usage, bill and audit reads |
+| Credential                               | What the agent can reach                                                                                                                            |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BROODS_SESSION_TOKEN`, a role session   | What the role's policy allows. Preferred                                                                                                            |
+| `BROODS_ACCOUNT_SECRET`, the account key | The whole account                                                                                                                                   |
+| Stored `broods login` only               | What your org role allows, except rotating the account key and opening a sandbox terminal. Role, machine and sandbox actions need an owner or admin |
+
+A stored login gives an agent a lot of reach, so prefer a role session when you do not fully trust what it reads:
+
+- It can read logs and then change or delete records, so text in a user's message can steer it.
+- An owner's or admin's agent can create a role and assume it, and that role may run code in a sandbox. The login's own refusal does not stop this.
+- If you meant to pass a role session and the variable is empty, the server uses the login.
 
 The server enforces these guards itself.
 
 - A delete needs `confirm: true` and takes one id.
 - There is no tool that reads env values.
+- With a stored login, a change is refused once `broods org use` in another terminal moved that login to a different organization, and so are `list-runs`, `read-trace` and `read-logs`. `select-org` or a restart picks the organization again. Other reads are not checked.
 - `list-runs` and `read-logs` default to the last hour. Supply epoch-millisecond `from` and `to` for an older range; follow `nextTo` with the same `from` to continue. Empty pages may have older results. `incomplete` means retry the same page.
 - `list-runs`, `read-trace` and `read-logs` need a `broods login`, and open a read-only ticket for that one stage. With a stored login they register even with no account credential in the environment. `read-audit`, `read-bill`, `read-usage` and `read-resource-usage` use the account credential in the environment when there is one, so a role's policy still bounds them, and the stored login otherwise.
 - A stage-scoped resource refuses a call with no scope.

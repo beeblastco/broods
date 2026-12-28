@@ -101,9 +101,15 @@ describe("resolveSandboxSpecs", () => {
     expect(resolveSandboxSpecs({ provider: "sandbox", size: "large" })).toEqual(
       { vcpu: 4, memoryMb: 8192, storageGb: 32 },
     );
-    expect(resolveSandboxSpecs({ provider: "sandbox" })).toEqual(
-      SANDBOX_SIZES.xsmall,
-    );
+    // The host fills in what the config leaves out.
+    expect(resolveSandboxSpecs({ provider: "sandbox" })).toEqual({
+      vcpu: 1,
+      memoryMb: 2048,
+      storageGb: 8,
+    });
+    expect(
+      resolveSandboxSpecs({ provider: "sandbox", options: { cpu: 4 } }),
+    ).toEqual({ vcpu: 4, memoryMb: 2048, storageGb: 8 });
   });
 
   it("ignores zero or negative resource options instead of billing nothing", () => {
@@ -115,6 +121,6 @@ describe("resolveSandboxSpecs", () => {
     ).toEqual(SANDBOX_SIZES.xsmall);
     expect(
       resolveSandboxSpecs({ provider: "sandbox", options: { cpu: 0 } }),
-    ).toEqual(SANDBOX_SIZES.xsmall);
+    ).toEqual(SANDBOX_SIZES.small);
   });
 });

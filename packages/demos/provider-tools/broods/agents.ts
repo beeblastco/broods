@@ -5,6 +5,7 @@ import { defineAgent, defineSandbox, defineWorkspace, env } from "broods";
 export const box = defineSandbox({
   name: "provider-tools-box",
   provider: "sandbox",
+  network: { mode: "allow-all" },
   permissionMode: "bypass",
   options: { mountAwsS3Buckets: true },
 });

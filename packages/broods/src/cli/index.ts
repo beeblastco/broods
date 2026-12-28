@@ -595,7 +595,8 @@ ${GLOBAL_OPTIONS}`,
 
 Prints the stage's tokens, invocations, model calls, run time and sandbox CPU.
 "bill" prints what this month costs: the plan, the stage's model tokens so far and
-forecast at public rates, and the day each plan limit runs out at this pace.
+forecast at public rates, the day each plan limit runs out at this pace, and what
+usage past the limits costs so far on Pro.
 "resources" prints the project's sandbox, hosted MCP, storage and transfer usage by agent
 and service instead. Its rows add up to what the project was billed.
 
@@ -639,8 +640,9 @@ Auth comes from the environment, same as the SDK. Prefer a role session
 (BROODS_SESSION_TOKEN) so the role's policy bounds what the agent can reach;
 BROODS_ACCOUNT_SECRET (the account key) is the full-tenant fallback. Mint a
 session with the assume-role tool, or with the account key from another
-client. With only a stored \`broods login\`, the org, project and stage tools
-and the run, log, trace, usage, bill and audit reads still register.
+client. With neither set, the stored \`broods login\` is used: the agent can do
+what your org role allows, except rotate the account key, run code in a sandbox
+or open its terminal.
 
 rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
@@ -3576,10 +3578,26 @@ async function bill(args: string[]): Promise<void> {
     const forecast =
       limit.forecast === null ? "" : `, ${limit.forecast.toFixed(2)} forecast`;
     const out = limit.runsOut ? `, runs out ${limit.runsOut}` : "";
+    const extra = limit.extraEur ? `, €${limit.extraEur.toFixed(2)} extra` : "";
     console.log(
-      `  ${limit.resource.padEnd(16)}${limit.used.toFixed(2)}${cap}${forecast}${out}`,
+      `  ${limit.resource.padEnd(16)}${limit.used.toFixed(2)}${cap}${forecast}${out}${extra}`,
     );
   }
+  const { extraUsage } = result;
+  if (!extraUsage) return;
+  const charged = result.limits.some((limit): boolean =>
+    Boolean(limit.extraRateEur),
+  );
+  if (!charged && extraUsage.soFarEur === 0 && extraUsage.billedEur === 0) {
+    return;
+  }
+  const paused =
+    extraUsage.state === "paused"
+      ? ", paused until the failed payment is paid"
+      : "";
+  console.log(
+    `  extra usage     €${extraUsage.soFarEur.toFixed(2)} so far, €${extraUsage.billedEur.toFixed(2)} already invoiced${paused}`,
+  );
 }
 
 async function resourceUsage(args: string[]): Promise<void> {
@@ -4207,9 +4225,18 @@ async function mcp(): Promise<void> {
   const runtime = loadBroodsRuntimeConfig();
   const auth = readStoredAuth();
   // The org, project and stage tools need a stored login: the CLI router refuses other keys.
-  const { createBroodsMcpServer, serveBroodsMcp } = await import("../mcp.ts");
+  const { createBroodsMcpServer, oneOrgFetch, serveBroodsMcp } =
+    await import("../mcp.ts");
+  // BROODS_TOKEN may hold a key instead, and a key never changes organization.
+  const loginFetch = auth?.token.startsWith("bcli_")
+    ? oneOrgFetch(auth)
+    : undefined;
   const cli = auth
-    ? new BroodsSyncClient({ baseUrl: auth.baseUrl, token: auth.token })
+    ? new BroodsSyncClient({
+        baseUrl: auth.baseUrl,
+        fetch: loginFetch,
+        token: auth.token,
+      })
     : null;
   // Shell-owned only: `.env.local` is writable by the very agent this gate fences.
   const server = createBroodsMcpServer({
@@ -4220,6 +4247,7 @@ async function mcp(): Promise<void> {
     login: auth
       ? new BroodsAccountClient({
           baseUrl: auth.baseUrl,
+          fetch: loginFetch,
           sessionToken: auth.token,
         })
       : null,

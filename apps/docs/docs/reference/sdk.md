@@ -339,7 +339,7 @@ The entry point has no dependencies and uses plain `fetch`, so it runs in Convex
 | Resource      | Methods                                                                                                                                                                           |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Account       | `getAccount`, `updateAccount`, `rotateSecret`, `deleteAccount`, `assumeRole`, `createStageKey`, `getStorageTrust`, `webhookUrl`                                                   |
-| Agents        | `listAgents`, `createAgent`, `getAgent`, `updateAgent`, `deleteAgent`                                                                                                             |
+| Agents        | `listAgents`, `createAgent`, `getAgent`, `updateAgent`, `deleteAgent`, `listDreams`, `startDream`, `undoDream`                                                                    |
 | Env           | `listEnvVars`, `setEnvVar`, `deleteEnvVar`                                                                                                                                        |
 | Connections   | `listConnections`, `getConnection`, `startConnection`, `connect`, `disconnect`                                                                                                    |
 | Crons         | `listCrons`, `createCron`, `getCron`, `updateCron`, `deleteCron`, `runCron`, `listCronRuns`                                                                                       |
@@ -435,12 +435,12 @@ The MCP tools `read-logs` and `list-runs` use these bounded pages, default to th
 
 These take the account key, a `broods login` token, or a role session whose role is not pinned to a stage and allows `account:read`, or `audit:read` for `readAudit`.
 
-| Method                                | Returns                        | What it does                                                                                                           |
-| ------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `readUsage(scope, range)`             | `StageUsage \| null`           | Tokens, invocations, model calls, run time and sandbox CPU. `range` is `1h`, `3h`, `1d`, `7d` (default), `30d` or `1y` |
-| `readResourceUsage(project, options)` | `ResourceUsage \| null`        | Sandbox and hosted MCP hours, storage and traffic per UTC day, one row per agent and service                           |
-| `readBill(scope)`                     | `StageBill \| null`            | This month's plan price, model cost so far and forecast, and how close each plan limit is                              |
-| `readAudit(options)`                  | `{ scanned, matched, events }` | The newest 500 audit events, newest first, filtered by `action` and `agentId`. `limit` defaults to 30                  |
+| Method                                | Returns                        | What it does                                                                                                             |
+| ------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `readUsage(scope, range)`             | `StageUsage \| null`           | Tokens, invocations, model calls, run time and sandbox CPU. `range` is `1h`, `3h`, `1d`, `7d` (default), `30d` or `1y`   |
+| `readResourceUsage(project, options)` | `ResourceUsage \| null`        | Sandbox and hosted MCP hours, storage and traffic per UTC day, one row per agent and service                             |
+| `readBill(scope)`                     | `StageBill \| null`            | This month's plan price, model cost so far and forecast, how close each plan limit is, and what extra usage costs so far |
+| `readAudit(options)`                  | `{ scanned, matched, events }` | The newest 500 audit events, newest first, filtered by `action` and `agentId`. `limit` defaults to 30                    |
 
 - The first three return `null` when the project or deployed stage does not exist.
 - `readResourceUsage` covers the last 30 days. Set `from` and `to` to UTC days such as `2026-01-31` for another range, at most 366 days long. `resource`, `agent` and `service` filter the rows.

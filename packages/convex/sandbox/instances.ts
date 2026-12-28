@@ -595,7 +595,7 @@ async function mirrorsLiveMachine(
   return write.ephemeral === true || (await sandboxStillReserved(ctx, write));
 }
 
-// A size-less write (a workdir or e2b reconnect) must not unverify the same machine.
+// A size-less write (an e2b reconnect or a job read) must not unverify the same machine.
 function keptVerifiedSize(
   existing: Doc<"sandboxInstances">,
   specsVerified: boolean | undefined,

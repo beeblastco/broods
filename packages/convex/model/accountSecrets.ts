@@ -1,6 +1,12 @@
 // Every Broods credential starts with `b`, so people and secret scanners can tell it apart.
 export const ACCOUNT_KEY_PREFIX = "bask_";
 export const CLI_TOKEN_PREFIX = "bcli_";
+/** Refuses a write by a login lent to an agent whose conversation has read logs. */
+export const READ_ONLY_AFTER_LOGS = {
+  code: "read_only_after_logs",
+  message:
+    "This conversation read logs, so it is read-only. Propose the change for the user to apply. Reloading the page starts a new conversation.",
+};
 export const MACHINE_KEY_PREFIX = "bmac_";
 export const PROJECT_KEY_PREFIX = "bpdk_";
 export const RUNTIME_KEY_PREFIX = "bsk_";

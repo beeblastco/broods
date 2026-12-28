@@ -709,7 +709,12 @@ function Region({
         {limit && (
           <div className="flex h-1 overflow-hidden rounded-full bg-foreground/10">
             <span
-              style={{ "--bar-width": barWidth(project, limit.limit) }}
+              style={{
+                "--bar-width": barWidth(
+                  Math.min(project, limit.used),
+                  limit.limit,
+                ),
+              }}
               className="h-full w-(--bar-width) shrink-0 bg-foreground"
             />
             <span

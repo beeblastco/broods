@@ -180,6 +180,7 @@ const BUDGET: BudgetUsage = {
   shares: POOL_SHARES,
   orgShares: ORG_SHARES,
   level: "exhausted",
+  counted: POOL_TOTALS,
   totals: ORG_TOTALS,
   days: ORG_DAYS,
   projects: SPLIT,

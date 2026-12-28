@@ -27,12 +27,13 @@ test("other closes back off to a minute, far under the gateway's auth failure li
   expect(reconnectDelay(1006, 20)).toBe(60_000);
 });
 
-test("a reconnect resumes after its cursor only while the history it holds is whole", () => {
+test("a connect resumes after its cursor only while it holds every row before it", () => {
   const cursor: ResumeCursor = {
     key: "traces|p1|dev||",
     seq: "AAAAAAAAAAAAAAAAAAAAAA",
     at: 1_000,
     historyLoaded: true,
+    whole: false,
   };
   const now = 1_000 + 29 * 60_000;
 
@@ -51,6 +52,14 @@ test("a reconnect resumes after its cursor only while the history it holds is wh
       now,
     ),
   ).toBeUndefined();
+  expect(
+    resumeSeqFor(
+      { ...cursor, historyLoaded: false, whole: true },
+      cursor.key,
+      undefined,
+      now,
+    ),
+  ).toBe("AAAAAAAAAAAAAAAAAAAAAA");
   expect(resumeSeqFor(cursor, cursor.key, "DEBUG", now)).toBeUndefined();
   expect(
     resumeSeqFor(cursor, cursor.key, undefined, now + 60_000),

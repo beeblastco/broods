@@ -13,7 +13,9 @@ import { waitUntil } from "../../shared/in-flight.ts";
 import { logWarn } from "../../shared/log.ts";
 import { stripTrailingSlashes } from "../../shared/paths.ts";
 import {
+  positiveNumber,
   type SandboxRunMetadata,
+  type SandboxSpecs,
   workdirResources,
 } from "../../shared/sandbox-sizes.ts";
 import {
@@ -70,7 +72,6 @@ import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
   assertNamesWorkspace,
   assertSnapshotBootable,
-  configuredSandboxSpecs,
   configString,
   isSandboxGoneError,
   mergeSandboxEnv,
@@ -107,6 +108,12 @@ type WorkdirHttpRequest = (
   path: string,
   body?: unknown,
 ) => Promise<unknown>;
+
+interface WorkdirRecord {
+  error?: unknown;
+  /** `cpu` is a label: "0.5 shared vCPU". */
+  resources?: { cpu?: string; disk_gb?: unknown; memory_mb?: unknown };
+}
 
 interface WorkdirPtyToken {
   token: string;
@@ -198,6 +205,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       reservationKey: request.reservationKey,
       externalId: externalId,
       metadata: request.metadata,
+      options: { specs: workdirSpecs(sandbox) },
     });
     request.abortSignal?.throwIfAborted();
 
@@ -221,7 +229,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           "sandbox",
           sandbox.id,
           request.metadata,
-          () => configuredSandboxSpecs(this.#config),
+          () => workdirSpecs(sandbox),
         );
 
     try {
@@ -566,9 +574,13 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const options = this.#options();
     const mounts = this.#s3Mounts(request);
 
-    const startup: Record<string, unknown> = {};
     const network = workdirNetwork(this.#config.network);
-    if (network) startup.network = network;
+    // The host mounts from inside the sandbox and goes on without the mount when that fails.
+    if (mounts && network.egress === "none")
+      throw new ClientError(
+        "This sandbox has no internet, so it cannot reach its workspace's bucket: set network.mode to allow-all, or to restricted with the bucket's host in allowDomains",
+      );
+    const startup: Record<string, unknown> = { network: network };
     if (mounts) startup.secrets = s3SecretNames(options);
 
     const image = configString(this.#config.snapshot);
@@ -595,7 +607,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             ),
           }
         : {}),
-      ...(Object.keys(startup).length > 0 ? { startup: startup } : {}),
+      startup: startup,
     };
   }
 
@@ -676,6 +688,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           reservationKey: ns,
           externalId: externalId,
           metadata: "metadata" in request ? request.metadata : undefined,
+          options: { specs: workdirSpecs(sandbox) },
         });
 
         return { sandbox: sandbox, isFirstCreate: false };
@@ -696,7 +709,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         reservationKey: ns,
         externalId: created.id,
         metadata: "metadata" in request ? request.metadata : undefined,
-        options: { specs: configuredSandboxSpecs(this.#config) },
+        options: { specs: workdirSpecs(created) },
       });
     };
     try {
@@ -1087,9 +1100,9 @@ function workdirClient(config: SandboxExecutorConfig): Client {
 }
 
 function workdirNetwork(
-  network: SandboxNetworkConfig | undefined,
-): Record<string, unknown> | undefined {
-  if (!network) return undefined;
+  config: SandboxNetworkConfig | undefined,
+): Record<string, unknown> {
+  const network = config ?? { mode: "deny-all" as const };
   if (network.mode === "allow-all") return { egress: "default" };
   if (network.mode === "deny-all") return { egress: "none" };
   const allow = [
@@ -1154,11 +1167,30 @@ function clockScript(): string {
   return `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`;
 }
 
-// The SDK types `data` private, and a failed sandbox's `error` in it has no getter.
-function workdirRecordError(sandbox: Sandbox): string | undefined {
-  const record = sandbox as unknown as { data?: { error?: unknown } };
+// The SDK types `data` private and has no getter for these fields of it.
+function workdirRecord(sandbox: Sandbox): WorkdirRecord {
+  const { data } = sandbox as unknown as { data?: WorkdirRecord };
 
-  return configString(record.data?.error);
+  return data ?? {};
+}
+
+function workdirRecordError(sandbox: Sandbox): string | undefined {
+  return configString(workdirRecord(sandbox).error);
+}
+
+// The size the host really gave: without one in the config, it takes the host's default.
+function workdirSpecs(sandbox: Sandbox): SandboxSpecs | undefined {
+  const { cpu, disk_gb, memory_mb } = workdirRecord(sandbox).resources ?? {};
+  const vcpu = positiveNumber(Number.parseFloat(cpu ?? ""));
+  const memoryMb = positiveNumber(memory_mb);
+  const storageGb = positiveNumber(disk_gb);
+  if (vcpu === undefined || memoryMb === undefined) return undefined;
+
+  return {
+    vcpu: vcpu,
+    memoryMb: memoryMb,
+    ...(storageGb === undefined ? {} : { storageGb: storageGb }),
+  };
 }
 
 function s3SecretNames(options: Record<string, unknown>): string[] {

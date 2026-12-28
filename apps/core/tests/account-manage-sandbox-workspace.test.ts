@@ -1009,6 +1009,7 @@ function createFakeStorage() {
       get: async function (): Promise<BudgetStatus> {
         return {
           enforced: true,
+          extraUsage: "off",
           plan: "free",
           month: "2026-09",
           usedPercent: budgetUsedPercent,

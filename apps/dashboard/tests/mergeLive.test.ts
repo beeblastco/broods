@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   entryKey,
+  keepNewest,
   mergeLive,
   type ObservabilityLogEntry,
   type ObservabilitySpanRow,
@@ -92,6 +93,132 @@ test("a frame of live entries lands exactly as one entry at a time did", () => {
   }
 });
 
+test("a full list drops whole runs, so a run still listed keeps the row that names it", () => {
+  const long = [span("step", 90), span("root", 10)];
+  const old = [span("old-step", 30), span("old-root", 20)].map((row) => ({
+    ...row,
+    traceId: "trace-2",
+  }));
+  const listed = [long[0], ...old, long[1]];
+
+  expect(keepNewest(listed, 1, [])).toEqual(long);
+  expect(keepNewest(listed, 4, [])).toBe(listed);
+  expect(keepNewest([log("b", 20), log("a", 10)], 1, [])).toEqual([
+    log("b", 20),
+  ]);
+});
+
+test("a full list never drops a run that is still going, or what the viewer has open", () => {
+  const now = Date.now();
+  const run = (
+    traceId: string,
+    status: ObservabilitySpanRow["status"],
+  ): ObservabilitySpanRow[] =>
+    [span("step", now - 20), span("root", now - 30, status)].map((row) => ({
+      ...row,
+      traceId: traceId,
+    }));
+  const newest = { ...span("root", now), traceId: "newest" };
+  const going = run("going", "running");
+  const opened = run("opened", "ok");
+  const listed = [newest, ...going, ...opened, ...run("old", "ok")];
+  const lines = [log("c", 30), log("b", 20), log("a", 10)];
+
+  expect(keepNewest(listed, 1, ["opened"])).toEqual([
+    newest,
+    ...going,
+    ...opened,
+  ]);
+  expect(keepNewest(lines, 1, [entryKey(lines[2])])).toEqual([
+    lines[0],
+    lines[2],
+  ]);
+});
+
+test("a full list holds a run without an end only as long as a run can last", () => {
+  const now = Date.now();
+  const root = (
+    minutes: number,
+    status: ObservabilitySpanRow["status"],
+  ): ObservabilitySpanRow => ({
+    ...span("root", now - minutes * 60_000, status),
+    traceId: "long",
+  });
+  const runningStep = (minutes: number): ObservabilitySpanRow => ({
+    ...root(minutes, "running"),
+    spanId: "step",
+    parentSpanId: "root",
+    name: "model.step",
+    kind: "model.step",
+  });
+  const newest = { ...span("root", now), traceId: "newest" };
+  const kept = (rows: ObservabilitySpanRow[]): ObservabilitySpanRow[] =>
+    keepNewest([newest, ...rows], 1, []).slice(1);
+  const dream = [root(44, "running")];
+  const going = [runningStep(44), root(60, "ok")];
+
+  expect(kept(dream)).toEqual(dream);
+  expect(kept(going)).toEqual(going);
+  expect(kept([root(46, "running")])).toEqual([]);
+  expect(kept([runningStep(46), root(60, "ok")])).toEqual([]);
+});
+
+test("a full list keeps a task that still waits for the user, with every run it is made of", () => {
+  const run = (
+    traceId: string,
+    startTimeMs: number,
+    status: ObservabilitySpanRow["status"],
+    attributes: ObservabilitySpanRow["attributes"],
+    kind: ObservabilitySpanRow["kind"] = "task",
+  ): ObservabilitySpanRow => ({
+    ...span("root", startTimeMs, status),
+    traceId: traceId,
+    attributes: attributes,
+    kind: kind,
+  });
+  const newest = run("newest", 90, "ok", { "task.id": "new" });
+  const asks = run("asks", 60, "needs_input", { "task.root_id": "open" });
+  const helper = run(
+    "helper",
+    50,
+    "ok",
+    { "parent.trace_id": "first" },
+    "subtask",
+  );
+  const first = run("first", 40, "waiting", { "task.id": "open" });
+  // Answered long ago: the run that asked still says so, the one after it does not.
+  const answer = run("answer", 30, "ok", { "task.root_id": "done" });
+  const asked = run("asked", 20, "needs_input", { "task.id": "done" });
+  const listed = [newest, asks, helper, first, answer, asked];
+
+  expect(keepNewest(listed, 1, [])).toEqual([newest, asks, helper, first]);
+  expect(keepNewest(listed, 1, ["asked"])).toEqual(listed);
+  // Tokens Usage shows no waiting task: it opens nothing, so it keeps none either.
+  expect(keepNewest(listed, 1)).toEqual([newest]);
+
+  // A resumed subagent is a new run and a new task: only its conversation is the same.
+  const asking = {
+    ...run(
+      "child",
+      50,
+      "needs_input",
+      { "parent.trace_id": "parent" },
+      "subtask",
+    ),
+    conversationKey: "child-chat",
+  };
+  const parent = run("parent", 40, "ok", { "task.id": "parent" });
+  const resumed = run("resumed", 80, "ok", { "task.id": "child-2" });
+  expect(keepNewest([newest, asking, parent], 1, [])).toHaveLength(3);
+  expect(
+    keepNewest(
+      [newest, { ...resumed, conversationKey: "child-chat" }, asking, parent],
+      1,
+      [],
+    ),
+  ).toEqual([newest]);
+});
+
 test("a straggler older than the newest row sorts into place", () => {
   const merged = mergeLive(
     [log("c", 30), log("a", 10)],
@@ -108,17 +235,6 @@ test("a running span arriving after its finished copy does not downgrade it", ()
   );
 
   expect(merged.map((row) => row.status)).toEqual(["ok"]);
-});
-
-test("a burst keeps the newest 2,000 rows", () => {
-  const burst = Array.from({ length: 2_500 }, (_, index) =>
-    log(`line ${index}`, index),
-  );
-  const merged = mergeLive([log("old", -1)], burst);
-
-  expect(merged).toHaveLength(2_000);
-  expect(merged[0].message).toBe("line 2499");
-  expect(merged.at(-1)?.message).toBe("line 500");
 });
 
 test("lines that only look alike stay apart, and a line's Loki copy folds into its live one", () => {

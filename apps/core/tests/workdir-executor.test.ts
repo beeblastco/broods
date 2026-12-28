@@ -37,6 +37,8 @@ interface FetchCall {
 
 let fetchCalls: FetchCall[] = [];
 let reconnectState = "running";
+let hostCpu = "1 shared vCPU";
+let hostMemory: unknown = 2048;
 let execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
 let createRefusal: number | null = null;
 let execRefusal: number | null = null;
@@ -82,7 +84,7 @@ function sandboxObject(id: string, state: string): Record<string, unknown> {
     runtime: "firecracker",
     image: "base",
     state: state,
-    resources: { cpu: "1 shared vCPU", memory_mb: 2048, disk_gb: 8 },
+    resources: { cpu: hostCpu, memory_mb: hostMemory, disk_gb: 8 },
     boot_path: "hot_pool",
     urls: { ports: {} },
     mounts: [],
@@ -350,6 +352,8 @@ beforeEach(() => {
   failedDelete = null;
   failedExecs = [];
   reconnectState = "running";
+  hostCpu = "1 shared vCPU";
+  hostMemory = 2048;
   execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
   createRefusal = null;
   execRefusal = null;
@@ -427,6 +431,7 @@ describe("WorkdirSandboxExecutor.run", () => {
   it("creates an ephemeral sandbox, execs in the workspace cwd, then deletes it", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
+      network: { mode: "allow-all" },
       options: { workdirUrl: BASE },
     });
 
@@ -481,7 +486,10 @@ describe("WorkdirSandboxExecutor.run", () => {
       "sbx_new",
       "sbx_new",
       undefined,
-      { ephemeral: true },
+      {
+        ephemeral: true,
+        specs: { vcpu: 1, memoryMb: 2048, storageGb: 8 },
+      },
     ]);
     // A remove that beat the pending upsert would let it recreate the row.
     expect(removeSandboxInstanceMock).not.toHaveBeenCalled();
@@ -489,6 +497,50 @@ describe("WorkdirSandboxExecutor.run", () => {
     await drainInFlight();
     expect(removeSandboxInstanceMock.mock.calls).toEqual([
       ["acct_1", "sbx_new", "sbx_new"],
+    ]);
+  });
+
+  it("records the size the host gave, not the config's, on create and on each reconnect", async (): Promise<void> => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+      controlPlane: {
+        accountId: "acct_1",
+        name: "box",
+        specs: { vcpu: 0.5, memoryMb: 1024, storageGb: 8 },
+      },
+    });
+    const run = async (): Promise<void> => {
+      await executor.run({
+        reservationKey: "box-1",
+        code: "echo hi",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      await drainInFlight();
+    };
+
+    await run();
+    hostCpu = "0.5 shared vCPU";
+    await run();
+    hostCpu = "2 shared vCPU";
+    await executor.resumeHarnessReservation({ reservationKey: "box-1" });
+    await drainInFlight();
+    // A size Convex would refuse, or that no machine has, must not cost the row its write.
+    for (const unusable of ["2048", -1]) {
+      hostMemory = unusable;
+      await run();
+    }
+
+    expect(
+      upsertSandboxInstanceMock.mock.calls.map((call: unknown[]) => call[5]),
+    ).toMatchObject([
+      { specs: { vcpu: 1, memoryMb: 2048, storageGb: 8 } },
+      { specs: { vcpu: 0.5, memoryMb: 2048, storageGb: 8 } },
+      { specs: { vcpu: 2, memoryMb: 2048, storageGb: 8 } },
+      { specs: undefined },
+      { specs: undefined },
     ]);
   });
 
@@ -835,9 +887,41 @@ describe("WorkdirSandboxExecutor.run", () => {
     });
   });
 
+  it("has no internet without a network setting, as on every other provider", async () => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
+    });
+    await executor.run({
+      code: "echo ok",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(createBody().startup).toEqual({ network: { egress: "none" } });
+  });
+
+  it("refuses a workspace that the host would mount in a sandbox without internet", async () => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE, mountAwsS3Buckets: true },
+    });
+
+    await expect(
+      executor.run({
+        code: "echo lost > note.txt",
+        namespace: "fs-0123456789abcdef0123456789abcdef01234567",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("cannot reach its workspace's bucket");
+    expect(fetchCalls).toEqual([]);
+  });
+
   it("declares a top-level S3 mount and references AWS secret env names (not inline creds)", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
+      network: { mode: "allow-all" },
       options: {
         workdirUrl: BASE,
         mountAwsS3Buckets: true,
@@ -970,6 +1054,7 @@ describe("WorkdirSandboxExecutor.run", () => {
   it("declares a managed-workspace mount without a role (no storage, no opt-in flag)", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
+      network: { mode: "allow-all" },
       options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
     });
 
@@ -1010,6 +1095,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     const run = async (config: string, image: string): Promise<void> => {
       const executor = await newExecutor({
         provider: "sandbox",
+        network: { mode: "allow-all" },
         persistent: true,
         snapshot: image,
         onCreate: ["echo made"],

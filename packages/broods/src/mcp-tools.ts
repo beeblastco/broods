@@ -181,7 +181,7 @@ const RESOURCES: Record<ResourceName, ResourceSpec> = {
   role: {
     key: "roleId",
     createHint:
-      "Needs name and a version-1 policy over the API namespace, e.g. agents:read. Account key only.",
+      "Needs name and a version-1 policy over the API namespace, e.g. agents:read. Takes the account key or an owner or admin's login.",
     list: (client): Promise<AccountRole[]> => client.listRoles(),
     get: (client, id): Promise<AccountRole | null> => client.getRole(id),
     create: (client, body): Promise<AccountRole> =>
@@ -593,7 +593,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "sandbox-action",
     {
       description:
-        "Act on one persistent sandbox reservation. suspend and resume keep its state. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
+        "Act on one persistent sandbox reservation. suspend and resume keep its state. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket and, unlike the rest, refuses a broods login. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
       inputSchema: {
         action: z.enum([
           "suspend",
@@ -816,7 +816,7 @@ export function registerObservability(
     "read-bill",
     {
       description:
-        "What this month costs: the Broods plan's flat price, the stage's model tokens so far and forecast to the month's end at public rates (the provider bills them), and each plan limit's use, forecast and the UTC day it runs out at this pace. Usage past a limit stops runs; it is never billed. Answer price and cost questions from this.",
+        "What this month costs: the Broods plan's flat price, the stage's model tokens so far and forecast to the month's end at public rates (the provider bills them), and each plan limit's use, forecast and the UTC day it runs out at this pace. Past a limit, Hobby stops runs and is never billed; Pro keeps running while extraUsage.state is on, and extraUsage holds what the extra costs so far, at each limit's extraRateEur (null while extra usage is not charged). Answer price and cost questions from this.",
       annotations: READ_ONLY,
       inputSchema: SCOPE_FIELDS,
     },

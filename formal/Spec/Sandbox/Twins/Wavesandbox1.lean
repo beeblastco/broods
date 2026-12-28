@@ -70,7 +70,7 @@ private def readHarnessStream (_call : Json) : Prog Json := do
 
 private def workdirNetwork (args : Json) : Json := Id.run do
   let n := Twin.arg args 0
-  if nullish n then return Json.null
+  if nullish n then return Json.mkObj [("egress", toJson "none")]
   let mode := text (get n "mode")
   if mode == "allow-all" then return Json.mkObj [("egress", toJson "default")]
   if mode == "deny-all" then return Json.mkObj [("egress", toJson "none")]

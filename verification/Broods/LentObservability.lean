@@ -10,7 +10,8 @@ that is why each login here has one `conv`. `observedLoginRefusal`
 (`packages/convex/config/routes/shared.ts`) then refuses every write by a login
 of that conversation, using `conversationObserved` (`packages/convex/cli/auth.ts`), so a login
 re-minted mid-conversation inherits it. `POST /v1/account/projects` (`packages/convex/cli/projects.ts`)
-admits the lent login with the same check, on `resolveAccountLogin`'s `observed`. The mark has its own table, so pruning logins keeps it. `observabilityTicketExpiry`
+admits the lent login with the same check, on `resolveAccountLogin`'s `observed`, and so do core's sandbox actions (`loginSandboxAuth`,
+`apps/core/src/accounts/handler.ts`). The mark has its own table, so pruning logins keeps it. `observabilityTicketExpiry`
 (`packages/convex/model/observabilityTicket.ts`) bounds the ticket, and `observabilityTicketScope`
 (`apps/core/src/harness/integrations.ts`) is the one place that accepts it, for the log socket alone.
 
