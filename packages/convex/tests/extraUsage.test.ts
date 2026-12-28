@@ -34,16 +34,28 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-test("the prices past the included amounts are the ones the owner set", async () => {
+test("the included amounts and the prices past them are the ones the owner set", async () => {
   const { EXTRA_USAGE_RATES_EUR } = await vi.importActual<
     typeof import("../model/extraUsageRates")
   >("../model/extraUsageRates");
 
+  expect(PLAN_LIMITS.free.caps).toEqual({
+    sandboxHours: 9,
+    hostedMcpHours: 16,
+    storageGb: 10,
+    egressGb: 15,
+  });
+  expect(PRO).toEqual({
+    sandboxHours: 50,
+    hostedMcpHours: 40,
+    storageGb: 250,
+    egressGb: 40,
+  });
   expect(EXTRA_USAGE_RATES_EUR).toEqual({
-    sandboxHours: 0.2,
-    hostedMcpHours: 0.1,
+    sandboxHours: 0.1,
+    hostedMcpHours: 0.05,
     storageGb: 0.05,
-    egressGb: 0.1,
+    egressGb: 0.06,
   });
 });
 
