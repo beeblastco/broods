@@ -7,7 +7,6 @@ import type {
 } from "./contracts.ts";
 import { errorEnvelope } from "./api-error.ts";
 import { stripTrailingSlash } from "./config.ts";
-import { headerCredential } from "./credential.ts";
 import {
   INLINE_MCP_BUNDLE_BYTES,
   sha256Hex,
@@ -271,7 +270,7 @@ export class BroodsSyncClient {
 
   constructor(options: SyncClientOptions) {
     this.baseUrl = stripTrailingSlash(options.baseUrl);
-    this.token = headerCredential(options.token);
+    this.token = options.token;
     this.fetchImpl = options.fetch ?? fetch;
   }
 

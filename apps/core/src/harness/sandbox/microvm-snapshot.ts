@@ -40,11 +40,8 @@ def inside(path):
 
 
 def is_skipped(path):
-    """Return whether a snapshot never carries the path: a skipped root, or what the file server keeps beside a mount."""
+    """Return whether the path sits under a root a snapshot never carries."""
     rel = inside(path)
-    base = os.path.basename(path)
-    if base.startswith(".") and base.endswith((".file-system", ".file-system-gone")):
-        return True
     return any(rel == root or rel.startswith(root + "/") for root in skipped)
 
 

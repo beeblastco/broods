@@ -1,4 +1,3 @@
-import { sessionStdout } from "../../../../apps/core/tests/helpers/file-system.ts";
 import {
   afterEach,
   beforeEach,
@@ -10,10 +9,7 @@ import {
 } from "bun:test";
 
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
-import type {
-  SandboxExecutorConfig,
-  SandboxReservationRecord,
-} from "../../../../apps/core/src/harness/sandbox/types.ts";
+import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
 import { VercelSandboxExecutor } from "../../../../apps/core/src/harness/sandbox/vercel-executor.ts";
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
 
@@ -54,9 +50,9 @@ let createCalls: unknown[] = [];
 function fakeSandbox(name: string, ageMs = 0): FakeSandbox {
   const box: FakeSandbox = {
     name: name,
-    runCommand: async (input: unknown): Promise<FakeResult> => ({
+    runCommand: async (): Promise<FakeResult> => ({
       exitCode: 0,
-      stdout: async (): Promise<string> => sessionStdout(JSON.stringify(input)),
+      stdout: async (): Promise<string> => "",
       stderr: async (): Promise<string> => "",
     }),
     extendTimeout: async (): Promise<void> => {},
@@ -104,12 +100,10 @@ function config(lifecycle?: {
   } as SandboxExecutorConfig;
 }
 
-function stored(...ids: Array<string | undefined>): void {
-  const spy = spyOn(instanceStore, "getSandboxReservationRecord");
-  const row = (id: string | undefined): SandboxReservationRecord | null =>
-    id ? { externalId: id, claimedAt: 0, expiresAt: 0 } : null;
-  for (const id of ids) spy.mockResolvedValueOnce(row(id));
-  spy.mockResolvedValue(null);
+function stored(...names: Array<string | undefined>): void {
+  const spy = spyOn(instanceStore, "getSandboxExternalId");
+  for (const name of names) spy.mockResolvedValueOnce(name as string);
+  spy.mockResolvedValue(undefined as unknown as string);
   spies.push(spy);
 }
 
@@ -259,7 +253,6 @@ describe("vercel release", () => {
   });
 
   test("still drops the row when the sandbox is already gone", async (): Promise<void> => {
-    stored();
     getter = async (): Promise<FakeSandbox> => {
       throw gone();
     };
@@ -271,7 +264,6 @@ describe("vercel release", () => {
   });
 
   test("rethrows a release failure that is not a gone sandbox", async (): Promise<void> => {
-    stored();
     getter = async (): Promise<FakeSandbox> => {
       throw new Error("boom");
     };

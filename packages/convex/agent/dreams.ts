@@ -425,18 +425,6 @@ export async function undoDream(
     dreamId: dreamId,
   });
   if (!files) return NOT_UNDOABLE;
-  // Core passes its folders over, and the copies would go with the undo.
-  for (const workspaceId of new Set(files.map((file) => file.workspaceId))) {
-    const trashed: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
-      { accountId: accountId, workspaceId: workspaceId, deleted: true },
-    );
-    if (trashed)
-      return {
-        status: 409,
-        message: `Workspace ${trashed.name} is in the trash: restore it first, or wait until it is gone`,
-      };
-  }
   const { refusal } = await callCore(accountId, { undo: files });
   if (refusal) return refusal;
   await ctx.runMutation(internal.agent.dreams.markUndone, {

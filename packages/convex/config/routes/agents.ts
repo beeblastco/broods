@@ -176,7 +176,7 @@ export async function handleAgentConfigRoute(
   return methodNotAllowed(["GET", "PATCH", "DELETE"]);
 }
 
-export async function decryptAgentConfig(
+async function decryptAgentConfig(
   cipher: AccountCipher,
   doc: Doc<"agents">,
 ): Promise<AgentConfig> {

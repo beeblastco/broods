@@ -1,4 +1,3 @@
-import { headerCredential } from "./credential.ts";
 import { DEFAULT_CORE_BASE_URL, normalizeHttpServiceUrl } from "./client.ts";
 import type { AgentReference } from "./client.ts";
 import { BroodsApiError } from "./api-error.ts";
@@ -117,9 +116,7 @@ export class BroodsWebSocketClient {
         process.env.BROODS_HOST ||
         DEFAULT_CORE_BASE_URL,
     );
-    this.apiKey = headerCredential(
-      options.apiKey || process.env.BROODS_API_KEY || "",
-    );
+    this.apiKey = options.apiKey || process.env.BROODS_API_KEY || "";
     if (!this.apiKey)
       throw new Error(
         "BroodsWebSocketClient requires apiKey or BROODS_API_KEY.",
@@ -447,12 +444,10 @@ export function webSocketSubprotocols(
   apiKey: string,
   userToken?: string,
 ): string[] {
-  const token = headerCredential(userToken);
-
   return [
     "broods.v1",
     `broods.token.${apiKey}`,
-    ...(token ? [`${USER_TOKEN_SUBPROTOCOL_PREFIX}${token}`] : []),
+    ...(userToken ? [`${USER_TOKEN_SUBPROTOCOL_PREFIX}${userToken}`] : []),
   ];
 }
 

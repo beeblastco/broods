@@ -1,6 +1,7 @@
 import {
+  DISK_WORKSPACE_HINT,
   sandboxHoldsWorkspace,
-  WORKSPACE_SANDBOX_HINT,
+  supportsS3WorkspaceMount,
 } from "@broods/convex/model/sandboxProviders";
 import { assertNoRetiredOptions } from "@broods/convex/model/sandboxRules";
 import type { ChannelPartition, AgentConfig } from "./domain/agent-config.ts";
@@ -39,6 +40,8 @@ export interface ResolvedWorkspace {
   config: WorkspaceRuntimeConfig;
   // Unset: the workspace is read-only (no write, edit, grep or bash).
   sandbox?: WorkspaceSandboxConfig;
+  // Unset: read/glob read S3 directly, which lags writes made through a mount.
+  readMount?: SandboxConfig;
 }
 
 export interface ResolvedAgentSandbox {
@@ -242,7 +245,18 @@ export async function resolveAgentRuntime(
           : typeof ref.sandbox === "string" && ref.sandbox.length > 0
             ? customSandbox
             : defaultSandbox;
-      assertSandboxReachesWorkspace(ref.name, effectiveSandbox);
+      const ownBucket = Boolean(record.config.storage?.bucket);
+      const onDisk = record.config.storage?.provider === "disk";
+      assertSandboxReachesWorkspace(
+        ref.name,
+        effectiveSandbox,
+        ownBucket,
+        onDisk,
+      );
+      const readMount: SandboxConfig | undefined =
+        !effectiveSandbox && ref.sandbox !== null && !ownBucket
+          ? { provider: "lambda", network: { mode: "deny-all" } }
+          : undefined;
       workspaces.push({
         name: ref.name,
         workspaceId: ref.workspaceId,
@@ -257,12 +271,13 @@ export async function resolveAgentRuntime(
           ? {
               sandbox: {
                 ...effectiveSandbox,
-                ...(record.config.storage
+                ...(record.config.storage && !onDisk
                   ? { storage: record.config.storage }
                   : {}),
               },
             }
           : {}),
+        ...(readMount ? { readMount: readMount } : {}),
       });
     }
 
@@ -318,22 +333,40 @@ export function workspaceNamespace(
   return normalizeFilesystemNamespace(scope);
 }
 
-// The CLI sync's rule, held here so an API-made config cannot skip it. A fallback must mount too.
+// The CLI sync's rule, held here so an API-made config cannot skip it. A fallback gets none
+// of the primary's options; a lambda off allow-all reaches only the managed bucket.
 function assertSandboxReachesWorkspace(
   workspaceName: string,
   sandbox: WorkspaceSandboxConfig | undefined,
+  ownBucket: boolean,
+  onDisk: boolean,
 ): void {
-  if (!sandbox) return;
-  const unmountable = !sandboxHoldsWorkspace(sandbox)
-    ? sandbox.provider
-    : sandbox.fallbackProvider &&
-        !sandboxHoldsWorkspace({ provider: sandbox.fallbackProvider })
-      ? sandbox.fallbackProvider
-      : undefined;
-  if (unmountable)
+  if (onDisk) {
+    if (sandbox && sandboxHoldsWorkspace("disk", sandbox)) return;
+    throw new Error(`Workspace "${workspaceName}": ${DISK_WORKSPACE_HINT}`);
+  }
+  const unmountable = !sandbox
+    ? undefined
+    : !supportsS3WorkspaceMount(sandbox.provider, sandbox.options)
+      ? sandbox.provider
+      : sandbox.fallbackProvider &&
+          !supportsS3WorkspaceMount(sandbox.fallbackProvider, undefined)
+        ? sandbox.fallbackProvider
+        : undefined;
+  if (unmountable) {
     throw new Error(
-      `Workspace "${workspaceName}" cannot run on a ${unmountable} sandbox: ${WORKSPACE_SANDBOX_HINT}`,
+      `Workspace "${workspaceName}" cannot run on a ${unmountable} sandbox; give it its own sandbox or set sandbox: null`,
     );
+  }
+  if (
+    sandbox?.provider === "lambda" &&
+    sandbox.network?.mode !== "allow-all" &&
+    ownBucket
+  ) {
+    throw new Error(
+      `Workspace "${workspaceName}" uses its own bucket, which a lambda sandbox reaches only with network allow-all; set that or sandbox: null`,
+    );
+  }
 }
 
 function assertDistinctSandboxNames(sandboxes: ResolvedAgentSandbox[]): void {
@@ -348,8 +381,7 @@ function assertDistinctSandboxNames(sandboxes: ResolvedAgentSandbox[]): void {
   }
 }
 
-// A pinned key shares one machine between a sandbox config's agents; otherwise each user
-// conversation gets its own.
+// A pinned key is the owner's choice to share; otherwise each user conversation gets its own.
 function reservedAgentSandbox(
   sandbox: WorkspaceSandboxConfig,
   accountId: string | undefined,

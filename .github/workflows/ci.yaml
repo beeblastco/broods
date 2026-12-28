@@ -264,9 +264,6 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/bun-install
 
-      - name: Install the file system
-        uses: ./.github/actions/file-system
-
       - name: Start the local stack
         run: bun run local:up
 
@@ -314,9 +311,6 @@ jobs:
 
       - name: Install dependencies
         uses: ./.github/actions/bun-install
-
-      - name: Install the file system
-        uses: ./.github/actions/file-system
 
       - name: Perf report
         # Starts core with the model answered in process. More Convex calls
@@ -391,9 +385,6 @@ jobs:
 
       - name: Install dependencies
         uses: ./.github/actions/bun-install
-
-      - name: Install the file system
-        uses: ./.github/actions/file-system
 
       - name: Cache Chromium
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

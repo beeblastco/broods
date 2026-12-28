@@ -1,16 +1,9 @@
-import {
-  destroyFileSystemWorkspace,
-  revokeFileSystemWorkspaces,
-} from "@broods/convex/model/fileSystem";
 import { ClientError } from "@broods/convex/model/clientError";
 import { runtime } from "../shared/convex/runtime.ts";
 import type { AccountRecord } from "../shared/domain/accounts.ts";
-import type { WorkspaceConfigRecord } from "../shared/domain/workspace-config.ts";
 import { optionalEnv } from "../shared/env.ts";
-import { toErrorMessage } from "../shared/errors.ts";
 import { logWarn } from "../shared/log.ts";
 import { attachmentStorePrefix } from "../shared/media-ticket.ts";
-import { deleteLegacyFiles } from "../shared/legacy-import.ts";
 import { deleteS3Prefix } from "../shared/s3.ts";
 import {
   accountReservationKeys,
@@ -20,8 +13,6 @@ import { getStorage } from "../shared/storage.ts";
 import { workspaceNamespace } from "../shared/workspaces.ts";
 
 const ACCOUNT_RUNTIME_DELETE_MAX_BATCHES = 100;
-const REVOKE_ATTEMPTS = 3;
-const REVOKE_RETRY_MS = 500;
 
 export interface AccountCleanupSummary {
   conversationsDeleted: number;
@@ -64,12 +55,10 @@ export async function deleteAccountRuntimeData(
     account.accountId,
     await accountReservationKeys(account.accountId),
   );
-  const runtimeDeleted = await deleteConvexRuntimeRows(account.accountId);
-  // Last before the rows: it also takes a disk made by a call that was still running.
-  const filesystemObjectsDeleted = await deleteWorkspaceFilesystems(
-    account.accountId,
-    workspaces,
-  );
+  const [runtimeDeleted, filesystemObjectsDeleted] = await Promise.all([
+    deleteConvexRuntimeRows(account.accountId),
+    deleteWorkspaceFilesystems(account.accountId, workspaces),
+  ]);
   await Promise.all([
     getStorage().sandboxConfigs.removeAllForAccount(account.accountId),
     getStorage().workspaceConfigs.removeAllForAccount(account.accountId),
@@ -80,38 +69,6 @@ export async function deleteAccountRuntimeData(
     filesystemObjectsDeleted: filesystemObjectsDeleted,
     reservedSandboxesReleased: reservedSandboxesReleased,
   };
-}
-
-// Best effort, after the disable: a mount token sits in a sandbox for up to 24 h; this ends it
-// and its live mount now. Never throws, so a file server outage cannot stop the account's delete.
-export async function revokeAccountWorkspaceTokens(
-  accountId: string,
-  before: number,
-): Promise<void> {
-  for (let attempt = 1; attempt <= REVOKE_ATTEMPTS; attempt++) {
-    try {
-      const workspaces = await getStorage().workspaceConfigs.list(accountId);
-      if (workspaces.length === 0) return;
-      await revokeFileSystemWorkspaces(
-        workspaces.map((workspace): string =>
-          workspaceNamespace(accountId, workspace.workspaceId),
-        ),
-        before,
-      );
-
-      return;
-    } catch (error) {
-      logWarn("Workspace token revoke failed", {
-        accountId: accountId,
-        attempt: attempt,
-        error: toErrorMessage(error),
-      });
-      if (attempt < REVOKE_ATTEMPTS)
-        await new Promise((resolve): void => {
-          setTimeout(resolve, REVOKE_RETRY_MS * attempt);
-        });
-    }
-  }
 }
 
 export async function deleteAccountSkills(accountId: string): Promise<number> {
@@ -173,27 +130,19 @@ async function deletePlatformPrefix(
   return deleteS3Prefix(bucket, prefix);
 }
 
+// Clears only the platform bucket, so files in a customer's own bucket stay. Every workspace is
+// cleared there: one that moved to its own bucket or disk can have older files left behind.
 async function deleteWorkspaceFilesystems(
   accountId: string,
-  workspaces: WorkspaceConfigRecord[],
+  workspaces: Array<{ workspaceId: string }>,
 ): Promise<number> {
   let deleted = 0;
-  // Every old object before any disk, or a disk that a late call makes would import them. Those of
-  // the trash too: their disks are in the file server's already, their old objects are not. One
-  // that moved to its own bucket can have older files left behind, so it is cleared as well.
-  for (const workspace of [
-    ...workspaces,
-    ...(await getStorage().workspaceConfigs.list(accountId, true)),
-  ])
-    deleted += await deleteLegacyFiles(
-      workspaceNamespace(accountId, workspace.workspaceId),
+  for (const { workspaceId } of workspaces) {
+    deleted += await deletePlatformPrefix(
+      "FILESYSTEM_BUCKET_NAME",
+      `${workspaceNamespace(accountId, workspaceId)}/`,
     );
-  // The file server forgets an own bucket's disk; its files stay the customer's, as on a workspace
-  // delete.
-  for (const workspace of workspaces)
-    deleted += await destroyFileSystemWorkspace(
-      workspaceNamespace(accountId, workspace.workspaceId),
-    );
+  }
 
   return deleted;
 }

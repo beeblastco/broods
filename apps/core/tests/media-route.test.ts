@@ -7,10 +7,6 @@ import {
   setStorageForTests,
   type Storage,
 } from "../src/shared/storage.ts";
-import {
-  startFakeFileSystem,
-  type FakeFileSystem,
-} from "./helpers/file-system.ts";
 
 const headS3ObjectMock = mock(async (_bucket: string, _key: string) => ({
   contentLength: 12,
@@ -27,7 +23,6 @@ await mock.module("../src/shared/s3.ts", () => ({
   s3ObjectExists: mock(async () => true),
   getS3ObjectUrl: mock(async () => "https://signed.example/photo"),
   readS3Text: mock(async () => ""),
-  listS3Folders: mock(async () => []),
   listS3Prefix: mock(async () => []),
   writeS3Object: mock(async () => 0),
   deleteS3Object: mock(async () => {}),
@@ -43,18 +38,9 @@ const NS = "fs-0123456789abcdef0123456789abcdef01234567";
 const SECRET = "media-ticket-secret";
 
 let meterWrites: { accountId: string; usage: unknown; source?: unknown }[] = [];
-let fileSystem: FakeFileSystem;
 
 beforeEach(() => {
   meterWrites = [];
-  fileSystem = startFakeFileSystem();
-  fileSystem.disks.set(
-    NS,
-    new Map([
-      ["pics/shot.png", new Uint8Array([1, 2, 3])],
-      ["pics/logo.svg", new Uint8Array([1, 2, 3])],
-    ]),
-  );
   process.env.AWS_REGION = "us-east-1";
   process.env.FILESYSTEM_BUCKET_NAME = "filesystem-bucket";
   process.env.MEDIA_TICKET_SECRET = SECRET;
@@ -69,7 +55,6 @@ beforeEach(() => {
 });
 
 afterEach(async (): Promise<void> => {
-  fileSystem.stop();
   await flushUsage();
   process.env = { ...ORIGINAL_ENV };
   resetStorageForTests();
@@ -82,10 +67,12 @@ describe("handleMediaRequest", () => {
     const response = await handleMediaRequest(mediaRequest(ticket()));
 
     expect(response.status).toBe(200);
-    // The file server stores no content type; the extension keeps it from downloading.
+    // Mount-written files have no stored content type; the extension keeps it from downloading.
     expect(response.headers.get("content-type")).toBe("image/png");
-    expect(fileSystem.requests).toContain(`HEAD /v1/disks/${NS}/file`);
-    expect(headS3ObjectMock).not.toHaveBeenCalled();
+    expect(headS3ObjectMock.mock.calls[0]).toEqual([
+      "filesystem-bucket",
+      `${NS}/pics/shot.png`,
+    ]);
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(
       new Uint8Array([1, 2, 3]),
     );
@@ -109,8 +96,8 @@ describe("handleMediaRequest", () => {
     });
 
     expect(response.status).toBe(200);
-    expect(response.headers.get("content-length")).toBe("3");
-    expect(fileSystem.requests).not.toContain(`GET /v1/disks/${NS}/file`);
+    expect(response.headers.get("content-length")).toBe("12");
+    expect(readS3BytesMock).not.toHaveBeenCalled();
   });
 
   it("lets a cache hold the file only until the ticket expires", async (): Promise<void> => {
@@ -156,7 +143,7 @@ describe("handleMediaRequest", () => {
 
   it("types the response from the extension, not from the stored object", async (): Promise<void> => {
     const { handleMediaRequest } = await import("../src/media.ts");
-    // A store that types this itself would host text/html on our origin.
+    // A bring-your-own bucket sets this itself: serving it would host text/html on our origin.
     headS3ObjectMock.mockImplementation(async () => ({
       contentLength: 12,
       contentType: "text/html",
@@ -233,12 +220,12 @@ describe("handleMediaRequest", () => {
 
     expect(response.status).toBe(404);
     expect(headS3ObjectMock).not.toHaveBeenCalled();
-    expect(fileSystem.requests).toEqual([]);
+    expect(readS3BytesMock).not.toHaveBeenCalled();
   });
 
   it("404s once the file is gone", async (): Promise<void> => {
     const { handleMediaRequest } = await import("../src/media.ts");
-    fileSystem.disks.set(NS, new Map());
+    headS3ObjectMock.mockImplementation(async () => null as never);
 
     const response = await handleMediaRequest(mediaRequest(ticket()));
 

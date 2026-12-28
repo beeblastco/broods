@@ -17,13 +17,11 @@ import {
   ResizablePanelGroup,
 } from "@/app/components/ui/resizable";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
-import { resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import {
-  Check,
   ChevronDown,
   ChevronRight,
   FileArchive,
@@ -33,7 +31,6 @@ import {
   Folder,
   FolderOpen,
   FolderUp,
-  Link2,
   Pencil,
   RefreshCw,
   Trash2,
@@ -57,8 +54,6 @@ export type FileRecord = {
   path: string;
   name: string;
   isFolder: boolean;
-  /** A disk of its own: its files load once the folder is open. */
-  isolated?: boolean;
   storageId?: Id<"_storage">;
   mimeType?: string;
   sizeBytes?: number;
@@ -78,9 +73,6 @@ type RuntimeFileCacheEntry = {
 
 type TreeKeyTarget = { focus: string } | { toggle: string };
 
-/** A file another tab asks to open; a new object asks again for the same path. */
-export type OpenFileRequest = { path: string };
-
 const RUNTIME_FILE_CACHE_PREFIX = "broods.workspace-files.v1";
 // The library's default store reads localStorage during the server render.
 const SPLIT_STORAGE: LayoutStorage = {
@@ -89,19 +81,17 @@ const SPLIT_STORAGE: LayoutStorage = {
   setItem: (key, value) => window.localStorage.setItem(key, value),
 };
 // Slow on purpose: the focus and visibility refreshes cover active use.
-export const RUNTIME_FILES_POLL_MS = 15_000;
+const RUNTIME_FILES_POLL_MS = 15_000;
 const runtimeFileCache = new Map<string, RuntimeFileCacheEntry>();
 
 export function WorkspaceFilesTab({
   projectId,
   nodeId,
   workspaceId,
-  openRequest,
 }: {
   projectId: Id<"projects"> | undefined;
   nodeId: string;
   workspaceId?: string;
-  openRequest?: OpenFileRequest;
 }): React.JSX.Element {
   const { canWrite } = useOrgRole();
   const convexFiles = useQuery(
@@ -121,8 +111,7 @@ export function WorkspaceFilesTab({
   const removeRuntimePath = useAction(api.workspace.filesPublic.remove);
   const renameRuntimePath = useAction(api.workspace.filesPublic.rename);
   const readRuntimeFile = useAction(api.workspace.filesPublic.read);
-  const runtimeDownloadPath = useAction(api.workspace.filesPublic.downloadPath);
-  const runtimeShareLink = useAction(api.workspace.filesPublic.shareLink);
+  const runtimeFileUrl = useAction(api.workspace.filesPublic.downloadUrl);
   const convex = useConvex();
 
   const cacheKey = runtimeFileCacheKey(projectId, workspaceId);
@@ -133,8 +122,6 @@ export function WorkspaceFilesTab({
   const [uploading, setUploading] = useState<Set<string>>(new Set());
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The isolated folders open now: only their files are listed, each being a disk of its own.
-  const openIsolatedRef = useRef<Set<string>>(new Set());
   const refreshRequestRef = useRef(0);
   const refreshPromiseRef = useRef<Promise<FileRecord[]> | undefined>(
     undefined,
@@ -144,16 +131,6 @@ export function WorkspaceFilesTab({
     setSyncedWorkspaceId(workspaceId);
     setRuntimeFiles(readRuntimeFileCache(cacheKey)?.files);
   }
-
-  const listFiles = useCallback(
-    (project: Id<"projects">, workspace: string): Promise<FileRecord[]> =>
-      listRuntimeFiles({
-        projectId: project,
-        workspaceId: workspace,
-        isolated: [...openIsolatedRef.current],
-      }),
-    [listRuntimeFiles],
-  );
 
   const applyRuntimeFiles = useCallback(
     (next: FileRecord[]) => {
@@ -169,7 +146,10 @@ export function WorkspaceFilesTab({
       if (refreshPromiseRef.current && !force) return refreshPromiseRef.current;
       const request = ++refreshRequestRef.current;
       if (showIndicator) setIsRefreshing(true);
-      const pending = listFiles(projectId, workspaceId);
+      const pending = listRuntimeFiles({
+        projectId: projectId,
+        workspaceId: workspaceId,
+      });
       refreshPromiseRef.current = pending;
       try {
         const next = await pending;
@@ -182,26 +162,7 @@ export function WorkspaceFilesTab({
         if (showIndicator) setIsRefreshing(false);
       }
     },
-    [applyRuntimeFiles, listFiles, projectId, workspaceId],
-  );
-
-  const handleToggleFolder = useCallback(
-    (path: string, open: boolean): void => {
-      const isolated = runtimeFiles?.some(
-        (file) => file.path === path && file.isolated,
-      );
-      if (!isolated) return;
-      if (!open) {
-        openIsolatedRef.current.delete(path);
-
-        return;
-      }
-      openIsolatedRef.current.add(path);
-      void refreshRuntimeFiles(false, true).catch((err) => {
-        setError(toErrorMessage(err));
-      });
-    },
-    [refreshRuntimeFiles, runtimeFiles],
+    [applyRuntimeFiles, listRuntimeFiles, projectId, workspaceId],
   );
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- loads the list from core via Convex
@@ -215,7 +176,10 @@ export function WorkspaceFilesTab({
       });
     }
     const request = ++refreshRequestRef.current;
-    const pending = listFiles(projectId, workspaceId);
+    const pending = listRuntimeFiles({
+      projectId: projectId,
+      workspaceId: workspaceId,
+    });
     refreshPromiseRef.current = pending;
     void pending
       .then((next) => {
@@ -236,7 +200,7 @@ export function WorkspaceFilesTab({
     return () => {
       cancelled = true;
     };
-  }, [applyRuntimeFiles, cacheKey, listFiles, projectId, workspaceId]);
+  }, [applyRuntimeFiles, cacheKey, listRuntimeFiles, projectId, workspaceId]);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- a poll timer and focus listeners
   useEffect(() => {
@@ -459,15 +423,11 @@ export function WorkspaceFilesTab({
     async (file: FileRecord): Promise<string> => {
       if (!projectId) throw new Error("Project not loaded");
       if (workspaceId) {
-        const endpoint = resolveCoreEndpoint();
-        if (!endpoint.ok) throw new Error(endpoint.message);
-        const downloadPath = await runtimeDownloadPath({
+        return await runtimeFileUrl({
           projectId: projectId,
           workspaceId: workspaceId,
           path: file.path,
         });
-
-        return `${endpoint.httpBaseUrl}${downloadPath}`;
       }
       const url = await convex.query(api.workspace.files.getFileDownloadUrl, {
         projectId: projectId,
@@ -478,24 +438,7 @@ export function WorkspaceFilesTab({
 
       return url;
     },
-    [convex, nodeId, projectId, runtimeDownloadPath, workspaceId],
-  );
-
-  // A day-long link on the gateway, which core serves at any size.
-  const shareLink = useCallback(
-    async (file: FileRecord): Promise<string> => {
-      const endpoint = resolveCoreEndpoint();
-      if (!projectId || !workspaceId || !endpoint.ok)
-        throw new Error("Sharing needs a runtime workspace and a gateway URL");
-      const link = await runtimeShareLink({
-        projectId: projectId,
-        workspaceId: workspaceId,
-        path: file.path,
-      });
-
-      return `${endpoint.httpBaseUrl}${link.downloadPath}`;
-    },
-    [projectId, runtimeShareLink, workspaceId],
+    [convex, nodeId, projectId, runtimeFileUrl, workspaceId],
   );
 
   // Runtime files are read through Convex, so their bucket needs no CORS rule.
@@ -538,14 +481,11 @@ export function WorkspaceFilesTab({
           : undefined
       }
       onDismissError={() => setError(null)}
-      onToggleFolder={handleToggleFolder}
       onUpload={uploadFiles}
       onDelete={handleDelete}
       onRename={handleRename}
       loadFile={loadFile}
       fileUrl={fileUrl}
-      onShare={workspaceId && canWrite ? shareLink : undefined}
-      openRequest={openRequest}
     />
   );
 }
@@ -559,14 +499,11 @@ export function WorkspaceFilesView({
   isRefreshing = false,
   onRefresh,
   onDismissError,
-  onToggleFolder,
   onUpload,
   onDelete,
   onRename,
   loadFile,
   fileUrl,
-  onShare,
-  openRequest,
 }: {
   files: FileRecord[] | undefined;
   uploading: Set<string>;
@@ -575,33 +512,16 @@ export function WorkspaceFilesView({
   isRefreshing?: boolean;
   onRefresh?: () => void;
   onDismissError: () => void;
-  onToggleFolder?: (path: string, open: boolean) => void;
   onUpload: (entries: UploadEntry[], folders: string[]) => Promise<void>;
   onDelete: (node: FileRecord) => Promise<void>;
   onRename: (node: FileRecord, newName: string) => Promise<boolean>;
   /** Keep it stable: a new function reloads the open file. */
   loadFile: (file: FileRecord) => Promise<FileContent>;
   fileUrl: (file: FileRecord) => Promise<string>;
-  /** Answers a link anyone holding it can download the file from. */
-  onShare?: (file: FileRecord) => Promise<string>;
-  openRequest?: OpenFileRequest;
 }): React.JSX.Element {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
   const previewTabs = usePreviewTabs(files, selected);
-  const [openedRequest, setOpenedRequest] = useState<OpenFileRequest>();
-  if (openRequest !== openedRequest) {
-    setOpenedRequest(openRequest);
-    if (openRequest) {
-      const parts = openRequest.path.split("/");
-      const folders = parts
-        .slice(1)
-        .map((_, index) => parts.slice(0, index + 1).join("/"));
-      setSelected(openRequest.path);
-      previewTabs.show(openRequest.path);
-      setExpanded((prev) => new Set([...prev, ...folders]));
-    }
-  }
   const split = useDefaultLayout({
     id: "workspace-files-split",
     storage: SPLIT_STORAGE,
@@ -655,13 +575,18 @@ export function WorkspaceFilesView({
     row.focus();
   });
 
-  const toggleFolder = (path: string): void => {
-    const next = new Set(expanded);
-    const open = !next.delete(path);
-    if (open) next.add(path);
-    setExpanded(next);
-    onToggleFolder?.(path, open);
-  };
+  const toggleFolder = useCallback((path: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) {
+        next.delete(path);
+      } else {
+        next.add(path);
+      }
+
+      return next;
+    });
+  }, []);
 
   const upload = async (
     entries: UploadEntry[],
@@ -952,7 +877,6 @@ export function WorkspaceFilesView({
                     tabStop={tabStop}
                     renamingPath={renamingPath}
                     onDelete={setPendingDeleteNode}
-                    onShare={onShare}
                     onRenameStart={setRenamingPath}
                     onRenameCommit={handleRenameCommit}
                     onRenameCancel={endRename}
@@ -1281,100 +1205,12 @@ async function readAllEntries(
   return all;
 }
 
-export function FileTypeIcon({ name }: { name: string }): React.JSX.Element {
+function FileTypeIcon({ name }: { name: string }): React.JSX.Element {
   const Icon = isImageFile(name)
     ? FileImage
     : (FILE_ICONS.find(({ test }) => test.test(name))?.icon ?? FileText);
 
   return <Icon className="mr-1.5 size-3.5 shrink-0 text-muted-foreground" />;
-}
-
-// Copies the link and shows a check where the click happened; a failure shows in the tooltip.
-function ShareAction({
-  node,
-  uploading,
-  onShare,
-}: {
-  node: FileNode;
-  uploading: boolean;
-  onShare?: (file: FileRecord) => Promise<string>;
-}): React.JSX.Element | null {
-  const [copied, setCopied] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-  if (!onShare || node.isFolder || uploading) return null;
-
-  return (
-    <RowAction
-      label={
-        failure ??
-        (copied ? "Link copied" : `Copy a share link to ${node.name} (1 day)`)
-      }
-      onClick={() => {
-        void onShare(node)
-          .then((url) => navigator.clipboard.writeText(url))
-          .then(() => setCopied(true))
-          .catch((err: unknown) => setFailure(toErrorMessage(err)))
-          .finally(() =>
-            setTimeout(() => {
-              setCopied(false);
-              setFailure(null);
-            }, 2000),
-          );
-      }}
-    >
-      {copied ? <Check className="size-3.5" /> : <Link2 className="size-3.5" />}
-    </RowAction>
-  );
-}
-
-// A row button of the Files tree; History's rows use it too, so both lists keep one size.
-export function RowAction({
-  label,
-  tone,
-  focusable = false,
-  onClick,
-  children,
-}: {
-  label: string;
-  tone?: "destructive";
-  focusable?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}): React.JSX.Element {
-  return (
-    <IconTooltip label={label}>
-      <Button
-        size="icon-xs"
-        variant="ghost"
-        tone={tone}
-        tabIndex={focusable ? 0 : -1}
-        className="size-5 cursor-pointer"
-        onClick={(e) => {
-          e.stopPropagation();
-          onClick();
-        }}
-      >
-        {children}
-      </Button>
-    </IconTooltip>
-  );
-}
-
-export function rowActionsClassName(isSelected: boolean): string {
-  return cn(
-    "flex shrink-0 items-center gap-0.5",
-    isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100",
-  );
-}
-
-export function treeRowClassName(isSelected: boolean): string {
-  return cn(
-    "group flex h-5.5 select-none items-center gap-0 pl-(--indent) pr-1 text-sm",
-    "cursor-pointer outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
-    isSelected
-      ? "bg-accent text-accent-foreground"
-      : "text-foreground/80 hover:bg-muted/50",
-  );
 }
 
 function TreeRow({
@@ -1389,7 +1225,6 @@ function TreeRow({
   tabStop,
   renamingPath,
   onDelete,
-  onShare,
   onRenameStart,
   onRenameCommit,
   onRenameCancel,
@@ -1405,7 +1240,6 @@ function TreeRow({
   tabStop: string | null;
   renamingPath: string | null;
   onDelete: (node: FileNode) => void;
-  onShare?: (file: FileRecord) => Promise<string>;
   onRenameStart: (path: string) => void;
   onRenameCommit: (node: FileNode, newName: string) => void;
   onRenameCancel: (path: string) => void;
@@ -1428,7 +1262,13 @@ function TreeRow({
         aria-selected={isSelected}
         aria-expanded={node.isFolder ? isExpanded : undefined}
         aria-keyshortcuts={canWrite ? "F2 Delete" : undefined}
-        className={treeRowClassName(isSelected)}
+        className={cn(
+          "group flex h-5.5 select-none items-center gap-0 pl-(--indent) pr-1 text-sm",
+          "cursor-pointer outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+          isSelected
+            ? "bg-accent text-accent-foreground"
+            : "text-foreground/80 hover:bg-muted/50",
+        )}
         style={{ "--indent": `${4 + depth * 16}px` }}
         title={isRenaming ? undefined : node.path}
       >
@@ -1481,29 +1321,47 @@ function TreeRow({
             )}
 
             {/* Out of the tab order: the tree has one tab stop and F2 / Delete do the same. */}
-            <span className={rowActionsClassName(isSelected)}>
-              <ShareAction
-                node={node}
-                uploading={isUploading}
-                onShare={onShare}
-              />
+            <span
+              className={cn(
+                "flex shrink-0 items-center gap-0.5",
+                isSelected
+                  ? "opacity-100"
+                  : "opacity-0 group-hover:opacity-100",
+              )}
+            >
               {isUploading ? (
                 <Upload className="size-3.5 text-muted-foreground" />
               ) : canWrite ? (
                 <>
-                  <RowAction
-                    label={`Rename ${node.name}`}
-                    onClick={() => onRenameStart(node.path)}
-                  >
-                    <Pencil className="size-3.5" />
-                  </RowAction>
-                  <RowAction
-                    label={`Delete ${node.name}`}
-                    tone="destructive"
-                    onClick={() => onDelete(node)}
-                  >
-                    <Trash2 className="size-3.5" />
-                  </RowAction>
+                  <IconTooltip label={`Rename ${node.name}`}>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      tabIndex={-1}
+                      className="size-5 cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRenameStart(node.path);
+                      }}
+                    >
+                      <Pencil className="size-3.5" />
+                    </Button>
+                  </IconTooltip>
+                  <IconTooltip label={`Delete ${node.name}`}>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      tone="destructive"
+                      tabIndex={-1}
+                      className="size-5 cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDelete(node);
+                      }}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </IconTooltip>
                 </>
               ) : null}
             </span>
@@ -1527,7 +1385,6 @@ function TreeRow({
             tabStop={tabStop}
             renamingPath={renamingPath}
             onDelete={onDelete}
-            onShare={onShare}
             onRenameStart={onRenameStart}
             onRenameCommit={onRenameCommit}
             onRenameCancel={onRenameCancel}
