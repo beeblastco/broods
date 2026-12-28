@@ -72,39 +72,59 @@ describe("harness shell process", () => {
     expect(sandbox.killed).toBe(false);
   });
 
-  test("answers a kill with its exit code, also when a look found no process halfway", async () => {
-    const lookedHalfway = Promise.withResolvers<void>();
-    let looks = 0;
-    let killed = false;
-    let killing = false;
-    const process = await HarnessShellProcess.start({
-      executor: {
-        exec: async (command) => {
-          if (command.includes("kill -TERM")) {
-            killing = true;
-            await lookedHalfway.promise;
-            killed = true;
-          }
-          if (!isHarnessLook(command))
-            return { exitCode: 0, stdout: "", stderr: "" };
-          looks += 1;
-          if (killing) lookedHalfway.resolve();
-          const state = killed ? "done 143" : killing ? "unknown" : "running";
+  test.each([
+    { name: "gives the exit code", afterKill: "works", exitCode: 143 },
+    { name: "gives no error when the look after it fails", exitCode: 1 },
+  ])(
+    "a kill that a look saw halfway $name",
+    async ({ afterKill, exitCode }) => {
+      const sawHalfway = Promise.withResolvers<void>();
+      let state: "running" | "killing" | "killed" = "running";
+      let looks = 0;
+      const look = (command: string): string => {
+        looks += 1;
+        if (state === "killing") sawHalfway.resolve();
+        if (state === "killing") return harnessLookOutput(command, undefined);
+        if (state === "killed" && !afterKill) throw new Error("look lost");
 
-          return { exitCode: 0, stdout: `${state}\n0\n0\n\n\n`, stderr: "" };
+        return harnessLookOutput(command, {
+          // What the command printed while it handled the TERM.
+          stdout: Buffer.from(state === "killed" ? "bye" : ""),
+          stderr: new Uint8Array(),
+          exitCode: 143,
+          running: state === "running",
+        });
+      };
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (command) {
+            if (command.includes("kill -TERM")) {
+              state = "killing";
+              await sawHalfway.promise;
+              await Bun.sleep(20);
+              state = "killed";
+            }
+            const stdout = isHarnessLook(command) ? look(command) : "";
+
+            return { exitCode: 0, stdout: stdout, stderr: "" };
+          },
         },
-      },
-      command: "sleep 60",
-      workingDirectory: "/",
-    });
-    const waited = process.wait();
-    await process.kill();
+        command: "sleep 60",
+        workingDirectory: "/",
+      });
+      const collected = process.collect();
+      await process.kill();
 
-    expect(await waited).toEqual({ exitCode: 143 });
-    const looksAtEnd = looks;
-    await Bun.sleep(100);
-    expect(looks).toBe(looksAtEnd);
-  });
+      expect(await collected).toEqual({
+        exitCode: exitCode,
+        stdout: afterKill ? "bye" : "",
+        stderr: "",
+      });
+      const looksAtEnd = looks;
+      await Bun.sleep(100);
+      expect(looks).toBe(looksAtEnd);
+    },
+  );
 
   // skip: core launches commands with setsid, which macOS does not have
   test.skipIf(!Bun.which("setsid"))(
@@ -426,6 +446,15 @@ describe("harness shell process", () => {
       break: "",
     },
     {
+      name: "the reply is cut halfway in a size",
+      command: "printf %100s . >&2; sleep 0.5; echo oops >&2",
+      spoil: (_script: string, stdout: string): string =>
+        stdout.startsWith("done")
+          ? stdout.split("\n", 3).join("\n").slice(0, -2)
+          : stdout,
+      break: "",
+    },
+    {
       name: "the first bytes cannot be read",
       command: "echo hello",
       spoil: (_script: string, stdout: string): string => stdout,
@@ -509,7 +538,7 @@ describe("harness shell process", () => {
               return result;
             cut += 1;
 
-            return { ...result, stdout: result.stdout.slice(0, -6) };
+            return { ...result, stdout: result.stdout.slice(0, -10) };
           },
         },
         command: "echo hello; sleep 0.5; echo end",

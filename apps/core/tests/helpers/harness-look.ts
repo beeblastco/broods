@@ -12,15 +12,15 @@ export function isHarnessLook(command: string): boolean {
   return command.includes("echo unknown");
 }
 
-/** What a guest prints for a look at a fake process: state, both sizes, both streams. */
+/** What a guest prints for a look at a fake process: state, sizes, streams, end. */
 export function harnessLookOutput(
   command: string,
   process: FakeHarnessProcess | undefined,
 ): string {
-  if (!process) return "unknown\n0\n0\n\n\n";
+  if (!process) return "unknown\n0\n0\n\n\nend\n";
   const parts = command
     .split("\n")
-    .slice(-2)
+    .slice(-3, -1)
     .map((line, index) => {
       const tail = /tail -c \+(\d+) .* head -c (\d+)/.exec(line);
       const start = Number(tail?.[1] ?? 1) - 1;
@@ -34,5 +34,5 @@ export function harnessLookOutput(
 
   const sizes = [process.stdout.byteLength, process.stderr.byteLength];
 
-  return `${[state, ...sizes, ...parts].join("\n")}\n`;
+  return `${[state, ...sizes, ...parts, "end"].join("\n")}\n`;
 }

@@ -7,6 +7,8 @@ import { shellQuote } from "./utils.ts";
 const FILE_CHUNK_BYTES = 180 * 1024;
 // Half a chunk, because one look carries both streams under the same MicroVM limit.
 const LOOK_STREAM_BYTES = FILE_CHUNK_BYTES / 2;
+// The last line of a look, which shows that its reply is whole.
+const LOOK_END = "end";
 // A look waits a tenth of the time the command has been quiet, within these two: a MicroVM takes
 // 40 requests a second, for every command on it together.
 const LOOK_MIN_INTERVAL_MS = 25;
@@ -261,9 +263,6 @@ export class HarnessShellProcess {
       await Promise.all([this.#stdoutDone, this.#stderrDone]);
       // A kill still running would write its exit file again after the cleanup.
       await this.#killPromise?.catch(() => {});
-      // A look during a kill finds no process and no exit code yet.
-      if (look.state === "unknown" && this.#killPromise)
-        look = await this.#look();
       await this.#removeFiles().catch(() => {});
 
       return { exitCode: look.exitCode };
@@ -300,11 +299,20 @@ export class HarnessShellProcess {
 
   /** Whoever asks while a look is on its way shares it. */
   #look(): Promise<ProcessLook> {
-    this.#lookInFlight ??= this.#inspect().finally(() => {
+    this.#lookInFlight ??= this.#inspectPastKill().finally(() => {
       this.#lookInFlight = undefined;
     });
 
     return this.#lookInFlight;
+  }
+
+  /** A look during a kill finds no process and no exit code yet, so one after it has the answer. */
+  async #inspectPastKill(): Promise<ProcessLook> {
+    const look = await this.#inspect();
+    if (look.state !== "unknown" || !this.#killPromise) return look;
+    await this.#killPromise.catch(() => {});
+
+    return this.#inspect().catch(() => look);
   }
 
   async #inspect(): Promise<ProcessLook> {
@@ -329,6 +337,7 @@ export class HarnessShellProcess {
             ? "echo"
             : `[ ! -f ${q(spool.path)} ] || tail -c +${spool.offset + 1} ${q(spool.path)} | head -c ${LOOK_STREAM_BYTES} | base64 | tr -d '\\n'; echo`,
         ),
+        `echo ${LOOK_END}`,
       ].join("\n"),
     );
     if (result.exitCode !== 0) {
@@ -337,11 +346,14 @@ export class HarnessShellProcess {
     const [status = "", ...lines] = result.stdout.split("\n");
     const [state, code = ""] = status.trim().split(" ");
     const exitCode = Number.parseInt(code, 10);
+    // A size that is cut itself would pass for a smaller one.
+    const isCut = lines[2 * from.length] !== LOOK_END;
     const [stdout, stderr] = from.map((offset, index) => {
       const bytes = new Uint8Array(
         Buffer.from(lines[index + from.length] ?? "", "base64"),
       );
-      const size = Number(lines[index] || "none");
+      const size =
+        isCut && state !== "running" ? NaN : Number(lines[index] || "none");
       if (state !== "running" || Number.isNaN(size))
         assertWhole(bytes, Math.min(size - offset, LOOK_STREAM_BYTES));
 
