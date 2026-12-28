@@ -49,11 +49,12 @@ const MAX_HARNESS_RESUME_STATE_BYTES = 64 * 1_024;
 const EXPIRABLE_STATUSES = ["queued", "processing"] as const;
 
 // What core and `/mcp` add to a run's event id for the run that carries it on.
-const HAND_BACK = /:(?:approval|async-(?:bg|question|subagent|tools)(?::.*)?)$/;
+const HAND_BACK =
+  /:(?:approval|async-(?:bg|question|subagent|tools)(?::.*)?)$/s;
 
 // Several of those in a row. Whatever follows an async one belongs to its own id.
 const HAND_BACKS =
-  /^(?::approval)*(?::async-(?:bg|question|subagent|tools)(?::.*)?)?$/;
+  /^(?::approval)*(?::async-(?:bg|question|subagent|tools)(?::.*)?)?$/s;
 
 const MAX_CARRIED_RUNS = 20;
 

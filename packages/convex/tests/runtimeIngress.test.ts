@@ -1704,6 +1704,21 @@ describe("runtime ingress", () => {
       },
     );
 
+    test("never reaches a run that long by an id that a later message picked", async () => {
+      const ids = Array.from(
+        { length: 26 },
+        (_, times) => `run${":approval".repeat(times + 1)}`,
+      );
+      const stop = await chat(
+        [...ids.slice(0, -1), "run", ...ids.slice(-1)].map((eventId) => ({
+          eventId: eventId,
+        })),
+      );
+
+      expect(await stop("run")).toBe(false);
+      expect(await stop(ids[0])).toBe(true);
+    });
+
     test("does not take a message that joined the run for the run itself", async () => {
       const stop = await chat([
         { eventId: "run", asks: "a1", joinedBy: "joined" },
