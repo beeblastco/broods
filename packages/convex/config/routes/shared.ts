@@ -7,6 +7,7 @@ import { cipherFromKeys } from "../../model/accountKeys";
 import {
   ACCOUNT_KEY_PREFIX,
   CLI_TOKEN_PREFIX,
+  READ_ONLY_AFTER_LOGS,
   RUNTIME_KEY_PREFIX,
   sha256Hex,
 } from "../../model/accountSecrets";
@@ -319,11 +320,9 @@ export async function observedLoginRefusal(
 }
 
 export function readOnlyAfterLogs(): Response {
-  return jsonError(
-    403,
-    "This conversation read logs, so it is read-only. Propose the change for the user to apply. Reloading the page starts a new conversation.",
-    { code: "read_only_after_logs" },
-  );
+  return jsonError(403, READ_ONLY_AFTER_LOGS.message, {
+    code: READ_ONLY_AFTER_LOGS.code,
+  });
 }
 
 /** A run token (`brt_`) is core's credential for one run: refused on its prefix alone. */

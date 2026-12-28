@@ -163,7 +163,7 @@ const DEEPAGENTS_STOP_FIX: [string, string][] = [
 \t\tif (data?.error) fail(data.error);
 \t\telse resolve();
 \t});
-\tif (proc) proc.wait().then(({ exitCode }) => exitCode === 0 ? resolve() : fail(\`the bridge ended with \${exitCode}\`), fail);
+\tif (proc) proc.wait().then(({ exitCode }) => exitCode === 0 ? resolve() : fail(\`the bridge ended with \${exitCode}\`), () => {});
 \telse channel.onClose(() => fail("the bridge closed the connection"));
 \ttry {
 \t\tchannel.send({ type: "stop" });

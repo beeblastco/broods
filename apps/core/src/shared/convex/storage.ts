@@ -167,6 +167,21 @@ const accounts: Storage["accounts"] = {
 
     return accountFromConvex(doc);
   },
+  getByLogin: async function (tokenHash) {
+    const login = await adminMutation(internal.cli.auth.resolveAccountLogin, {
+      tokenHash: tokenHash,
+    });
+    const account = accountFromConvex(login?.account ?? null);
+
+    return login && account
+      ? {
+          account: account,
+          admin: login.memberPolicies === undefined,
+          authId: login.authId,
+          readOnly: login.observed,
+        }
+      : null;
+  },
   getForUser: async function (authId, org) {
     const login = await adminQuery(internal.cli.auth.resolveUserLogin, {
       authId: authId,
