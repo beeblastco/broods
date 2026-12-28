@@ -349,6 +349,30 @@ it("ends a finished turn as an error, and logs it, when its session was not save
   }
 });
 
+it("only warns when the session of a turn that was stopped is not saved", async () => {
+  parkFailure = new Error("The stopped harness turn did not end in time");
+  streamResult = {
+    consumeStream: async (): Promise<void> => {},
+    fullStream: (async function* (): AsyncGenerator<unknown> {})(),
+  };
+  const errors = spyOn(log, "logError");
+  const warnings = spyOn(log, "logWarn");
+  try {
+    const turn = (await startHarnessTurn(
+      "claude-code",
+      async () => null,
+    )) as AgentLoopStream;
+    await turn.ensureFinalized(false);
+
+    const unsaved = expect.stringContaining("Harness checkpoint not saved");
+    expect(warnings).toHaveBeenCalledWith(unsaved, expect.anything());
+    expect(errors).not.toHaveBeenCalledWith(unsaved, expect.anything());
+  } finally {
+    errors.mockRestore();
+    warnings.mockRestore();
+  }
+});
+
 it("stops a harness-v1 turn whose reader goes away, and does not suspend it", async () => {
   const calls: string[] = [];
   const state = {

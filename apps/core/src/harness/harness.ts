@@ -1813,7 +1813,9 @@ export async function runAgentLoop(
     } catch (error) {
       const message = errorMessage(error);
       finalizationError ??= error instanceof Error ? error : new Error(message);
-      logError(
+      // Expected for a stopped turn: one that waits for an approval is never saved on harness-v2.
+      const logUnsaved = runAbort.signal.aborted ? logWarn : logError;
+      logUnsaved(
         "Harness checkpoint not saved; the next turn resumes from the last saved one",
         {
           eventId: session.eventId,

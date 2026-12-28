@@ -52,7 +52,8 @@ const APPROVAL_FIRST_TEXT =
 const APPROVAL_SUPERSEDED_REASON =
   "The user did not approve this and sent a new message instead.";
 const HARNESS_CANCEL_RETRY_MS = 100;
-// A stopped turn gets this long to record its end; past it the run ends without a checkpoint.
+// A stopped turn gets this long to record its end. Past it harness-v2 saves no checkpoint, and
+// harness-v1 suspends the turn and saves the row.
 const HARNESS_CANCEL_TIMEOUT_MS = 10_000;
 const HARNESS_LEASE_RENEWAL_FAILURE_LIMIT = 3;
 const NOTHING_WAITS_TEXT =
@@ -107,7 +108,10 @@ export interface StreamHarnessTurnOptions {
 export interface HarnessTurnStream {
   stream: Awaited<ReturnType<HarnessAgent["stream"]>>;
   openApprovals: () => string[];
-  /** Waits for a stopped turn to end. False when it is left in a state that must not be saved. */
+  /**
+   * Waits for a stopped turn to end. False when it is left in a state that must not be saved;
+   * never for harness-v1, where the SDK suspends a turn that has not ended.
+   */
   settled: () => Promise<boolean>;
 }
 
