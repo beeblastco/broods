@@ -1,5 +1,5 @@
 // Re-cuts patches/ for the adapters in ADAPTERS: `bun build --compile` does not embed the v1
-// `new URL("./bridge/...")` assets, and two adapters need a fix. Run after bumping one, then
+// `new URL("./bridge/...")` assets, and the adapters need fixes. Run after bumping one, then
 // `bun install` and `bun run format`.
 
 import { $ } from "bun";
@@ -40,6 +40,22 @@ const DEEPAGENTS_MEMORY_FIX: [string, string][] = [
     '\t\t\t\t\tencodeBytes(metadata),\n\t\t\t\t\tparentId === void 0 ? "" : encodeString(parentId)\n\t\t\t\t].join("\t"));\n\t\t\t\t}\n',
   ],
 ];
+// A bridge whose core died, or whose row is gone, keeps the fixed port, so later launches on its
+// machine fail. With an address in the row it may be healthy and hold the only copy of the chat.
+const LEFT_OVER_BRIDGE_FIX: [string, string][] = [
+  [
+    "\t\t\tawait markBridgeStarting({\n",
+    `\t\t\tif (!coords) await toolSafeSandboxSession.run({
+\t\t\t\tcommand: \`for p in $(grep -lazxFe\${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} /proc/[0-9]*/cmdline); do kill -KILL -- "-$(cut -d' ' -f5 "\\\${p%/*}/stat")"; for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done 2>/dev/null\`,
+\t\t\t\tabortSignal: startOpts.abortSignal
+\t\t\t});
+\t\t\tawait markBridgeStarting({
+`,
+  ],
+];
+const BRIDGE_FIXES: Record<string, [string, string][]> = {
+  "@ai-sdk/harness-deepagents": DEEPAGENTS_MEMORY_FIX,
+};
 const BRIDGE_ASSET = /new URL\("\.\/bridge\/([^"]+)", import\.meta\.url\)/g;
 
 interface PackageJson {
@@ -93,13 +109,14 @@ async function adapterPatch(name: string, version: string): Promise<string> {
       index,
       name === "@ai-sdk/harness-claude-code"
         ? applyFixes(source, CLAUDE_CODE_OUTPUT_FIX)
-        : embedBridgeAssets(source),
+        : embedBridgeAssets(applyFixes(source, LEFT_OVER_BRIDGE_FIX)),
     );
-    if (name === "@ai-sdk/harness-deepagents") {
+    const bridgeFixes = BRIDGE_FIXES[name];
+    if (bridgeFixes) {
       const bridge = join(pkg, "dist/bridge/index.mjs");
       await Bun.write(
         bridge,
-        applyFixes(await Bun.file(bridge).text(), DEEPAGENTS_MEMORY_FIX),
+        applyFixes(await Bun.file(bridge).text(), bridgeFixes),
       );
     }
     const diff = await $`git add -A && git diff --cached --full-index`
