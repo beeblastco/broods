@@ -45,23 +45,33 @@ const DEEPAGENTS_MEMORY_FIX: [string, string][] = [
 const LEFT_OVER_BRIDGE_FIX: [string, string][] = [
   [
     "command: `node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ",
-    `command: \`\${coords ? "" : \`for p in $(grep -lF -- \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} /proc/[0-9]*/cmdline); do { IFS= read -rd "" a; IFS= read -rd "" b; } <$p && [ "$a" = node ] && [ "$b" = \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} ] && kill -KILL -- "-$(cut -d' ' -f5 $(dirname $p)/stat)" && for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done 2>/dev/null; \`}node \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} --workdir `,
+    `command: \`\${coords ? "" : \`( for p in $(grep -lF -- \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} /proc/[0-9]*/cmdline); do { IFS= read -rd "" a; IFS= read -rd "" b; } <$p && [ "$a" = node ] && [ "$b" = \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} ] && kill -KILL -- "-$(cut -d' ' -f5 $(dirname $p)/stat)" && for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done ) 2>/dev/null; \`}node \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} --workdir `,
   ],
 ];
 // The bridge exits without its engine, which holds about 400 MB of the machine's memory. The abort
-// comes first: a command the engine runs has its own process group and would go on without it.
+// comes first: a command the engine runs has its own process group and would go on without it. The
+// signal also ends an engine that is still starting, or that would start after the stop.
 const OPENCODE_ENGINE_FIX: [string, string][] = [
   [
     "\tonStop: () => runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {}\n",
     "\tonDestroy: endRuntime,\n\tonStop: async () => {\n\t\tawait endRuntime();\n\t\treturn runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {};\n\t}\n",
   ],
   [
+    "const runtime = {\n",
+    "const engineStop = new AbortController();\nconst runtime = {\n",
+  ],
+  [
+    "\t\t\ttimeout: 3e4,\n",
+    "\t\t\ttimeout: 3e4,\n\t\t\tsignal: engineStop.signal,\n",
+  ],
+  [
     "function closeRuntime() {\n",
-    "async function endRuntime() {\n\tconst { client, sessionId } = runtime;\n\tif (client && sessionId) await Promise.race([legacySessionAbort({ client, sessionId }).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2e3))]);\n\tcloseRuntime();\n}\nfunction closeRuntime() {\n",
+    "async function endRuntime() {\n\tconst { client, sessionId } = runtime;\n\tif (client && sessionId) await Promise.race([legacySessionAbort({ client, sessionId }).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2e3))]);\n\tengineStop.abort();\n\tcloseRuntime();\n}\nfunction closeRuntime() {\n",
   ],
 ];
 // The run's stop signal killed the bridge before it could end that command and answer the stop. A
-// stop while the bridge starts, or one it does not answer, still ends it.
+// stop while the bridge starts, or one it does not answer, still ends it, and the wait after that
+// removes its files. A bridge whose engine is not up yet does not know the chat's id: core does.
 const OPENCODE_STOP_FIX: [string, string][] = [
   [
     "\t\t\t\tenv,\n\t\t\t\tabortSignal: startOpts.abortSignal\n\t\t\t});\n\t\t\tconst stderrTail = [];\n",
@@ -69,11 +79,15 @@ const OPENCODE_STOP_FIX: [string, string][] = [
   ],
   [
     "\t\t\t});\n\t\t}\n\t};\n}\nfunction validateBuiltinToolFiltering(",
-    "\t\t\t});\n\t\t\t} catch (error) {\n\t\t\t\tawait Promise.resolve(proc.kill()).catch(() => {});\n\t\t\t\tthrow error;\n\t\t\t}\n\t\t}\n\t};\n}\nfunction validateBuiltinToolFiltering(",
+    "\t\t\t});\n\t\t\t} catch (error) {\n\t\t\t\tawait Promise.resolve(proc.kill()).then(() => proc.wait()).catch(() => {});\n\t\t\t\tthrow error;\n\t\t\t}\n\t\t}\n\t};\n}\nfunction validateBuiltinToolFiltering(",
   ],
   [
     '\t\t\t\t\tchannel.send({ type: "stop" });\n\t\t\t\t} catch (err) {\n\t\t\t\t\tclearTimeout(timer);\n\t\t\t\t\tunsub();\n\t\t\t\t\treject(err);\n\t\t\t\t}\n\t\t\t});\n',
-    '\t\t\t\t\tchannel.send({ type: "stop" });\n\t\t\t\t} catch (err) {\n\t\t\t\t\tclearTimeout(timer);\n\t\t\t\t\tunsub();\n\t\t\t\t\treject(err);\n\t\t\t\t}\n\t\t\t}).catch(async (error) => {\n\t\t\t\tawait Promise.resolve(proc?.kill()).catch(() => {});\n\t\t\t\tchannel.close();\n\t\t\t\tthrow error;\n\t\t\t});\n',
+    '\t\t\t\t\tchannel.send({ type: "stop" });\n\t\t\t\t} catch (err) {\n\t\t\t\t\tclearTimeout(timer);\n\t\t\t\t\tunsub();\n\t\t\t\t\treject(err);\n\t\t\t\t}\n\t\t\t}).catch(async (error) => {\n\t\t\t\tawait Promise.resolve(proc?.kill()).then(() => proc?.wait()).catch(() => {});\n\t\t\t\tchannel.close();\n\t\t\t\tthrow error;\n\t\t\t});\n',
+  ],
+  [
+    '\t\t\t\t\t...data != null && typeof data === "object" && !Array.isArray(data) ? { ...data } : {},\n',
+    '\t\t\t\t\t...latestOpenCodeSessionId ? { openCodeSessionId: latestOpenCodeSessionId } : {},\n\t\t\t\t\t...data != null && typeof data === "object" && !Array.isArray(data) ? { ...data } : {},\n',
   ],
 ];
 const BRIDGE_FIXES: Record<string, [string, string][]> = {

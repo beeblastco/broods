@@ -3,17 +3,28 @@ import { createOpenCode } from "@ai-sdk/harness-opencode";
 import { describe, expect, it, mock } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { HarnessShellProcess } from "../src/harness/sandbox/harness-shell-process.ts";
 
 type Adapter = Pick<ReturnType<typeof createDeepAgents>, "doStart">;
 
 const AUTH = { ANTHROPIC_API_KEY: "test" };
 // Launched by the adapter it reports that; left over it prints its own pid and its engine's.
 const PROGRAM = `import { spawn } from "node:child_process";
-if (process.argv.includes("--workdir")) console.log("launched");
+if (process.argv.includes("--workdir")) console.log("launched", process.env.p);
 else console.log(process.pid, spawn("sleep", ["60"]).pid);`;
+// In place of OpenCode's own SDK: an engine that never comes up, and ends when the signal says so.
+const ENGINE_SDK = `import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+export const createOpencodeClient = () => ({});
+export const createOpencodeServer = ({ signal }) => new Promise((_, reject) => {
+  const engine = spawn("sleep", ["60"]);
+  signal?.addEventListener("abort", () => { engine.kill(); reject(signal.reason); });
+  writeFileSync(process.env.HOME + "/engine", String(engine.pid));
+});`;
 
 // The patched adapters against real processes.
 // skip: needs setsid and /proc, which macOS does not have.
@@ -56,14 +67,14 @@ describe.skipIf(!Bun.which("setsid")).each<[string, () => Adapter]>([
           writeTextFile: async (): Promise<void> => {},
           run: ({ command }: { command: string }) => runShell(command, home),
           spawn: async ({ command }: { command: string }): Promise<never> => {
-            launched = (await runShell(command, home)).stdout;
+            launched = (await runShell(command, home, { p: "kept" })).stdout;
             throw new Error("far enough");
           },
         },
       } as never);
 
       await expect(launch).rejects.toThrow("far enough");
-      expect(launched).toContain("launched");
+      expect(launched).toContain("launched kept");
       // The engine gets the same signal but nothing waits for it.
       for (let i = 0; !hasAddress && i < 40; i++) {
         if (!bridgePids.some(isRunning)) break;
@@ -82,19 +93,135 @@ describe.skipIf(!Bun.which("setsid")).each<[string, () => Adapter]>([
   });
 });
 
+// skip: needs setsid and /proc, which macOS does not have.
+describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
+  it.each([
+    ["while its engine starts", true],
+    ["before any turn", false],
+  ])("%s keeps the chat and leaves no process", async (_what, hasTurn) => {
+    const home = await mkdtemp(join(tmpdir(), "stopped-bridge-"));
+    const modules = `${home}/.ai-sdk-harness/.harness-bootstrap/opencode/node_modules`;
+    const adapter = Bun.resolveSync(
+      "@ai-sdk/harness-opencode",
+      import.meta.dir,
+    );
+    const port = await freePort();
+    let bridge: HarnessShellProcess | undefined;
+    let engine = 0;
+    try {
+      await Promise.all([
+        Bun.write(
+          `${modules}/../bridge.mjs`,
+          Bun.file(join(dirname(adapter), "bridge/index.mjs")),
+        ),
+        Bun.write(
+          `${modules}/@opencode-ai/sdk/package.json`,
+          '{"type":"module","exports":{"./v2":"./v2.js"}}',
+        ),
+        Bun.write(`${modules}/@opencode-ai/sdk/v2.js`, ENGINE_SDK),
+        Bun.write(
+          `${modules}/@vscode/ripgrep/index.js`,
+          'exports.rgPath = "rg";',
+        ),
+      ]);
+      const utils = Bun.resolveSync("@ai-sdk/harness/utils", dirname(adapter));
+      await symlink(
+        dirname(Bun.resolveSync("ws/package.json", dirname(utils))),
+        `${modules}/ws`,
+      );
+      const session = await createOpenCode({
+        provider: "anthropic",
+        auth: AUTH,
+      }).doStart({
+        sessionId: "session-1",
+        sessionWorkDir: `${home}/work`,
+        resumeFrom: {
+          type: "resume-session",
+          harnessId: "opencode",
+          specificationVersion: "harness-v1",
+          data: { openCodeSessionId: "ses_1" },
+        },
+        sandboxSession: {
+          id: "machine-1",
+          ports: [port],
+          getPortEndpoint: async () => ({ url: `ws://127.0.0.1:${port}` }),
+          readTextFile: async () => null,
+          writeTextFile: async ({
+            path,
+            content,
+          }: {
+            path: string;
+            content: string;
+          }) => Bun.write(path, content),
+          run: ({ command }: { command: string }) => runShell(command, home),
+          spawn: async ({
+            command,
+            env,
+          }: {
+            command: string;
+            env: Record<string, string>;
+          }) => {
+            bridge = await HarnessShellProcess.start({
+              command: command,
+              env: env,
+              executor: {
+                exec: (line, options) => runShell(line, home, options?.env),
+              },
+              workingDirectory: home,
+            });
+
+            return bridge;
+          },
+        },
+      } as never);
+      if (hasTurn) {
+        const turn = await session.doPromptTurn({
+          emit: (): void => {},
+          prompt: "go",
+          skills: [],
+        } as never);
+        void Promise.resolve(turn.done).catch((): void => {});
+        while (engine === 0) {
+          engine = Number(
+            await Bun.file(`${home}/engine`)
+              .text()
+              .catch(() => 0),
+          );
+          await Bun.sleep(20);
+        }
+        expect(isRunning(engine)).toBe(true);
+      }
+
+      const { data } = await session.doStop();
+
+      expect(data).toMatchObject({ openCodeSessionId: "ses_1" });
+      expect(engine > 0 && isRunning(engine)).toBe(false);
+    } finally {
+      await bridge?.kill();
+      if (engine > 0 && isRunning(engine)) process.kill(engine, "SIGKILL");
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});
+
 it("ends an opencode bridge that is stopped before core is connected", async () => {
   const stop = new AbortController();
-  const kill = mock(async (): Promise<void> => {});
-  const spawn = mock(async (_options: { abortSignal?: AbortSignal }) => {
-    setTimeout(() => stop.abort(new Error("stopped")), 50);
-
-    return {
-      stdout: new Response('{"type":"bridge-ready","port":4321}\n').body,
-      stderr: new ReadableStream(),
-      wait: () => new Promise(() => {}),
-      kill: kill,
-    };
+  const connected = Promise.withResolvers<void>();
+  // Takes the connection and never answers it.
+  const silent = createServer((): void => connected.resolve());
+  await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  const { port } = silent.address() as { port: number };
+  const ended = Promise.withResolvers<{ exitCode: number }>();
+  const kill = mock(async (): Promise<void> => {
+    ended.resolve({ exitCode: 143 });
   });
+  const wait = mock(() => ended.promise);
+  const spawn = mock(async (_options: { abortSignal?: AbortSignal }) => ({
+    stdout: new Response('{"type":"bridge-ready","port":4321}\n').body,
+    stderr: new ReadableStream(),
+    wait: wait,
+    kill: kill,
+  }));
   const launch = createOpenCode({ provider: "anthropic", auth: AUTH }).doStart({
     sessionId: "session-1",
     sessionWorkDir: "/work",
@@ -102,18 +229,25 @@ it("ends an opencode bridge that is stopped before core is connected", async () 
     sandboxSession: {
       id: "machine-1",
       ports: [4321],
-      getPortEndpoint: async () => ({ url: "ws://127.0.0.1:1" }),
+      getPortEndpoint: async () => ({ url: `ws://127.0.0.1:${port}` }),
       readTextFile: async () => null,
       writeTextFile: async (): Promise<void> => {},
       run: async () => ({ exitCode: 0, stdout: "/home/user", stderr: "" }),
       spawn: spawn,
     },
   } as never);
+  void connected.promise.then(() => {
+    wait.mockClear();
+    stop.abort(new Error("stopped by the user"));
+  });
 
-  await expect(launch).rejects.toThrow();
+  await expect(launch).rejects.toThrow("stopped by the user");
   expect(kill).toHaveBeenCalledTimes(1);
+  // Only a wait removes the files of a process.
+  expect(wait).toHaveBeenCalledTimes(1);
   // With the signal, a stop later in the turn would kill the bridge before it can save.
   expect(spawn.mock.calls[0]?.[0].abortSignal).toBeUndefined();
+  silent.close();
 });
 
 type LeftOver = Bun.Subprocess<"pipe", "pipe", "inherit">;
@@ -131,6 +265,15 @@ async function firstPids(left: LeftOver): Promise<number[]> {
   const { value } = await left.stdout.getReader().read();
 
   return new TextDecoder().decode(value).split(" ").map(Number);
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as { port: number };
+  await new Promise((resolve) => server.close(resolve));
+
+  return port;
 }
 
 /** A process that ended but is not reaped yet has no command line any more. */
@@ -163,9 +306,10 @@ function rowOf(type: string): object {
 async function runShell(
   command: string,
   home: string,
+  env?: Record<string, string>,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const shell = Bun.spawn(["bash", "-c", command], {
-    env: { ...process.env, HOME: home },
+    env: { ...process.env, ...env, HOME: home },
     stdout: "pipe",
     stderr: "pipe",
   });
