@@ -212,10 +212,8 @@ test("a stage ticket rejects a mismatched scope and still resolves shared or suf
     arguments: { action: "ask", agent: "helper", prompt: "Hi" },
   });
   expect(wrongOpaque.isError).toBe(true);
-  expect(resultText(wrongOpaque)).toContain("Stage ticket is for");
-  expect(prod.asked.map(({ name }): string | undefined => name)).toEqual([
-    "list_agents",
-  ]);
+  expect(resultText(wrongOpaque)).toContain("Invalid stage ticket");
+  expect(prod.asked).toEqual([]);
   await openClient?.close();
   await openPlane?.stop(true);
 
@@ -273,6 +271,18 @@ test("a stage ticket rejects a mismatched scope and still resolves shared or suf
     }),
     scope: { project: "my-app-1", stage: "development" },
   });
+  for (const input of [
+    { action: "stop", runId: "run_1" },
+    { action: "continue", runId: "run_1" },
+    { action: "ask", agent: "helper", prompt: "Hi" },
+  ]) {
+    const result = await suffixedClient.callTool({
+      name: "agent-run",
+      arguments: { ...input, project: "my-app" },
+    });
+    expect(resultText(result)).toContain("Stage ticket is for my-app-1");
+    expect(suffixed.asked).toEqual([]);
+  }
   expect(
     resultText(
       await suffixedClient.callTool({

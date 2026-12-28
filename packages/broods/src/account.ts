@@ -30,7 +30,7 @@ import {
   traceSteps,
   type TraceStep,
 } from "./observability-read.ts";
-import { assertStageTicketStage, type RunSession } from "./agent-runs.ts";
+import { assertStageTicketScope, type RunSession } from "./agent-runs.ts";
 import type { Cron, CronRun, Dream, Skill } from "./types.ts";
 import type {
   Connection,
@@ -763,7 +763,7 @@ export class BroodsAccountClient {
   async openRunSession(scope: StageScope): Promise<RunSession> {
     const reach = { baseUrl: this.baseUrl, fetch: this.fetchImpl };
     if (!this.bearerToken.startsWith(LOGIN_TOKEN_PREFIX)) {
-      assertStageTicketStage(this.bearerToken, scope);
+      assertStageTicketScope(this.bearerToken, scope);
 
       return { ...reach, apiKey: this.bearerToken };
     }

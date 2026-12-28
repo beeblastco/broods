@@ -66,9 +66,14 @@ export async function continueRun(
   });
 }
 
-export function assertStageTicketStage(token: string, scope: StageScope): void {
+export function assertStageTicketScope(token: string, scope: StageScope): void {
+  if (!token.startsWith(STAGE_TICKET_PREFIX)) return;
   const ticket = decodeStageTicketScope(token);
-  if (ticket && !sameLabel(ticket.stageSlug, scope.stage)) {
+  if (!ticket) throw new Error("Invalid stage ticket");
+  if (
+    !sameLabel(ticket.projectSlug, scope.project) ||
+    !sameLabel(ticket.stageSlug, scope.stage)
+  ) {
     throw new Error(
       `Stage ticket is for ${ticket.projectSlug} (${ticket.stageSlug}), not project ${scope.project} (stage ${scope.stage}).`,
     );
@@ -157,7 +162,6 @@ function slugOf(name: string): string {
 function decodeStageTicketScope(
   token: string,
 ): { projectSlug: string; stageSlug: string } | null {
-  if (!token.startsWith(STAGE_TICKET_PREFIX)) return null;
   const [payload, signature, ...rest] = token
     .slice(STAGE_TICKET_PREFIX.length)
     .split(".");
@@ -186,60 +190,16 @@ function decodeStageTicketScope(
   }
 }
 
-function assertTicketMatchesScope(
-  agents: readonly ListedAgent[],
-  ticket: { projectSlug: string; stageSlug: string } | null,
-  scope: StageScope,
-): void {
-  const labeled = agents.filter(
-    ({ project, stage }): boolean =>
-      project !== undefined || stage !== undefined,
-  );
-  // An opaque test ticket with only unlabeled shared agents carries no scope to disagree with.
-  if (ticket === null && labeled.length === 0) return;
-  const projectMatches =
-    (ticket !== null && sameLabel(ticket.projectSlug, scope.project)) ||
-    (labeled.length > 0 &&
-      labeled.every(
-        ({ project }): boolean =>
-          project === undefined || sameLabel(project, scope.project),
-      ));
-  const stageMatches =
-    (ticket !== null && sameLabel(ticket.stageSlug, scope.stage)) ||
-    (labeled.length > 0 &&
-      labeled.every(
-        ({ stage }): boolean =>
-          stage === undefined || sameLabel(stage, scope.stage),
-      ));
-  if (projectMatches && stageMatches) return;
-  const actual = ticket
-    ? `${ticket.projectSlug} (${ticket.stageSlug})`
-    : `${labeled[0]?.project ?? "unknown"} (${labeled[0]?.stage ?? "unknown"})`;
-
-  throw new Error(
-    `Stage ticket is for ${actual}, not project ${scope.project} (stage ${scope.stage}).`,
-  );
-}
-
 // An id is taken as it is; a name only from the asked stage, never the same name elsewhere.
 async function stageAgentId(
   session: RunSession,
   scope: StageScope,
   wanted: string,
 ): Promise<string> {
-  const ticket = decodeStageTicketScope(session.apiKey);
-  if (ticket && !sameLabel(ticket.stageSlug, scope.stage)) {
-    throw new Error(
-      `Stage ticket is for ${ticket.projectSlug} (${ticket.stageSlug}), not project ${scope.project} (stage ${scope.stage}).`,
-    );
-  }
   const listed = await callRunTool(session, "list_agents", {});
   // With no agent to list, core answers a sentence.
   if (!listed.startsWith("{")) throw new Error(listed);
   const { agents } = JSON.parse(listed) as { agents: ListedAgent[] };
-  if (session.apiKey.startsWith(STAGE_TICKET_PREFIX)) {
-    assertTicketMatchesScope(agents, ticket, scope);
-  }
   if (agents.some(({ id }): boolean => id === wanted)) return wanted;
   // A ticket lists its own stage only, and an agent that several stages share has no stage there.
   const here = session.apiKey.startsWith(STAGE_TICKET_PREFIX)
