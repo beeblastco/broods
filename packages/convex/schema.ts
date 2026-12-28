@@ -1592,9 +1592,9 @@ export const usagePoolsFields = {
   ownerAuthId: v.string(),
   month: v.string(),
   ...usageQuantityFields,
-  // Hours and GB past what Pro includes, counted only on writes made while the owner was on
-  // Pro: use made on Hobby is never billed, also after an upgrade.
-  proExtra: v.optional(resourceAmountsValidator),
+  // The part of the usage written while the owner was on Pro. Only that part is measured
+  // against what Pro includes, so use made on Hobby is never billed and never uses it up.
+  proUsage: v.optional(usageQuantitiesValidator),
   storageGb: v.optional(v.number()),
   warnedAt: v.optional(v.number()),
   updatedAt: v.number(),

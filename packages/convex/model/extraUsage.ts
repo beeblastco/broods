@@ -41,7 +41,7 @@ export function chargesExtraUsage(month: string): boolean {
   return first !== null && month >= first;
 }
 
-/** Hours and GB of a month's usage past what Pro includes. */
+/** Hours and GB of usage past what Pro includes in that month. */
 export function overIncluded(
   usage: UsageQuantities,
   month: string,

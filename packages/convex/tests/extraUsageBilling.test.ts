@@ -542,14 +542,18 @@ test("an owner who leaves Pro mid-month is charged for the extra so far, and not
   expect(stripe.created).toHaveLength(1);
 });
 
-test("an owner who upgrades mid-month pays only for what passes Pro's included amounts", async () => {
+test("use made on Hobby does not count against what Pro includes after an upgrade", async () => {
   const t = await billingTest();
   const { accountId, orgId } = await seedOrg(t, PAYER, "free", "A");
   await recordAt(t, FEB_10, accountId, { egressGb: 10 });
   await upgrade(t, orgId);
   await recordAt(t, FEB_20, accountId, { egressGb: INCLUDED_EGRESS });
-
+  await sweepAt(t, FEB_20);
   await sweepAt(t, MAR_2);
+  expect(await charges(t)).toEqual([]);
+
+  await recordAt(t, MAR_2, accountId, { egressGb: INCLUDED_EGRESS + 10 });
+  await sweepAt(t, MAR_2 + 31 * 24 * 60 * 60 * 1000);
 
   expect((await charges(t)).map(centsOf)).toEqual([100]);
 });
@@ -574,7 +578,7 @@ test("after an upgrade only use made on Pro is billed, however far over the Hobb
   await sweepAt(t, FEB_10);
   expect(await charges(t)).toEqual([]);
 
-  await recordAt(t, FEB_20, accountId, { egressGb: 15 });
+  await recordAt(t, FEB_20, accountId, { egressGb: INCLUDED_EGRESS + 15 });
   await sweepAt(t, MAR_2);
 
   expect((await charges(t)).map(centsOf)).toEqual([150]);
@@ -599,6 +603,37 @@ test("Pro, then Hobby, then Pro again in one month bills each Pro stretch and no
   await sweepAt(t, MAR_2);
 
   expect((await charges(t)).map(centsOf)).toEqual([150, 200]);
+});
+
+test("use on Pro inside the included amount stays free when Hobby use follows and the owner comes back", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_2, accountId, { egressGb: INCLUDED_EGRESS - 5 });
+  await leavePro(t, FEB_10);
+  await recordAt(t, FEB_10, accountId, { egressGb: 50 });
+  await filePlan(t, "sub_again", "cus_again", "active");
+  await t.run(async (ctx) => await syncUserPlan(ctx, PAYER));
+
+  await sweepAt(t, FEB_20);
+  await sweepAt(t, MAR_2);
+
+  expect(await charges(t)).toEqual([]);
+});
+
+test("an owner who comes back to Pro pays only for the Pro use past the included amount", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_2, accountId, { egressGb: INCLUDED_EGRESS + 10 });
+  await leavePro(t, FEB_10);
+  expect((await charges(t)).map(centsOf)).toEqual([100]);
+
+  await recordAt(t, FEB_10, accountId, { egressGb: 50 });
+  await filePlan(t, "sub_again", "cus_again", "active");
+  await t.run(async (ctx) => await syncUserPlan(ctx, PAYER));
+  await recordAt(t, FEB_20, accountId, { egressGb: 5 });
+  await sweepAt(t, MAR_2);
+
+  expect((await charges(t)).map(centsOf)).toEqual([100, 50]);
 });
 
 test("deleting the owner opens the charge for unbilled extra before the totals are deleted", async () => {
@@ -1092,6 +1127,14 @@ async function filePlan(
       plan,
     );
   });
+}
+
+// No paid subscription is on file, which is what a cancellation leaves.
+async function leavePro(t: T, now: number): Promise<void> {
+  vi.useFakeTimers({ now: now });
+  await t.run(async (ctx) => await syncUserPlan(ctx, PAYER));
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
 }
 
 async function ownerRow(

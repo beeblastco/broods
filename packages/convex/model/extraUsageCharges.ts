@@ -11,6 +11,7 @@ import {
   extraUsageState,
   firstChargedMonth,
   NO_EXTRA_USAGE,
+  overIncluded,
   sumCents,
   unbilledCents,
 } from "./extraUsage";
@@ -162,7 +163,7 @@ export function previousMonth(month: string): string {
     .slice(0, 7);
 }
 
-// What was used past Pro's included amounts while on Pro, whether or not the month is charged.
+// The use made on Pro past what Pro includes, whether or not the month is charged.
 async function monthExtra(
   ctx: QueryCtx,
   ownerAuthId: string,
@@ -174,7 +175,9 @@ async function monthExtra(
       q.eq("ownerAuthId", ownerAuthId).eq("month", month),
     )
     .unique();
-  const quantities = pool?.proExtra ?? NO_EXTRA_USAGE;
+  const quantities = pool?.proUsage
+    ? overIncluded(pool.proUsage, month)
+    : NO_EXTRA_USAGE;
   const charges = await ctx.db
     .query("extraUsageCharges")
     .withIndex("by_ownerAuthId_and_month", (q) =>
