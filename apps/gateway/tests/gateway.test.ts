@@ -2929,6 +2929,7 @@ test("an unsubscribe cancels the traces backfill still streaming for it", async 
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 100 }),
       idleNats,
     );
+    await waitForCondition(() => lookups > 0);
     await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "unsubscribe", stream: "traces" }),
@@ -3334,63 +3335,90 @@ test("a running task stops waiting for room as soon as its list is replaced", as
   expect(looks).toBe(0);
 });
 
-test("a list closed halfway through the running tasks and the replay goes on where it was", async () => {
-  const task = (traceId: string): Partial<ObservabilitySpanRow> => ({
-    traceId: traceId,
-    spanId: traceId,
-    kind: "task",
-    status: "running",
-  });
+test("a list closed after any frame goes on where it was, and gets each row of the replay once", async () => {
   const key = cursorKey("secret", TEST_SCOPE);
   const ids = ["r1", "r2", "r3", "r4"];
-  for (let closeAfter = 1; closeAfter <= 8; closeAfter += 1) {
-    const live = liveTraceStream(ids.map(task));
+  // The server counts only the rows a list does not have yet.
+  const stream = (waiting: number): (() => Promise<NatsConnection>) =>
+    liveTraceStream(
+      ids.map((id) => ({
+        traceId: id,
+        spanId: id,
+        kind: "task",
+        status: "running",
+      })),
+      waiting,
+    ).nats;
+  const replayed = ({ sent }: TracesClient): string[] =>
+    sent
+      .filter(({ type, seq }) => type === "span" && seq)
+      .map(({ entry }) => (entry as ObservabilitySpanRow).traceId);
+  // Four rows ahead, four of the replay, a trace and the closer.
+  for (let closeAfter = 1; closeAfter <= 10; closeAfter += 1) {
     const first = tracesClient({
       key: key,
       took: (): void => {
         if (first.seen.length === closeAfter) first.socket.close();
       },
     });
-    await first.subscribe(live.nats, { backfill: 1 });
-    await waitForCondition(() => first.seen.length >= closeAfter);
+    await first.subscribe(stream(ids.length), { backfill: 1 });
+    await waitForCondition(() => first.seen.length > closeAfter);
     // As the dashboard does: the last cursor it got, or the one of the start.
-    const cursor = first.sent
-      .slice(0, closeAfter + 1)
-      .findLast(({ seq }) => typeof seq === "string")?.seq;
+    const cursor = first.sent.findLast(
+      ({ seq }) => typeof seq === "string",
+    )?.seq;
+    const left = ids.slice(replayed(first).length);
     const next = tracesClient({ key: key });
-    await next.subscribe(live.nats, { afterSeq: cursor, backfill: 1 });
-    await waitForCondition(() => next.seen.includes("r4"));
-    const rows = [...first.sent.slice(0, closeAfter + 1), ...next.sent];
+    await next.subscribe(stream(left.length), {
+      afterSeq: cursor,
+      backfill: 1,
+    });
+    // With nothing left, the closer alone.
+    await waitForCondition(
+      () =>
+        next.seen.includes("closer") && replayed(next).at(-1) === left.at(-1),
+    );
 
-    expect(
-      rows
-        .filter(({ type, seq }) => type === "span" && seq)
-        .map(({ entry }) => (entry as ObservabilitySpanRow).traceId),
-    ).toEqual(ids);
+    expect(replayed(next)).toEqual(left);
   }
 });
 
-test("a replaced list whose lookups all fail stops asking Tempo", async () => {
-  let lookups = 0;
-  const search = tempoFetch(tempoSearchHits(36));
-  const client = tracesClient({
-    tempo: (async (input: RequestInfo | URL): Promise<Response> => {
-      if (requestUrl(input).includes("/api/search")) return search(input);
-      lookups += 1;
-      await Bun.sleep(5);
+test.each([
+  { during: "the search", held: "/api/search", lookups: 0 },
+  { during: "its first lookups", held: "/api/traces/", lookups: 12 },
+])(
+  "a list replaced during $during asks Tempo for no further trace",
+  async ({ held, lookups }) => {
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const hits = tempoSearchHits(36);
+    let looked = 0;
+    const client = tracesClient({
+      tempo: (async (input: RequestInfo | URL): Promise<Response> => {
+        const url = requestUrl(input);
+        if (url.includes("/api/traces/")) looked += 1;
+        if (url.includes(held)) {
+          reached.resolve();
+          await release.promise;
+        }
+        if (url.includes("/api/traces/"))
+          return new Response(null, { status: 503 });
 
-      return new Response(null, { status: 503 });
-    }) as typeof fetch,
-  });
-  const { nats } = liveTraceStream([], 0);
-  await client.subscribe(nats, { backfill: 36 });
-  await waitForCondition(() => lookups > 0);
-  await client.subscribe(nats, { backfill: 0 });
-  await Bun.sleep(100);
+        // The next list finds nothing.
+        return json({ traces: hits.splice(0) });
+      }) as typeof fetch,
+    });
+    const { nats } = liveTraceStream([], 0);
+    await client.subscribe(nats, { backfill: 36 });
+    await reached.promise;
+    await client.subscribe(nats, { backfill: 1 });
+    release.resolve();
+    await waitForCondition(() => client.seen.includes("closer"));
 
-  // The batch that was on its way, and none after it.
-  expect(lookups).toBe(12);
-});
+    expect(looked).toBe(lookups);
+    expect(client.seen).toEqual(["closer"]);
+  },
+);
 
 test("a running task that finds no room ahead of the replay does not stop the cursors", async () => {
   jest.useFakeTimers();

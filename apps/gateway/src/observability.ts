@@ -797,8 +797,8 @@ async function sendBackfill(
         agentId,
         range,
         dreams,
+        isReplaced,
       )) {
-        if (isReplaced()) return;
         failures += chunk.failures;
         nextTo = chunk.nextTo ?? nextTo;
         const traces = new Map<string, ObservabilitySpanRow[]>();
@@ -977,6 +977,7 @@ export async function* fetchTempoBackfill(
   agentId?: string,
   range?: ObservabilityHistoryRange,
   dreams?: boolean,
+  isReplaced = (): boolean => false,
 ): AsyncGenerator<{
   rows: ObservabilitySpanRow[];
   failures: number;
@@ -1099,6 +1100,7 @@ export async function* fetchTempoBackfill(
     yield { rows: [], failures: 0, nextTo: page.nextTo };
   let tempoMs = Date.now() - askedAt;
   for (let at = 0; at < page.rows.length; at += TEMPO_BACKFILL_CHUNK) {
+    if (isReplaced()) return;
     if (range && tempoMs >= TEMPO_PAGE_BUDGET_MS)
       throw new DOMException("The operation timed out.", "TimeoutError");
     askedAt = Date.now();
