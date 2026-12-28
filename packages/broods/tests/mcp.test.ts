@@ -135,16 +135,25 @@ test("a login runs and stops an agent on a ticket for the asked stage", async ()
     name: "agent-run",
     arguments: { action: "ask", agent: "helper", prompt: "Hi" },
   });
-  expect(resultText(answer)).toBe('"Hello"');
-  const stopped = await client.callTool({
-    name: "agent-run",
-    arguments: { action: "stop", runId: "run_1" },
-  });
-  expect(resultText(stopped)).toBe('{"runId":"run_1","status":"working"}');
-  expect(asked.map(({ method }): string => method)).toEqual([
-    "tools/call",
-    "tasks/cancel",
-    "tasks/get",
+  expect(resultText(answer)).toBe("Hello");
+  for (const target of [
+    { runId: "run_1" },
+    { agent: "agent_development", eventId: "acct:slack:evt-1" },
+  ])
+    expect(
+      resultText(
+        await client.callTool({
+          name: "agent-run",
+          arguments: { action: "stop", ...target },
+        }),
+      ),
+    ).toBe('{"runId":"run_1","stopping":false,"status":"queued"}');
+  expect(
+    asked.slice(1).map(({ args, name }): unknown[] => [name, args]),
+  ).toEqual([
+    ["ask_agent", { agent: "agent_development", prompt: "Hi" }],
+    ["stop", { runId: "run_1" }],
+    ["stop", { agentId: "agent_development", eventId: "acct:slack:evt-1" }],
   ]);
   expect(new Set(asked.map(({ token }): string => token))).toEqual(
     new Set(["Bearer bdts_ticket"]),
@@ -158,7 +167,7 @@ test("a key runs the named agent of the asked stage, never the same name elsewhe
       baseUrl: baseUrl,
       sessionToken: "bsts_role",
     }),
-    scope: { project: "app" },
+    scope: { project: "my-app" },
   });
   const ask = async (agent: string, stage: string): Promise<string> =>
     resultText(
@@ -175,6 +184,27 @@ test("a key runs the named agent of the asked stage, never the same name elsewhe
   });
   expect(await ask("helper", "staging")).toContain("No agent helper");
   expect(asked.at(-1)?.name).toBe("list_agents");
+});
+
+test("agent-run says which argument an action misses, before it opens a session", async (): Promise<void> => {
+  const { asked, baseUrl } = runPlane();
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: baseUrl,
+      sessionToken: "bcli_test",
+    }),
+    scope: { project: "app", stage: "development" },
+  });
+
+  for (const [args, message] of [
+    [{ action: "ask", agent: "helper" }, "ask needs agent and prompt"],
+    [{ action: "continue" }, "continue needs the runId"],
+    [{ action: "stop", agent: "helper" }, "stop needs a runId"],
+  ] as const)
+    expect(
+      resultText(await client.callTool({ name: "agent-run", arguments: args })),
+    ).toContain(message);
+  expect(asked).toEqual([]);
 });
 
 test("audit answers to the shell's credential, so a role's policy still bounds it beside a login", async (): Promise<void> => {
@@ -337,12 +367,7 @@ async function connect(
 
 /** A Broods server with one agent named helper in two stages; records what `/mcp` was asked. */
 function runPlane(): {
-  asked: Array<{
-    method: string;
-    name?: string;
-    args?: unknown;
-    token: string;
-  }>;
+  asked: Array<{ name?: string; args?: unknown; token: string }>;
   baseUrl: string;
 } {
   const asked: ReturnType<typeof runPlane>["asked"] = [];
@@ -350,7 +375,7 @@ function runPlane(): {
     (stage): Record<string, string> => ({
       id: `agent_${stage}`,
       name: "helper",
-      project: "app",
+      project: "My App",
       stage: stage,
     }),
   );
@@ -358,30 +383,34 @@ function runPlane(): {
     port: 0,
     fetch: async (request): Promise<Response> => {
       const { pathname } = new URL(request.url);
+      const token = request.headers.get("authorization") ?? "";
       if (pathname === "/v1/account/stage-session")
         return Response.json({ token: "bdts_ticket" });
-      const { method, params } = (await request.json()) as {
-        method: string;
+      const body = (await request.json()) as {
         params: { name?: string; arguments?: unknown };
       };
-      asked.push({
-        method: method,
-        name: params.name,
-        args: params.arguments,
-        token: request.headers.get("authorization") ?? "",
-      });
+      if (pathname === "/v1/runs/stop") {
+        asked.push({ name: "stop", args: body, token: token });
+
+        return Response.json({
+          runId: "run_1",
+          stopping: false,
+          status: "queued",
+        });
+      }
+      const { params } = body;
+      asked.push({ name: params.name, args: params.arguments, token: token });
       const text =
         params.name === "list_agents"
-          ? JSON.stringify({ agents: agents })
+          ? JSON.stringify({
+              agents: token === "Bearer bdts_ticket" ? agents.slice(1) : agents,
+            })
           : "Hello";
 
       return Response.json({
         jsonrpc: "2.0",
         id: 1,
-        result:
-          method === "tools/call"
-            ? { content: [{ type: "text", text: text }] }
-            : { status: "working" },
+        result: { content: [{ type: "text", text: text }] },
       });
     },
   });

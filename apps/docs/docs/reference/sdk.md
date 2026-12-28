@@ -90,6 +90,7 @@ Never call `signUserToken` in a browser: the signing secret speaks for every use
 | `answer(agent, { conversationKey, answers })`  | `AnswersAccepted`                 | Answers an `awaiting_input` run's prompts; the run resumes in the background |
 | `getAsyncStatus(runOrUrl)`                     | `AsyncStatus`                     | One status snapshot. `{ status: "not_found" }` on 404                        |
 | `waitForAsyncStatus(runOrUrl, options)`        | `AsyncStatus`                     | Polls until a settled status or timeout                                      |
+| `stopRun({ runId })`                           | `{ runId, stopping, status }`     | Stops a run at its next model step. Also takes `{ agentId, eventId }`        |
 | `agent(ref)`                                   | `AgentHandle`                     | Binds `run`, `stream`, `runAsync`, `continue`, `answer` to one agent         |
 | `channelWebhookUrl(ref)`                       | `string`                          | Webhook URL for a generated channel reference                                |
 | `accountWebhookUrl(accountId, type)`           | `string`                          | Production webhook URL for a channel type                                    |
@@ -350,7 +351,7 @@ The entry point has no dependencies and uses plain `fetch`, so it runs in Convex
 | Policies      | `listPolicies`, `createPolicy`, `getPolicy`, `updatePolicy`, `deletePolicy`                                                                                                       |
 | Machines      | `listMachines`, `registerMachine`, `setMachineAgents`, `revokeMachine`                                                                                                            |
 | Roles         | `listRoles`, `createRole`, `getRole`, `updateRole`, `deleteRole`                                                                                                                  |
-| Logs and runs | `readLogPage`, `readLogs`, `listRuns`, `readTrace`, `askAgent`, `continueRun`, `stopRun`, `openObservabilitySession`. See [Logs and runs](#logs-and-runs)                         |
+| Logs and runs | `readLogPage`, `readLogs`, `listRuns`, `readTrace`, `openRunSession`, `openObservabilitySession`. See [Logs and runs](#logs-and-runs)                                             |
 | Usage         | `readUsage`, `readResourceUsage`, `readBill`. See [Usage, cost and audit](#usage-cost-and-audit)                                                                                  |
 | Audit         | `readAudit`, `audit.list`, `audit.verify`, `audit.getSink`, `audit.setSink`, `audit.deleteSink`                                                                                   |
 | Channels      | `listChannels`, `createChannel`, `getChannel`, `updateChannel`, `deleteChannel`                                                                                                   |
@@ -390,18 +391,24 @@ See [Security](../guides/security.md) for roles and sessions, and the [API refer
 
 These methods only accept a `broods login` token whose user may read the stage's runs. Pass it as `sessionToken`; the CLI stores it in `~/.broods/config.json`. An account key or role session gets a `403`. They read over a WebSocket and need Node or Bun, not an edge runtime. `scope` is `{ project, stage }`.
 
-| Method                                                | Returns                                 | What it does                                                                                                                   |
-| ----------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `readLogPage(scope, options)`                         | `{ logs, range, nextTo?, incomplete? }` | One page of log lines. `range` is required; also `level`, `limit`, `sandboxId` and `allSandboxes` (what background jobs print) |
-| `readLogs(scope, options)`                            | `LogLine[]`                             | The newest lines, with the same options and `range` optional. Throws when the read fails                                       |
-| `listRuns(scope, options)`                            | `{ runs, nextTo?, incomplete? }`        | Runs, newest first, with status, duration, tokens and trace id. Takes `range`, `limit`, `agentId` and `status`                 |
-| `readTrace(scope, traceId, { reveal })`               | `TraceStep[]`                           | One run's model steps and tool calls in order                                                                                  |
-| `askAgent(scope, { agent, prompt, conversationId? })` | `string`                                | Runs an agent by name or id and waits up to 50 seconds for its answer. A longer run answers with its run id                    |
-| `continueRun(scope, runId, answers?)`                 | `string`                                | Waits up to 50 seconds more, or answers what the run asked                                                                     |
-| `stopRun(scope, runId)`                               | `{ runId, status }`                     | Stops a run at its next model step. `working` until then                                                                       |
-| `openObservabilitySession(project, stage)`            | Base URL, credential and scope          | The short-lived read-only ticket the methods above open for themselves                                                         |
+| Method                                     | Returns                                 | What it does                                                                                                                   |
+| ------------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `readLogPage(scope, options)`              | `{ logs, range, nextTo?, incomplete? }` | One page of log lines. `range` is required; also `level`, `limit`, `sandboxId` and `allSandboxes` (what background jobs print) |
+| `readLogs(scope, options)`                 | `LogLine[]`                             | The newest lines, with the same options and `range` optional. Throws when the read fails                                       |
+| `listRuns(scope, options)`                 | `{ runs, nextTo?, incomplete? }`        | Runs, newest first, with status, duration, tokens and trace id. Takes `range`, `limit`, `agentId` and `status`                 |
+| `readTrace(scope, traceId, { reveal })`    | `TraceStep[]`                           | One run's model steps and tool calls in order                                                                                  |
+| `openObservabilitySession(project, stage)` | Base URL, credential and scope          | The short-lived read-only ticket the methods above open for themselves                                                         |
 
-`askAgent`, `continueRun` and `stopRun` also take an account key, or a role session pinned to the stage with `runs:write`.
+`openRunSession(scope)` is the one to run agents with: it returns the options a `BroodsClient` takes for that stage. A login gets a short-lived ticket. An account key or role session is used as it is. Each run in `listRuns` has the `agentId` and `eventId` that stop it, whatever started it:
+
+```ts
+import { BroodsClient } from "broods";
+
+const client = new BroodsClient(await account.openRunSession(scope));
+const { stopping, status } = await client.stopRun({ agentId, eventId });
+```
+
+`stopping: false` means nothing was stopped: `status` says the run had finished, waits on input, or is still queued and will run.
 
 `level` defaults to `INFO`. `limit` defaults to 50 log lines or 20 runs. `reveal: true` opens the content of [sensitive tools](../guides/observability.md#sensitive-tools) when the login may see it, and writes an audit row per step.
 
@@ -468,7 +475,7 @@ for (const row of resources?.rows ?? []) {
 
 ## MCP tools on your own server
 
-`registerBroodsTools(server, client, scope, login)` from `broods/mcp` adds the config, usage, log and run tools of [`broods mcp`](cli.md) to an MCP server you run. It needs `@modelcontextprotocol/server` in your project. The tools act with the client's credential, so give it a role session with only the rights they need.
+`registerBroodsTools(server, client, scope, login)` from `broods/mcp` adds the config, usage, log and run tools of [`broods mcp`](cli.md) to an MCP server you run. It needs `@modelcontextprotocol/server` in your project. The tools act with the client's credential, so give it a role session with only the rights they need. `agent-run` starts real runs, which spend the agent's own model key, for any credential with `runs:write`.
 
 ```ts
 import { McpServer } from "@modelcontextprotocol/server";

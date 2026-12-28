@@ -60,25 +60,9 @@ const CREDENTIALS: Record<string, AuthContext> = {
     projectSlug: "demo",
     stageSlug: "dev",
   },
-  readOnly: {
-    kind: "deployment",
-    account: ACCOUNT,
-    endpointId: "env_1",
-    projectSlug: "demo",
-    stageSlug: "dev",
-    stageTicket: {
-      projectId: "proj_1",
-      stageId: "stage_1",
-      sandboxWrite: false,
-      readOnly: true,
-      admin: false,
-      expiresAt: 1_900_000_000_000,
-    },
-  },
 };
 const TASKS = { extensions: { [TASKS_EXTENSION_ID_V2]: {} } };
 type StorageStubs = { [Store in keyof Storage]?: Partial<Storage[Store]> };
-const stops: unknown[] = [];
 const approvalReplies = new Map<string, string>();
 await mock.module("../src/shared/auth.ts", () => ({
   ...authModule,
@@ -100,11 +84,6 @@ await mock.module("../src/shared/convex/runtime.ts", () => ({
 
       return runId ? { runId: runId } : null;
     },
-    mutate: async (name: string, args: unknown): Promise<unknown> => {
-      stops.push([name, args]);
-
-      return { stopped: true, queuedCount: 0 };
-    },
   },
 }));
 
@@ -125,7 +104,6 @@ beforeEach((): void => {
 });
 
 afterEach((): void => {
-  stops.length = 0;
   approvalReplies.clear();
   setStorageForTests(null);
 });
@@ -772,42 +750,45 @@ describe("handleMcpRequest", () => {
     expect(error?.code).toBe(-32603);
   });
 
-  it("stops the task's conversation on cancel", async () => {
-    await rpc(
-      mcpRequest("tasks/cancel", { taskId: "run_1" }),
-      replayOf({ run_1: run({ runId: "run_1", conversationKey: "mcp-1" }) }),
-    );
+  it("cancels through the stop route, with the caller's credential", async () => {
+    const replay = replayOf({ run_1: run({ runId: "run_1" }) });
+    await rpc(mcpRequest("tasks/cancel", { taskId: "run_1" }), replay);
 
-    expect(stops).toEqual([
-      [
-        "stopIngressOwner",
-        {
-          accountId: "acct_1",
-          agentId: "agent_1",
-          conversationKey: "acct:acct_1:agent:agent_1:api:mcp-1",
-          expectedOwnerEventId: "acct:acct_1:agent:agent_1:api:mcp-1",
-        },
-      ],
+    expect(replay.posts).toMatchObject([
+      {
+        path: "/v1/runs/stop",
+        headers: { authorization: "Bearer account" },
+        body: '{"runId":"run_1"}',
+      },
     ]);
   });
 
-  it("stops nothing for a read-only stage session", async () => {
+  it("reports a refused cancel", async () => {
+    const { replay } = replayOf({ run_1: run({ runId: "run_1" }) });
     const { error } = await rpc(
-      mcpRequest("tasks/cancel", { taskId: "run_1" }, { token: "readOnly" }),
-      replayOf({ run_1: run({ runId: "run_1", conversationKey: "mcp-1" }) }),
+      mcpRequest("tasks/cancel", { taskId: "run_1" }),
+      {
+        posts: [],
+        replay: async (request): Promise<Response> =>
+          request.method === "GET"
+            ? await replay(request)
+            : Response.json(
+                { error: { message: "This session can only read" } },
+                { status: 403 },
+              ),
+      },
     );
 
     expect(error?.message).toContain("can only read");
-    expect(stops).toEqual([]);
   });
 
   it("stops nothing when the task already finished", async () => {
-    await rpc(
-      mcpRequest("tasks/cancel", { taskId: "run_1" }),
-      replayOf({ run_1: run({ runId: "run_1", status: "completed" }) }),
-    );
+    const replay = replayOf({
+      run_1: run({ runId: "run_1", status: "completed" }),
+    });
+    await rpc(mcpRequest("tasks/cancel", { taskId: "run_1" }), replay);
 
-    expect(stops).toEqual([]);
+    expect(replay.posts).toEqual([]);
   });
 
   it("answers an unknown task with invalid params", async () => {

@@ -2463,6 +2463,7 @@ function createHandlers(
     handleDirectRequest(event: DirectInboundEvent): Promise<ResponseShape>;
     handleAsyncRequest(event: AsyncDirectInboundEvent): Promise<ResponseShape>;
     handleStatusRequest(event: StatusInboundEvent): Promise<ResponseShape>;
+    handleStopRequest(event: StatusInboundEvent): Promise<ResponseShape>;
     handleChannelRequest(event: ChannelInboundEvent): Promise<void>;
   }> = {},
 ) {
@@ -2478,6 +2479,10 @@ function createHandlers(
     handleStatusRequest: overrides.handleStatusRequest
       ? async (event: StatusInboundEvent) =>
           responseFromShape(await overrides.handleStatusRequest!(event))
+      : undefined,
+    handleStopRequest: overrides.handleStopRequest
+      ? async (event: StatusInboundEvent) =>
+          responseFromShape(await overrides.handleStopRequest!(event))
       : undefined,
     handleChannelRequest: overrides.handleChannelRequest ?? (async () => {}),
   };
@@ -3020,6 +3025,162 @@ describe("run token (auth kind agent)", () => {
     });
   });
 });
+describe("POST /v1/runs/stop", () => {
+  afterEach((): void => {
+    setStorageForTests(null);
+  });
+
+  const CHANNEL_EVENT = "acct:acct_test:agent:agent_test:slack:evt-1";
+  const DEPLOYMENT = {
+    kind: "deployment" as const,
+    account: TEST_ACCOUNT,
+    endpointId: "env-endpoint",
+    projectSlug: "demo",
+    stageSlug: "development",
+  };
+
+  // The answer to a stop, beside the runs it let through to the handler.
+  async function stop(
+    body: Record<string, unknown>,
+    auth: AuthContext,
+    conversationKey = "alpha",
+    stageSlug = "development",
+  ): Promise<{ statusCode: number; code?: string; stopped: string[] }> {
+    const handled: StatusInboundEvent[] = [];
+    const response = await routeIncomingEvent(
+      createEvent(
+        body,
+        { authorization: "Bearer any" },
+        { rawPath: "/v1/runs/stop", addDefaultAgentId: false },
+      ),
+      createHandlers({ handleStopRequest: capture(handled, 200, "{}") }),
+      {
+        authResolver: async (): Promise<AuthContext> => auth,
+        ingressStatusLoader: async ({ runId }) =>
+          ingressStatus("evt-1", conversationKey, TEST_AGENT.agentId, runId),
+        ingressStatusByEventIdLoader: async ({ agentId, eventId }) =>
+          eventId === CHANNEL_EVENT
+            ? {
+                ...ingressStatus(eventId, conversationKey, agentId),
+                publicDeploymentIngress: undefined,
+              }
+            : null,
+        deploymentLoader: async () => ({
+          accountId: TEST_ACCOUNT.accountId,
+          endpointId: "env-endpoint",
+          projectSlug: "demo",
+          stageSlug: stageSlug,
+        }),
+      },
+    );
+    const { error } = responseJson(response) as { error?: { code?: string } };
+
+    return {
+      statusCode: response.statusCode,
+      ...(error?.code ? { code: error.code } : {}),
+      stopped: handled.map(({ eventId }): string => eventId),
+    };
+  }
+
+  const byRun = { runId: TEST_RUN_ID };
+  const byEvent = { agentId: TEST_AGENT.agentId, eventId: CHANNEL_EVENT };
+
+  it("stops a run by its run id, or by the agent and event id a trace shows", async () => {
+    const account: AuthContext = { kind: "account", account: TEST_ACCOUNT };
+    const ticket = { ...DEPLOYMENT, stageTicket: STAGE_TICKET };
+
+    expect((await stop(byRun, account)).stopped).toEqual(["evt-1"]);
+    expect((await stop(byEvent, account)).stopped).toEqual([CHANNEL_EVENT]);
+    expect((await stop(byRun, ticket)).stopped).toEqual(["evt-1"]);
+    expect((await stop(byEvent, ticket)).stopped).toEqual([CHANNEL_EVENT]);
+    expect((await stop(byRun, DEPLOYMENT)).stopped).toEqual(["evt-1"]);
+  });
+
+  it("keeps a stage ticket off another stage's runs", async () => {
+    const ticket = { ...DEPLOYMENT, stageTicket: STAGE_TICKET };
+
+    expect(await stop(byEvent, ticket, "alpha", "production")).toEqual({
+      statusCode: 403,
+      code: "status_access_denied",
+      stopped: [],
+    });
+  });
+
+  it("refuses a body that names no run, and a run that does not exist", async () => {
+    const account: AuthContext = { kind: "account", account: TEST_ACCOUNT };
+
+    expect(await stop({}, account)).toMatchObject({ statusCode: 400 });
+    expect(await stop({ runId: "one" }, account)).toMatchObject({
+      statusCode: 400,
+    });
+    expect(
+      await stop({ agentId: TEST_AGENT.agentId, eventId: "gone" }, account),
+    ).toEqual({ statusCode: 404, code: "run_not_found", stopped: [] });
+  });
+
+  it("refuses a read-only ticket, a run token and an event id from a runtime key", async () => {
+    expect(
+      await stop(byRun, {
+        ...DEPLOYMENT,
+        stageTicket: { ...STAGE_TICKET, readOnly: true },
+      }),
+    ).toEqual({ statusCode: 403, code: "read_only_session", stopped: [] });
+    expect(
+      await stop(byRun, {
+        kind: "agent",
+        account: TEST_ACCOUNT,
+        agentId: TEST_AGENT.agentId,
+      }),
+    ).toEqual({ statusCode: 403, code: "run_token_scope", stopped: [] });
+    expect(await stop(byEvent, DEPLOYMENT)).toMatchObject({
+      statusCode: 400,
+      stopped: [],
+    });
+  });
+
+  it("lets a scoped key stop only its own runs, and only with runs:write", async () => {
+    const key = (...actions: string[]): AuthContext => ({
+      kind: "role",
+      account: TEST_ACCOUNT,
+      role: {
+        accountId: TEST_ACCOUNT.accountId,
+        roleId: "key_1",
+        policy: {
+          version: 1,
+          rules: [{ id: "key", effect: "allow", actions: actions }],
+        },
+        projectId: "proj_1",
+        stageId: "stage_1",
+      },
+    });
+    const own = "bsu:#key_1:chat_1";
+    setStorageForTests({
+      agentDeployments: {
+        getByAgentId: async () => ({
+          accountId: TEST_ACCOUNT.accountId,
+          projectId: "proj_1",
+          stageId: "stage_1",
+          endpointId: "env-endpoint",
+          projectSlug: "demo",
+          stageSlug: "development",
+        }),
+      },
+    } as unknown as Storage);
+
+    expect((await stop(byRun, key("runs:write"), own)).stopped).toEqual([
+      "evt-1",
+    ]);
+    expect(await stop(byRun, key("runs:read"), own)).toMatchObject({
+      statusCode: 403,
+      stopped: [],
+    });
+    expect(await stop(byRun, key("runs:write"), "chat_1")).toMatchObject({
+      statusCode: 404,
+      stopped: [],
+    });
+  });
+});
+
 describe("runtime key with a user token", () => {
   const REQUIRING_AGENT = { ...TEST_AGENT, requireUserToken: true };
   const ALICE: UserToken = { userId: "alice", expiresAt: 1_900_000_000_000 };

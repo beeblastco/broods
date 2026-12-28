@@ -15,6 +15,7 @@ Every request sends `Authorization: Bearer <credential>`.
 | Endpoint                                | Accepts                                                                                                                                                                                                                                                                                                                                                      |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `POST /v1/runs`, `GET /v1/runs/{runId}` | Runtime key, account key, or a stage session ticket                                                                                                                                                                                                                                                                                                          |
+| `POST /v1/runs/stop`                    | Runtime key (by `runId` only), account key, or a stage session ticket whose member may run agents                                                                                                                                                                                                                                                            |
 | `GET /v1/runs/{runId}`                  | Also a run token, from inside a sandbox                                                                                                                                                                                                                                                                                                                      |
 | Agent WebSocket                         | Runtime key or a stage session ticket                                                                                                                                                                                                                                                                                                                        |
 | `/v1/*` config routes                   | Account key, a role session within its policy, or a `broods login` token within its owner's org role. A login cannot rotate the account key, delete the account, or use the sandbox actions `exec`, `terminal` and `refresh`. The other sandbox actions (`suspend`, `resume`, `terminate`, `snapshot`), connections and `assume-role` need an owner or admin |
@@ -119,6 +120,23 @@ Poll `GET /v1/runs/{runId}` until the status settles. Status records stay readab
 | `expired`                                     | Queued work timed out before it ran                                |
 
 Each status also reports the owning `agentId`, plus `requestedMode`, `appliedMode` and `appliedToEventId`.
+
+### Stop a run
+
+`POST /v1/runs/stop` ends a run at its next model step. Name it by `runId`, or by the `agentId` and `eventId` that [`broods runs --json`](cli.md#runs) shows. The second form also reaches runs that a chat channel or a cron started.
+
+```bash
+curl -sS "$BROODS_BASE_URL/v1/runs/stop" \
+  -H "Authorization: Bearer $BROODS_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"runId":"run_..."}'
+```
+
+```json
+{ "runId": "run_...", "stopping": true, "status": "processing" }
+```
+
+`stopping: false` means nothing was stopped, and `status` says where the run stood. A `queued` run stays queued and runs later. A run that waits on input keeps waiting. A stopped run ends `failed` with `stoppedByUser: true`.
 
 ## Answer a question
 

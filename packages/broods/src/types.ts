@@ -44,6 +44,18 @@ export interface AnswersAccepted {
   alreadyAnswered?: string[];
 }
 
+/** `eventId` names any run, one from a channel or a cron too: `listRuns` gives both ids. */
+export type StopRunTarget =
+  | { runId: string }
+  | { agentId: string; eventId: string };
+
+export interface StopRunResult {
+  runId: string;
+  stopping: boolean;
+  /** Where the run stood when the stop arrived. */
+  status: Exclude<AsyncStatus["status"], "not_found">;
+}
+
 export interface AsyncStatus {
   status:
     | "accepted"

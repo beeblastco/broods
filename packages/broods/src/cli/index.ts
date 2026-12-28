@@ -579,12 +579,14 @@ Options:
 ${GLOBAL_OPTIONS}`,
   runs: `Usage: broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
        broods runs stop <run-id> [--json]
+       broods runs stop <event-id> --agent <id|name> [--json]
 
 Prints the stage's recent runs, newest first, with the trace id \`broods trace\`
 takes. Authenticates with your \`broods login\`.
 
 \`stop\` ends a run at its next model step. It takes the \`run_...\` id a
-background run or the agent-run tool of \`broods mcp\` answered with.
+background run answered with, or the \`eventId\` that \`broods runs --json\` shows
+for any run, together with its agent.
 
 Options:
   --limit <n>           How many to print. Default 20
@@ -3407,25 +3409,35 @@ async function audit(args: string[]): Promise<void> {
 
 async function runs(args: string[]): Promise<void> {
   const configured = resolveProjectStage(args);
-  const [verb, runId] = positionalArgs(args);
+  const [verb, id] = positionalArgs(args);
+  const agent = optionValue(args, "--agent");
   if (verb !== undefined) {
-    if (verb !== "stop" || !runId) throw new Error(commandHelp("runs"));
-    const { status } = await (
-      await accountClient(args)
-    ).stopRun(configured, runId);
+    if (verb !== "stop" || !id) throw new Error(commandHelp("runs"));
+    const auth = await accountAuth(args);
+    const session = await new BroodsAccountClient({
+      baseUrl: auth.baseUrl,
+      sessionToken: auth.token,
+    }).openRunSession(configured);
+    const stopped = await new BroodsClient(session).stopRun(
+      agent
+        ? {
+            agentId: await deployedAgentId(auth, configured, agent),
+            eventId: id,
+          }
+        : { runId: id },
+    );
     console.log(
       hasFlag(args, "--json")
-        ? JSON.stringify({ runId: runId, status: status })
-        : status === "working"
+        ? JSON.stringify(stopped)
+        : stopped.stopping
           ? "Stopping at the next model step."
-          : status === "cancelled"
-            ? "Stopped."
-            : `Not stopped: the run is ${status}.`,
+          : stopped.status === "queued"
+            ? "Not stopped: the run is still queued, and will run."
+            : `Not stopped: the run is ${stopped.status}.`,
     );
 
     return;
   }
-  const agent = optionValue(args, "--agent");
   const status = optionValue(args, "--status");
   const auth = await accountAuth(args);
   const { incomplete, runs: found } = await new BroodsAccountClient({

@@ -12,6 +12,8 @@ import type {
   AnswersAccepted,
   AsyncRequestAccepted,
   AsyncStatus,
+  StopRunResult,
+  StopRunTarget,
 } from "./types.ts";
 import { USER_TOKEN_HEADER } from "./user-token.ts";
 import type { QuestionAnswer } from "./websocket-contracts.ts";
@@ -463,6 +465,26 @@ export class BroodsClient {
     }
 
     throw new Error("Polling timeout");
+  }
+
+  /**
+   * Stops a run at its next model step. `stopping` is false when it held no live turn: it had
+   * finished, waits on input, or is still queued and will run.
+   */
+  async stopRun(target: StopRunTarget): Promise<StopRunResult> {
+    const response = await this.fetchJson(`${this.baseUrl}/v1/runs/stop`, {
+      method: "POST",
+      headers: await this.apiKeyHeaders(),
+      body: JSON.stringify(target),
+    });
+    if (!response.ok)
+      throw new BroodsApiError(
+        `Stop failed: ${response.status}`,
+        response.status,
+        await response.text(),
+      );
+
+    return (await response.json()) as StopRunResult;
   }
 
   // The dashboard's URL for the agent, so core can check the runtime key against the path.

@@ -46,6 +46,8 @@ export interface RunSummary {
   status: string;
   durationMs: number;
   agentId?: string | undefined;
+  /** With `agentId`, what stops the run. */
+  eventId?: string | undefined;
   conversation?: string | undefined;
   schedule?: string | undefined;
   input?: string | undefined;
@@ -141,6 +143,7 @@ export function runSummaries(
         status: span.status,
         durationMs: span.durationMs,
         agentId: span.agentId,
+        eventId: text(attributes["task.id"]),
         conversation: span.conversationKey,
         schedule: text(attributes["cron.name"]),
         input: preview(attributes["task.input"], PREVIEW_CHARS),

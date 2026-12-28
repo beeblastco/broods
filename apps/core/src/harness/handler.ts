@@ -63,6 +63,7 @@ import {
   logInfo,
   logWarn,
 } from "../shared/log.ts";
+import { runtime } from "../shared/convex/runtime.ts";
 import type { NatsPublisher } from "../shared/nats.ts";
 import {
   getObservabilityContext,
@@ -447,6 +448,7 @@ function routeCoreRequest(
           errorResponse(503, WORKER_QUEUE_FULL, {}, INGRESS_RETRY_HEADERS),
         ),
       handleStatusRequest: handleStatusRequest,
+      handleStopRequest: handleStopRequest,
       handleSandboxJobCompletionRequest: handleSandboxJobCompletionRequest,
       handleChannelRequest: handleChannelRequest,
       handleChannelContext: handleChannelContext,
@@ -2315,6 +2317,22 @@ async function handleChannelContext(event: ChannelContextEvent): Promise<void> {
     agentId: event.agentId,
     eventId: session.eventId,
     conversationKey: session.conversationKey,
+  });
+}
+
+/** Like `/stop`, but only while the named run itself holds its conversation. */
+async function handleStopRequest(event: StatusInboundEvent): Promise<Response> {
+  const { stopped } = await runtime.mutate("stopIngressOwner", {
+    accountId: event.accountId,
+    agentId: event.agentId,
+    conversationKey: event.ingress.conversationKey,
+    expectedOwnerEventId: event.eventId,
+  });
+
+  return jsonResponse(200, {
+    runId: event.runId,
+    stopping: stopped,
+    status: event.ingress.status,
   });
 }
 

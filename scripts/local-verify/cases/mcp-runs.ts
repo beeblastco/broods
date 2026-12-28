@@ -114,12 +114,20 @@ export async function mcpRuns(context: VerifyContext): Promise<void> {
         !finished.text.includes("Still working"),
       finished.text,
     );
-    const stopped = await call("agent-run", { action: "stop", runId: runId });
-    assertStep(
-      "agent-run stop leaves a finished run completed",
-      stopped.ok && stopped.text.includes('"status":"completed"'),
-      stopped.text,
-    );
+    const scopedEventId = `acct:${synced.deployment?.accountId}:agent:${synced.ids.agents.helper}:api:${project}`;
+    for (const target of [
+      { runId: runId },
+      { agent: synced.ids.agents.helper, eventId: scopedEventId },
+    ]) {
+      const stopped = await call("agent-run", { action: "stop", ...target });
+      assertStep(
+        `agent-run stop by ${Object.keys(target).at(-1)} says a finished run was not stopped`,
+        stopped.ok &&
+          stopped.text.includes(runId) &&
+          stopped.text.includes('"stopping":false'),
+        stopped.text,
+      );
+    }
     const unknown = await call("agent-run", {
       action: "stop",
       runId: `run_${"0".repeat(32)}`,

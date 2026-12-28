@@ -37,21 +37,13 @@ import {
   resolveBearerAuth,
   type AuthContext,
 } from "../shared/auth.ts";
-import { runtime } from "../shared/convex/runtime.ts";
 import type { AgentRecord } from "../shared/domain/agents.ts";
 import { errorResponse, type CoreRequest } from "../shared/http.ts";
 import { getStorage } from "../shared/storage.ts";
-import {
-  scopedDirectConversationKey,
-  scopedDirectEventId,
-} from "../shared/runtime-keys.ts";
+import { scopedDirectEventId } from "../shared/runtime-keys.ts";
 import { asyncToolContinuationEventId } from "./async-tool-result.ts";
 import { getIngressStatusByEventId } from "./ingress.ts";
-import {
-  listRunnableAgents,
-  READ_ONLY_SESSION_MESSAGE,
-  roleMayRun,
-} from "./integrations.ts";
+import { listRunnableAgents } from "./integrations.ts";
 import {
   MCP_PATH,
   mcpUnauthorized,
@@ -541,49 +533,19 @@ function approvalRequest(approvals: ToolApprovalSummary[]): ElicitRequestV2 {
   };
 }
 
-/**
- * Stops the task's run at its next model step, like `/stop`. Only a key that
- * may start runs may stop one. A task waiting on input or queued behind
- * another run owns no live turn, so it stays where it is: the fence on its
- * event id keeps the stop off whichever run owns the conversation.
- */
+/** Stops the task's run at its next model step. One that waits on input or is queued stays. */
 async function cancelTask(caller: McpCaller, taskId: string): Promise<void> {
-  const { auth } = caller;
-  if (
-    auth.kind !== "account" &&
-    auth.kind !== "deployment" &&
-    auth.kind !== "role"
-  ) {
-    throw unknownTask(taskId);
-  }
-  const { root, current } = await resolveTask(caller, taskId);
-  if (auth.kind === "deployment" && auth.stageTicket?.readOnly) {
+  const { current } = await resolveTask(caller, taskId);
+  if (FINISHED_STATUSES.has(current.status)) return;
+  const response = await caller.replay(
+    runRequest(caller, "POST", `${RUN_PATH}/stop`, { runId: current.runId }),
+  );
+  if (!response.ok) {
     throw new ProtocolError(
       ProtocolErrorCode.InvalidParams,
-      READ_ONLY_SESSION_MESSAGE,
+      await errorText(response),
     );
   }
-  if (
-    auth.kind === "role" &&
-    !(await roleMayRun(auth.role, root.agentId, ["runs:write"]))
-  ) {
-    throw unknownTask(taskId);
-  }
-  if (FINISHED_STATUSES.has(current.status)) return;
-  await runtime.mutate("stopIngressOwner", {
-    accountId: auth.account.accountId,
-    agentId: root.agentId,
-    conversationKey: scopedDirectConversationKey(
-      auth.account.accountId,
-      root.agentId,
-      root.conversationKey,
-    ),
-    expectedOwnerEventId: scopedDirectEventId(
-      auth.account.accountId,
-      current.agentId,
-      current.eventId,
-    ),
-  });
 }
 
 async function continueRun(
@@ -707,7 +669,9 @@ async function findAgent(
     (named.length === 1 ? named[0] : undefined);
   if (agent) return agent;
   if (named.length === 0) {
-    return `No agent named ${wanted}. Call ${LIST_TOOL} to see the agents you can ask.`;
+    return agents.length === 0
+      ? "This credential may run no agents here."
+      : `No agent named ${wanted}. Call ${LIST_TOOL} to see the agents you can ask.`;
   }
   const scopes = await getStorage().agents.scopes(named);
   const choices = named.map(({ agentId }) => {
