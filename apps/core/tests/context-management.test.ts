@@ -2229,7 +2229,7 @@ describe("auto-compaction after a turn", () => {
         modelCalls: 1,
       });
       const written = mutate.mock.calls.flatMap(([name, args]) =>
-        name === "appendConversationEvent" && "events" in args
+        name === "appendConversationEvent" && "events" in args && args.events
           ? args.events.map(({ event }) => event.message)
           : [],
       );
