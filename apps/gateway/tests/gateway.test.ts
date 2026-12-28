@@ -3153,7 +3153,7 @@ test("a replay that hangs holds up the history for 2 seconds", async () => {
 
   jest.advanceTimersByTime(10);
   await settleMicrotasks();
-  expect(client.seen.toSorted()).toEqual([
+  expect(client.seen.map(String).toSorted()).toEqual([
     "closer",
     "r1",
     "trace",
