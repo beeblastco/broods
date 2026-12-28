@@ -246,12 +246,15 @@ test("a live log burst on Monitoring reaches the screen without blocking the pag
   const longTasks = await watchLongTasks(page);
   const start = performance.now();
   for (const message of burst) route.send(message);
+  // The open line stays where it is; closing it and going to the top shows the newest.
+  await expect(detail).toBeVisible();
+  await waitForReady(page.getByRole("cell", { name: /^burst / }).first());
+  await expect(opened).toBeInViewport();
+  await detail.click();
   await page
-    .getByRole("button", {
-      name: `Show ${BURST_EVENTS - BURST_EVENTS / 50} new logs`,
-      exact: true,
-    })
-    .click();
+    .locator('[data-slot="resizable-panel"]')
+    .first()
+    .evaluate((pane) => pane.scrollTo(0, 0));
   await waitForReady(
     page.getByRole("cell", { name: `burst ${BURST_EVENTS - 1}`, exact: true }),
   );
@@ -259,7 +262,6 @@ test("a live log burst on Monitoring reaches the screen without blocking the pag
   await page.waitForTimeout(LONG_TASK_SETTLE_MS);
   const tasks = await longTasks.jsonValue();
   const longestMs = Math.max(0, ...tasks);
-  await expect(detail).toBeVisible();
   await context.close();
 
   const result = {
