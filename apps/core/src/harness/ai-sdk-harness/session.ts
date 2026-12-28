@@ -62,6 +62,8 @@ const TOOL_MISSING_TEXT =
   "A tool this conversation was using is not available. Send a message to start over. If the tool comes back, you can also send your answer again.";
 const TURN_LOST_TEXT =
   "The last turn was ended and cannot go on. Your files are still there, but the agent starts over and knows at most a summary of this conversation. Send any message to continue; your last one is included.";
+const WRONG_ANSWER_TEXT =
+  "Your answer does not match the approval that is waiting. Approve or deny that one.";
 export const MID_TURN_STEERING_UNSUPPORTED = new Set<AiSdkHarnessType>();
 
 export interface HarnessReservationOptions {
@@ -336,14 +338,16 @@ export async function prepareHarnessTurn(
   });
   const machine = `${compute.provider}:${runtime.reservationKey}`;
   const isNewMessage = turnContext.messages.at(-1)?.role === "user";
-  const canStillAnswer =
-    stored?.machine === machine &&
-    stored.resumeState?.continueFrom?.pendingToolApprovals?.some((approval) =>
-      turnContext.openApprovalIds?.includes(approval.approvalId),
-    );
+  const waiting = (
+    stored?.resumeState?.continueFrom?.pendingToolApprovals ?? []
+  ).map((approval) => approval.approvalId);
   // Harness-v1 takes no message while an approval waits. The machine is not opened for it.
   // One nobody can answer any more ends below, as a cut off turn.
-  if (isNewMessage && canStillAnswer) {
+  if (
+    isNewMessage &&
+    stored?.machine === machine &&
+    waiting.some((id) => turnContext.openApprovalIds?.includes(id))
+  ) {
     throw new Error(APPROVAL_FIRST_TEXT);
   }
   options.onOccupied(
@@ -442,11 +446,23 @@ export async function prepareHarnessTurn(
   }
   if (
     turnContext.messages.at(-1)?.role === "tool" &&
-    !("runId" in nativeSession) &&
-    !(nativeSession.hasUnfinishedTurn() && asksApproval(turnContext.messages))
+    !("runId" in nativeSession)
   ) {
-    await dispose(true);
-    throw new Error(canStillAnswer ? APPROVAL_FIRST_TEXT : NOTHING_WAITS_TEXT);
+    const asked = nativeSession.hasUnfinishedTurn()
+      ? approvalIds(turnContext.messages, "tool-approval-request")
+      : [];
+    const answered = approvalIds(
+      turnContext.messages.slice(-1),
+      "tool-approval-response",
+    );
+    if (asked.length === 0 || answered.some((id) => !asked.includes(id))) {
+      await dispose(true);
+      throw new Error(
+        waiting.some((id) => asked.includes(id))
+          ? WRONG_ANSWER_TEXT
+          : NOTHING_WAITS_TEXT,
+      );
+    }
   }
   let environment: string;
   try {
@@ -627,11 +643,16 @@ function answerApprovals(
 }
 
 // The history keeps the request its last message answers, unless /compact removed it.
-function asksApproval(messages: ModelMessage[]): boolean {
-  return messages.some(
-    ({ content }) =>
-      typeof content !== "string" &&
-      content.some((part) => part.type === "tool-approval-request"),
+function approvalIds(
+  messages: ModelMessage[],
+  type: "tool-approval-request" | "tool-approval-response",
+): string[] {
+  return messages.flatMap(({ content }) =>
+    typeof content === "string"
+      ? []
+      : content.flatMap((part) =>
+          part.type === type && "approvalId" in part ? [part.approvalId] : [],
+        ),
   );
 }
 

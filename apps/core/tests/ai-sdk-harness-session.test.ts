@@ -670,16 +670,25 @@ describe("prepareHarnessTurn", () => {
     ]);
   });
 
-  it("names the approval that waits when an answer has another id", async () => {
-    const { native, options } = storedTurn("opencode", waitingState);
-    options.turnContext.openApprovalIds = ["approval-1"];
-    options.turnContext.messages = [answer];
+  it.each([
+    ["has another id", []],
+    ["comes with one for another id", answer.content],
+  ])(
+    "says that an answer does not match the approval that waits when it %s",
+    async (_what, others) => {
+      const { native, options } = storedTurn("opencode", waitingState);
+      const wrong = { ...answer.content[0]!, approvalId: "approval-2" };
+      options.turnContext.messages = [
+        request,
+        { role: "tool", content: [...others, wrong] },
+      ];
 
-    await expect(prepareHarnessTurn(options)).rejects.toThrow(
-      "An approval is still waiting.",
-    );
-    expect(native.destroy).not.toHaveBeenCalled();
-  });
+      await expect(prepareHarnessTurn(options)).rejects.toThrow(
+        "Your answer does not match the approval that is waiting.",
+      );
+      expect(native.destroy).not.toHaveBeenCalled();
+    },
+  );
 
   it("replaces the row of a released machine when an answer finds nothing waiting", async () => {
     const { machine, native, options, save } = storedTurn(

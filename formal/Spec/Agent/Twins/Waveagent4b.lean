@@ -855,11 +855,9 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let isNewMessage := field newest "role" == toJson "user"
   let waiting := field (field (field storedSession "resumeState") "continueFrom") "pendingToolApprovals"
   let answerable := items (field (field options "turnContext") "openApprovalIds")
-  let canStillAnswer := truthy storedSession && field storedSession "machine" == machine &&
-    (items waiting).any (fun approval => answerable.contains (field approval "approvalId"))
-  let approvalFirst := "An approval is still waiting. Approve or deny it first and then send your message again. If you cannot, send /compact to give it up."
-  if isNewMessage && canStillAnswer then
-    return ← Prog.throwError "Error" approvalFirst
+  if isNewMessage && truthy storedSession && field storedSession "machine" == machine &&
+      (items waiting).any (fun approval => answerable.contains (field approval "approvalId")) then
+    return ← Prog.throwError "Error" "An approval is still waiting. Approve or deny it first and then send your message again. If you cannot, send /compact to give it up."
   let occupied ← Prog.effect "occupySandbox"
     [runtimeKey, prop session "eventId",
      objDefined [("agentId", prop session "agentId"), ("conversationKey", conversationKey)]]
@@ -914,12 +912,17 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
     pure ()
   if field newest "role" == toJson "tool" && isOlderHarness then
     let unfinished ← Prog.effect "nativeSession.hasUnfinishedTurn"
-    let waits ← if truthy unfinished then do
-        pure (truthy (← Prog.effect "asksApproval" [field (field options "turnContext") "messages"]))
-      else pure false
-    if !waits then
+    let messages := field (field options "turnContext") "messages"
+    let asked ← if truthy unfinished then do
+        pure (items (← Prog.effect "approvalIds" [messages, toJson "tool-approval-request"]))
+      else pure []
+    let answered ← Prog.effect "approvalIds"
+      [toJson [newest], toJson "tool-approval-response"]
+    if asked.isEmpty || (items answered).any (fun id => !asked.contains id) then
       dispose
-      return ← Prog.throwError "Error" (if canStillAnswer then approvalFirst
+      return ← Prog.throwError "Error"
+        (if (items waiting).any (fun approval => asked.contains (field approval "approvalId")) then
+          "Your answer does not match the approval that is waiting. Approve or deny that one."
         else "Nothing is waiting for an answer any more. Send a message to continue.")
   let environment ← Prog.catchFail (turnEnvironment session sandbox compute runtime shared)
     (fun error => do
