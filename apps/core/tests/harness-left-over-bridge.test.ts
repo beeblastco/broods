@@ -224,9 +224,11 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
               workingDirectory: home,
             });
 
+            if (!isFrozen) return bridge;
+            const { stdout, stderr } = bridge;
             const hangs = (): Promise<never> => new Promise(() => {});
 
-            return isFrozen ? { ...bridge, wait: hangs, kill: hangs } : bridge;
+            return { stdout: stdout, stderr: stderr, wait: hangs, kill: hangs };
           },
         },
       } as never);
