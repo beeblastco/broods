@@ -1,5 +1,7 @@
 ---
-title: Linear
+title: Linear AI agent channel for issue comments
+description: Connect a Broods AI agent to Linear so it answers mentions on Linear issues and posts replies in the thread through a Linear member API key.
+sidebar_label: Linear
 ---
 
 # Linear

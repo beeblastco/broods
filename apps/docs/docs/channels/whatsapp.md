@@ -1,5 +1,7 @@
 ---
-title: WhatsApp
+title: WhatsApp Business Cloud API AI agent setup
+description: Deploy a TypeScript AI agent on your WhatsApp Business number through the WhatsApp Business Cloud API with per-customer chats and webhook auth.
+sidebar_label: WhatsApp
 ---
 
 # WhatsApp

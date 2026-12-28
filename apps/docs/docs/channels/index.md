@@ -1,5 +1,7 @@
 ---
-title: Channels
+title: "Chat channels for Slack, Telegram, Discord & more"
+description: Connect TypeScript AI agents to 15 channels including Slack, Telegram, Discord, GitHub, Linear, Notion, WhatsApp, Teams, Gmail and Twilio SMS.
+sidebar_label: Channels
 ---
 
 # Channels

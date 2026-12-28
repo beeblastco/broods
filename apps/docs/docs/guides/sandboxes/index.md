@@ -1,3 +1,9 @@
+---
+title: AI agent sandboxes for bash, Python and Node
+description: Give your AI agent a Linux sandbox with bash, Python, Node and workspace file tools across AWS Lambda, Daytona, E2B, Vercel, Cloudflare or local hosts.
+sidebar_label: Sandboxes
+---
+
 # Sandboxes
 
 A sandbox is a Linux machine where your agent runs code. It gives the agent a `bash` tool with real `bash`, `python3` and `node` on the PATH, and, together with a [workspace](../workspaces.md), the file tools `read`, `write`, `edit`, `glob` and `grep`. An agent that only talks and calls APIs does not need one. Add a sandbox when the agent should run scripts, process files, install packages or drive a computer.

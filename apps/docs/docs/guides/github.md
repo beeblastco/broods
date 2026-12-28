@@ -1,3 +1,9 @@
+---
+title: Auto-deploy Broods agents from GitHub branches
+description: Link a Broods project to a GitHub repository so every push to a stage branch runs broods deploy automatically through GitHub Actions.
+sidebar_label: GitHub
+---
+
 # GitHub
 
 Link a project to a GitHub repo and every push to a stage's branch deploys that stage. Broods commits a workflow to the repo, so the deploy runs in your own GitHub Actions with the same `broods deploy` you run locally.

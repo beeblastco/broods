@@ -1,3 +1,9 @@
+---
+title: External account connections and ChatGPT plan
+description: Connect external accounts once in the browser so Broods keeps tokens fresh across your agents, including Sign in with ChatGPT on self-hosted setups.
+sidebar_label: Connections
+---
+
 # Connections
 
 A connection is an external account your agents act through. You sign in once, in the browser, and Broods keeps the account's token fresh from then on. Every agent in the account can use it.
