@@ -12,7 +12,6 @@ import {
   registerBroodsTools,
   registerCliScope,
   registerDestructive,
-  registerObservability,
 } from "./mcp-tools.ts";
 import type { BroodsSyncClient } from "./sync.ts";
 
@@ -24,12 +23,13 @@ export interface BroodsMcpServerOptions {
   scope?: McpScopeDefaults;
 }
 
-// The credential is read from the environment at startup, never from a tool argument.
+// The credential is the environment's, else the stored login, and never a tool argument.
 export function createBroodsMcpServer(
   options: BroodsMcpServerOptions = {},
 ): McpServer {
-  const client = resolveEnvCredential() ? new BroodsAccountClient({}) : null;
-  if (!client && !options.cli && !options.login) {
+  const keyed = resolveEnvCredential() ? new BroodsAccountClient({}) : null;
+  const client = keyed ?? options.login;
+  if (!client && !options.cli) {
     throw new Error(
       "broods mcp needs a credential: set BROODS_SESSION_TOKEN or BROODS_ACCOUNT_SECRET, or run `broods login`.",
     );
@@ -46,16 +46,10 @@ export function createBroodsMcpServer(
       options.scope ?? {},
       options.login ?? client,
     );
-  else if (options.login)
-    registerObservability(
-      server,
-      options.login,
-      options.login,
-      options.scope ?? {},
-    );
   if (options.cli) registerCliScope(server, options.cli);
   if (options.allowDestructive) {
-    registerDestructive(server, client, options.cli ?? null);
+    // A login cannot rotate the account key, so only the shell's own credential gets that tool.
+    registerDestructive(server, keyed, options.cli ?? null);
   }
 
   return server;

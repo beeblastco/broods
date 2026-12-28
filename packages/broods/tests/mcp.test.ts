@@ -38,7 +38,7 @@ afterEach(async (): Promise<void> => {
   }
 });
 
-test("a stored login alone still reads logs, traces, runs, audit and usage", async (): Promise<void> => {
+test("a stored login alone serves the config plane and the log, trace and usage reads", async (): Promise<void> => {
   const client = await connect({
     login: new BroodsAccountClient({
       baseUrl: "http://127.0.0.1:9",
@@ -55,9 +55,25 @@ test("a stored login alone still reads logs, traces, runs, audit and usage", asy
     "read-bill",
     "read-usage",
     "read-resource-usage",
+    "list-resources",
+    "create-resource",
+    "delete-resource",
+    "sandbox-action",
+    "set-env-var",
   ])
     expect(names).toContain(tool);
-  expect(names).not.toContain("list-resources");
+});
+
+test("a login never gets rotate-secret, which the server refuses it", async (): Promise<void> => {
+  const client = await connect({
+    allowDestructive: true,
+    login: new BroodsAccountClient({
+      baseUrl: "http://127.0.0.1:9",
+      sessionToken: "bcli_test",
+    }),
+  });
+
+  expect(await toolNames(client)).not.toContain("rotate-secret");
 });
 
 test("audit answers to the shell's credential, so a role's policy still bounds it beside a login", async (): Promise<void> => {
@@ -118,7 +134,7 @@ test("allowDestructive registers rotate-secret, delete-project and delete-stage"
   expect(names).toContain("delete-stage");
 });
 
-test("a stored login alone serves only the org, project and stage tools", async (): Promise<void> => {
+test("the CLI scope alone serves only the org, project and stage tools", async (): Promise<void> => {
   const client = await connect({ cli: syncClient() });
 
   expect(await toolNames(client)).toEqual([

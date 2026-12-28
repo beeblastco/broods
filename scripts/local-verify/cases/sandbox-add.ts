@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { BroodsAccountClient } from "../../../packages/broods/src/account.ts";
 import {
   assertStep,
   cliLogin,
@@ -10,6 +11,7 @@ import {
   SELF_HOST_IDENTITY,
   type VerifyContext,
 } from "../harness.ts";
+import { importRow } from "./trace-reveal.ts";
 
 const CLI = join(
   import.meta.dir,
@@ -28,7 +30,7 @@ type SandboxAnswer = {
   config?: { envVars?: Record<string, unknown>; timeout?: number };
 };
 
-/** `broods sandbox add` through the edge: one lands, a repeat and a bad agent are refused. */
+/** `broods sandbox add` and `terminate` through the edge, on a `broods login`. */
 export async function sandboxAdd(context: VerifyContext): Promise<void> {
   const asAdmin = (fn: string, args: Record<string, unknown>): unknown =>
     convexResult(
@@ -59,8 +61,8 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
         ([name]) => !name.startsWith("BROODS_"),
       ),
     );
-    const add = (...args: string[]): { ok: boolean; output: string } => {
-      const result = spawnSync("bun", [CLI, "sandbox", "add", ...args], {
+    const sandboxCli = (...args: string[]): { ok: boolean; output: string } => {
+      const result = spawnSync("bun", [CLI, "sandbox", ...args], {
         cwd: cwd,
         encoding: "utf8",
         env: {
@@ -77,6 +79,8 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
         output: `${result.stdout}${result.stderr}`.slice(-600),
       };
     };
+    const add = (...args: string[]): ReturnType<typeof sandboxCli> =>
+      sandboxCli("add", ...args);
 
     const added = await context.measure(
       "broods sandbox add",
@@ -142,6 +146,63 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
       "an agent the stage does not have is refused",
       !unknownAgent.ok && unknownAgent.output.includes("not found"),
       unknownAgent.output,
+    );
+
+    const { accountId } = await new BroodsAccountClient({
+      baseUrl: context.edgeUrl,
+      sessionToken: token,
+    }).getAccount();
+    const sandboxId = String(card.data.resourceId);
+    const reservationKey = `login-${context.runId}`;
+    importRow(context, cwd, "sandboxInstances", "reservationKey", {
+      accountId: accountId,
+      ...scope,
+      provider: "lambda",
+      reservationKey: reservationKey,
+      sandboxConfigId: sandboxId,
+      externalId: `gone-${context.runId}`,
+      name: "renamed",
+      status: "suspended",
+      specs: { vcpu: 1, memoryMb: 2048 },
+      createdAt: Date.now(),
+      lastUsedAt: Date.now(),
+    });
+    const held = (): number =>
+      (
+        convexResult(
+          context,
+          "sandbox/instances:listForAccount",
+          { accountId: accountId },
+          "read the account's machines",
+        ) as unknown[]
+      ).length;
+    const exec = await fetch(
+      `${context.edgeUrl}/v1/sandboxes/${sandboxId}/exec`,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ reservationKey: reservationKey, code: "id" }),
+      },
+    );
+    const execAnswer = await exec.text();
+    assertStep(
+      "a broods login cannot run code in a sandbox",
+      exec.status === 403 &&
+        execAnswer.includes("A broods login cannot use exec") &&
+        held() === 1,
+      `${exec.status} ${execAnswer}`,
+    );
+    const terminated = sandboxCli(
+      "terminate",
+      "renamed",
+      "--key",
+      reservationKey,
+      "--yes",
+    );
+    assertStep(
+      "broods sandbox terminate works on an owner's login",
+      terminated.ok && terminated.output.includes("terminated") && held() === 0,
+      terminated.output,
     );
   } finally {
     rmSync(cwd, { recursive: true, force: true });

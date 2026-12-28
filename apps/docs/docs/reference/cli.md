@@ -486,6 +486,7 @@ broods sandbox snapshot <sandbox> <name> --key <reservation-key>
 - `get` shows the config with secrets redacted.
 - `snapshot` makes an image that this provider's sandboxes can pin. On `lambda` it builds for a few minutes.
 - `delete` and `terminate` ask first; without a terminal they need `--yes`.
+- On a `broods login`, `suspend`, `resume`, `terminate` and `snapshot` need an owner or admin.
 
 ### add
 
@@ -678,13 +679,13 @@ Tools are few on purpose, since each one costs the agent context on every sessio
 
 With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `create-project`, `list-stages`, `list-deploys`, `create-stage` and `add-sandbox`. `create-project` makes the project with its Development stage. A name already in use returns that project. `create-stage` needs the project to exist. `add-sandbox` does what `broods sandbox add` does.
 
-The server reads credentials from the environment once, at startup.
+The server picks its credential once, at startup: a role session or account key in the environment, else the stored login.
 
-| Credential                               | What the agent can reach                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------- |
-| `BROODS_SESSION_TOKEN`, a role session   | What the role's policy allows. Preferred                                        |
-| `BROODS_ACCOUNT_SECRET`, the account key | The whole account                                                               |
-| Stored `broods login` only               | Org, project and stage tools, plus run, log, trace, usage, bill and audit reads |
+| Credential                               | What the agent can reach                                                                                                                            |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BROODS_SESSION_TOKEN`, a role session   | What the role's policy allows. Preferred                                                                                                            |
+| `BROODS_ACCOUNT_SECRET`, the account key | The whole account                                                                                                                                   |
+| Stored `broods login` only               | What your org role allows, except rotating the account key and opening a sandbox terminal. Role, machine and sandbox actions need an owner or admin |
 
 The server enforces these guards itself.
 
