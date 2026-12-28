@@ -23,6 +23,7 @@ interface JobRow {
 }
 
 interface MachineRow {
+  sandboxConfigId?: string;
   specs: { memoryMb: number; vcpu: number };
 }
 
@@ -149,11 +150,12 @@ async function jobLogs(
     { accountId: accountId },
     "read the machine's row",
   ) as MachineRow[];
+  const machine = machines.find(
+    (one) => one.sandboxConfigId === deployed.ids.sandboxes.box,
+  );
   assertStep(
     "a machine with no size set is billed at the size its host gave",
-    machines.length === 1 &&
-      machines[0]?.specs.vcpu === 1 &&
-      machines[0].specs.memoryMb === 2048,
+    machine?.specs.vcpu === 1 && machine.specs.memoryMb === 2048,
     JSON.stringify(machines),
   );
 
