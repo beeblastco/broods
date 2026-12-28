@@ -86,9 +86,18 @@ export interface SandboxUsageEntry {
   cpuUsec: number;
 }
 
+export interface AccountLoginRecord {
+  account: AccountRecord;
+  admin: boolean;
+  authId: string;
+  readOnly: boolean;
+}
+
 interface AccountStore {
   getById(accountId: string): Promise<AccountRecord | null>;
   getBySecretHash(secretHash: string): Promise<AccountRecord | null>;
+  /** Whose `bcli_` login this is; `readOnly` once the agent it is lent to has read logs. */
+  getByLogin(tokenHash: string): Promise<AccountLoginRecord | null>;
   /** The account a WorkOS user's `broods login` lands on, below admin their role, or why none. */
   getForUser(
     authId: string,

@@ -1661,7 +1661,7 @@ export class BroodsAccountClient {
     return result?.deleted ?? false;
   }
 
-  /** Roles need the account key: a session cannot list, mint, or edit them. */
+  /** Roles need the account key or an owner or admin's login, never a role session. */
   async listRoles(): Promise<AccountRole[]> {
     const result = await this.request<{ roles: AccountRole[] }>(
       "GET",
