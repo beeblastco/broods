@@ -15,12 +15,14 @@ export const runtimeQueries = {
   getSandboxReleaseTarget: internal.runtime.getSandboxReleaseTarget,
   getSandboxReservation: internal.runtime.getSandboxReservation,
   getSandboxReservationRecord: internal.runtime.getSandboxReservationRecord,
+  latestConversationMessage: internal.runtimeIngress.latestConversationMessage,
   listAccountSandboxReservations:
     internal.runtime.listAccountSandboxReservations,
   listBuildingSandboxSnapshots: internal.runtime.listBuildingSandboxSnapshots,
   listConversationEvents: internal.runtime.listConversationEvents,
   listExpiredSandboxReservations:
     internal.runtime.listExpiredSandboxReservations,
+  listFolderReservationKeys: internal.runtime.listFolderReservationKeys,
   listOrphanedSandboxInstances: internal.runtime.listOrphanedSandboxInstances,
   listPendingAsyncToolResults: internal.runtime.listPendingAsyncToolResults,
   listOwedAsyncAgentResults: internal.runtime.listOwedAsyncAgentResults,
@@ -46,6 +48,7 @@ export const runtimeMutations = {
   markAsyncAgentHandback: internal.runtime.markAsyncAgentHandback,
   markAsyncToolHandback: internal.runtime.markAsyncToolHandback,
   releaseClaim: internal.runtime.releaseClaim,
+  markSandboxUnsaved: internal.runtime.markSandboxUnsaved,
   saveSandboxReservation: internal.runtime.saveSandboxReservation,
   updateAsyncAgentResult: internal.runtime.updateAsyncAgentResult,
   updateAsyncToolResult: internal.runtime.updateAsyncToolResult,

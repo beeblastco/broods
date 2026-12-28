@@ -6,8 +6,8 @@ import type {
 export type { WorkspaceIsolation } from "@broods/convex/model/workspaceIsolation";
 export type { WorkspaceConfig } from "@broods/convex/model/workspaceRules";
 
-// `owner` is stamped on load (shared/convex/storage.ts), never stored or accepted: a mount sends
-// it to Convex to mint scoped R2 credentials or fetch the account's external id.
+// `owner` is stamped on load (shared/convex/storage.ts), never stored or accepted: an own-bucket
+// disk sends it to Convex to mint scoped R2 credentials or fetch the account's external id.
 export type WorkspaceStorageConfig = StoredWorkspaceStorageConfig & {
   owner?: { accountId: string; workspaceId: string };
 };
@@ -22,6 +22,8 @@ export interface WorkspaceConfigRecord {
   name: string;
   description?: string;
   config: WorkspaceRuntimeConfig;
+  /** Raised by each delete and restore: a purge that names an older one is refused. */
+  fence: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -32,12 +34,20 @@ export function workspaceGuidanceEnabled(
   return config?.harness?.workspace?.enabled !== false;
 }
 
-// Memory loads into each prompt from S3; a disk workspace has none to load it from.
+export function workspaceCheckpointsEachTurn(
+  config: WorkspaceConfig | undefined,
+): boolean {
+  return config?.checkpoints?.eachTurn === true;
+}
+
+export function workspaceCheckpointTool(
+  config: WorkspaceConfig | undefined,
+): boolean {
+  return config?.checkpoints?.tool === true;
+}
+
 export function workspaceMemoryHarnessEnabled(
   config: WorkspaceConfig | undefined,
 ): boolean {
-  return (
-    config?.storage?.provider !== "disk" &&
-    config?.harness?.memory?.enabled !== false
-  );
+  return config?.harness?.memory?.enabled !== false;
 }

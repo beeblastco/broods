@@ -7,6 +7,25 @@ only proves its one-step lemmas.
 
 namespace Spec
 
+/-- Running `a ++ b` is running `a` and then continuing with `b`. -/
+theorem System.runFrom_append (sys : System) (s : sys.State) (a b : List sys.Input) :
+    sys.runFrom s (a ++ b) =
+      ((sys.runFrom (sys.runFrom s a).1 b).1,
+        (sys.runFrom s a).2 ++ (sys.runFrom (sys.runFrom s a).1 b).2) := by
+  induction a generalizing s with
+  | nil => simp [System.runFrom]
+  | cons i rest ih => simp [System.runFrom, ih, List.append_assoc]
+
+/-- The state after one more input. -/
+theorem System.final_snoc (sys : System) (trace : List sys.Input) (i : sys.Input) :
+    sys.final (trace ++ [i]) = (sys.step (sys.final trace) i).1 := by
+  simp [System.final, System.runFrom_append, System.runFrom]
+
+/-- The effects after one more input. -/
+theorem System.effects_snoc (sys : System) (trace : List sys.Input) (i : sys.Input) :
+    sys.effects (trace ++ [i]) = sys.effects trace ++ (sys.step (sys.final trace) i).2 := by
+  simp [System.effects, System.final, System.runFrom_append, System.runFrom]
+
 /-- A property kept by every step is kept by every run from a state that has it. -/
 theorem Inductive.runFrom {sys : System} {inv : sys.State → Prop} (h : Inductive sys inv)
     (s : sys.State) (hs : inv s) (trace : List sys.Input) : inv (sys.runFrom s trace).1 := by

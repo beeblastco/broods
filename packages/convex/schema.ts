@@ -663,6 +663,16 @@ export const machineConnectionsFields = {
   disconnectedAt: v.optional(v.number()),
 };
 
+// One daemon's mounts: `instance` or `connectionId` says which daemon, `sub` is in their tokens.
+export const machineMountsFields = {
+  accountId: v.id("accounts"),
+  sandboxConfigId: v.id("sandboxConfigs"),
+  connectionId: v.string(),
+  instance: v.optional(v.string()),
+  sub: v.string(),
+  namespaces: v.array(v.string()),
+};
+
 // A snapshot holds its sandbox's disk: only the same scope boots it; an unscoped row boots nowhere.
 export const sandboxSnapshotScopeValidator = v.union(
   v.literal("account"),
@@ -749,6 +759,19 @@ export const workspaceConfigsFields = {
   r2AccessKeyEnv: v.optional(v.string()),
   r2SecretAccessKeyEnv: v.optional(v.string()),
   managedBy: managedByValidator,
+  // Set while the workspace is in the trash: its disks are in the file server's and it reads as
+  // gone.
+  deletedAt: v.optional(v.number()),
+  // How many disks went to the file server's trash with it, so a restore knows when some are gone.
+  trashedDisks: v.optional(v.number()),
+  // Raised by each delete, purge and restore, to the time or by one: the file server refuses a disk
+  // call with a lower one.
+  fence: v.optional(v.number()),
+  // Set only with `deletedAt`, so everyone but its own calls reads such a row as gone: a fork whose
+  // disk is not there yet, or a purge, which nothing takes back.
+  pending: v.optional(v.union(v.literal("creating"), v.literal("purging"))),
+  // A fork's source and that one's own: their disks hold data it reads, so no purge before it.
+  forkedFrom: v.optional(v.array(v.id("workspaceConfigs"))),
   createdAt: v.number(),
   updatedAt: v.number(),
 };
@@ -989,9 +1012,24 @@ export const workspaceDownloadTokensFields = {
   workspaceId: v.id("workspaceConfigs"),
   path: v.string(),
   filename: v.string(),
+  // Unset is a download served as an attachment; an upload token never reads.
+  kind: v.optional(v.union(v.literal("inline"), v.literal("upload"))),
   tokenHash: v.string(),
   expiresAt: v.number(),
   createdAt: v.number(),
+};
+
+// A token to mount a workspace from outside Broods. Only its session (`sub`) is kept, never the
+// token: revoking ends that session's mounts on the file system.
+export const workspaceMountTokensFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  name: v.string(),
+  sub: v.string(),
+  readOnly: v.boolean(),
+  expiresAt: v.number(),
+  createdAt: v.number(),
+  revokedAt: v.optional(v.number()),
 };
 
 export const runtimeConversationEventsFields = {
@@ -1308,6 +1346,8 @@ export const jobWatchValidator = v.object({
   project: v.string(),
   stage: v.string(),
   sandboxName: v.string(),
+  // Where the machine keeps its workspaces and jobs.
+  mountRoot: v.optional(v.string()),
   traceId: v.optional(v.string()),
 });
 
@@ -1345,6 +1385,12 @@ export const sandboxReservationsFields = {
   externalId: v.string(),
   expiresAt: v.number(),
   ttlSeconds: v.optional(v.number()),
+  // The folder its workspace is mounted under; unset when it holds none.
+  mountRoot: v.optional(v.string()),
+  // The session its file system mount tokens name, made before the machine had an id.
+  mountSub: v.optional(v.string()),
+  // When a release first kept the machine for writes its mounts could not save.
+  unsavedSince: v.optional(v.number()),
 };
 
 export const cronsFields = {
@@ -1458,6 +1504,8 @@ export const dreamFilesFields = {
   before: v.optional(v.string()),
   after: v.optional(v.string()),
   beforeLine: v.optional(v.string()),
+  // The disk the folder had: a closed conversation's folder may be made again.
+  diskIdentity: v.optional(v.string()),
 };
 
 export const cronRunWaitsFields = {
@@ -1828,6 +1876,9 @@ export default defineSchema({
       "stageId",
     ])
     .index("by_sandboxConfigId", ["sandboxConfigId"]),
+  machineMounts: defineTable(machineMountsFields)
+    .index("by_accountId", ["accountId"])
+    .index("by_sandboxConfigId", ["sandboxConfigId"]),
   sandboxSnapshots: defineTable(sandboxSnapshotsFields)
     .index("by_accountId_and_name", ["accountId", "name"])
     .index("by_externalImageId_and_accountId", ["externalImageId", "accountId"])
@@ -1889,6 +1940,14 @@ export default defineSchema({
     .index("by_tokenHash", ["tokenHash"])
     .index("by_accountId", ["accountId"])
     .index("by_expiresAt", ["expiresAt"]),
+  workspaceMountTokens: defineTable(workspaceMountTokensFields)
+    .index("by_accountId_and_workspaceId", ["accountId", "workspaceId"])
+    .index("by_accountId_and_workspaceId_and_revokedAt_and_expiresAt", [
+      "accountId",
+      "workspaceId",
+      "revokedAt",
+      "expiresAt",
+    ]),
   uploadGrants: defineTable(uploadGrantsFields)
     .index("by_accountId_and_expiresAt", ["accountId", "expiresAt"])
     .index("by_expiresAt", ["expiresAt"]),

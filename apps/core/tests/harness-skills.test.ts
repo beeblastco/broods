@@ -1,9 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import * as realMount from "../src/harness/sandbox/s3-mount.ts";
-import type { S3Access, S3ObjectInfo } from "../src/shared/s3.ts";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
+import type { S3ObjectInfo } from "../src/shared/s3.ts";
 import * as realS3 from "../src/shared/s3.ts";
 import type { WorkspaceRuntimeConfig } from "../src/shared/domain/workspace-config.ts";
+import { getStorage } from "../src/shared/storage.ts";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
+import {
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "./helpers/file-system.ts";
 
 const ORIGINAL_ENV = { ...process.env };
 const s3Writes: Array<{
@@ -56,12 +68,7 @@ const writeS3ObjectMock = mock(
   },
 );
 const ensureS3DirectoryMarkersMock = mock(
-  async (
-    _bucket: string,
-    _key: string,
-    _root: string,
-    _access?: S3Access,
-  ) => {},
+  async (_bucket: string, _key: string) => {},
 );
 const copyS3ObjectMock = mock(
   async (
@@ -100,15 +107,12 @@ await mock.module("../src/shared/s3.ts", () => ({
   ensureS3DirectoryMarkers: ensureS3DirectoryMarkersMock,
 }));
 
-const resolveS3ReadTargetMock = mock(realMount.resolveS3ReadTarget);
-await mock.module("../src/harness/sandbox/s3-mount.ts", () => ({
-  ...realMount,
-  resolveS3ReadTarget: resolveS3ReadTargetMock,
-}));
+let fileSystem: FakeFileSystem;
+const DISK = "fs-0123456789abcdef0123456789abcdef01234567";
 
 beforeEach(() => {
+  fileSystem = startFakeFileSystem();
   process.env.SKILLS_BUCKET_NAME = "test-skills-bucket";
-  delete process.env.FILESYSTEM_BUCKET_NAME;
   s3Writes.length = 0;
   s3Copies.length = 0;
   s3Deletes.length = 0;
@@ -124,6 +128,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fileSystem.stop();
   process.env = { ...ORIGINAL_ENV };
 });
 
@@ -367,7 +372,6 @@ describe("loadConfiguredSkillPrompt", () => {
     );
     const scriptBytes = new TextEncoder().encode("print('ok')\n");
 
-    process.env.FILESYSTEM_BUCKET_NAME = "workspace-bucket";
     readS3TextMock.mockImplementation(async (_bucket: string, key: string) => {
       if (key.endsWith("SKILL.md")) return skillContent;
       if (key.endsWith("scripts/analyze.py")) return "print('ok')\n";
@@ -424,35 +428,33 @@ describe("loadConfiguredSkillPrompt", () => {
     expect(result.prompt).toContain(
       "`bash .claude/skills/script-skill/script.sh`",
     );
-    expect(s3Copies).toContainEqual({
-      sourceBucket: "test-skills-bucket",
-      sourceKey: "acct_test/script-skill/scripts/analyze.py",
-      destinationBucket: "workspace-bucket",
-      destinationKey:
-        "fs-0123456789abcdef0123456789abcdef01234567/.claude/skills/script-skill/scripts/analyze.py",
-      options: { contentType: "text/plain; charset=utf-8", executable: true },
-    });
     // Mirrored into the .agents/skills location for tools that expect it.
     expect(result.prompt).toContain("`.agents/skills/script-skill`");
-    expect(s3Copies).toContainEqual({
-      sourceBucket: "test-skills-bucket",
-      sourceKey: "acct_test/script-skill/scripts/analyze.py",
-      destinationBucket: "workspace-bucket",
-      destinationKey:
-        "fs-0123456789abcdef0123456789abcdef01234567/.agents/skills/script-skill/scripts/analyze.py",
-      options: { contentType: "text/plain; charset=utf-8", executable: true },
-    });
-    expect(
-      s3Writes.filter((write) => write.key.endsWith(".stage.json")),
-    ).toHaveLength(0);
+    const staged = fileSystem.disks.get(DISK);
+    for (const dir of [".claude/skills", ".agents/skills"]) {
+      expect(staged?.get(`${dir}/script-skill/scripts/analyze.py`)).toEqual(
+        scriptBytes,
+      );
+      expect(staged?.has(`${dir}/script-skill/SKILL.md`)).toBe(true);
+    }
+    expect(s3Writes).toHaveLength(0);
+    expect(s3Copies).toHaveLength(0);
   });
 
   it("re-stages from source on every load, replacing stale staged files", async () => {
     const skillContent = createSkillMarkdown("refresh-skill", "Refresh skill");
-    const canonicalPrefix =
-      "fs-0123456789abcdef0123456789abcdef01234567/.claude/skills/refresh-skill/";
+    // A stale file from a prior load that is no longer in the source bundle.
+    fileSystem.disks.set(
+      DISK,
+      new Map([
+        [".claude/skills/refresh-skill/old.py", new Uint8Array(10)],
+        [".claude/skills/refresh-skill/SKILL.md", new Uint8Array(10)],
+        // A folder where the bundle now has a file.
+        [".agents/skills/refresh-skill/SKILL.md/old.txt", new Uint8Array(1)],
+        ["keep.md", new Uint8Array(1)],
+      ]),
+    );
 
-    process.env.FILESYSTEM_BUCKET_NAME = "workspace-bucket";
     readS3TextMock.mockImplementation(async (_bucket: string, key: string) => {
       if (key.endsWith("SKILL.md")) return skillContent;
       throw new Error("NoSuchKey");
@@ -468,11 +470,6 @@ describe("loadConfiguredSkillPrompt", () => {
             },
           ];
         }
-        if (prefix === canonicalPrefix) {
-          // A stale file from a prior load that is no longer in the source bundle.
-          return [{ key: `${prefix}old.py`, size: 10, etag: "stale-etag" }];
-        }
-
         return [];
       },
     );
@@ -480,6 +477,16 @@ describe("loadConfiguredSkillPrompt", () => {
     const { loadConfiguredSkillPrompt } =
       await import("../src/harness/skills.ts");
 
+    // The skill is there at every step: a run may read it while it is staged again.
+    const missing: string[] = [];
+    fileSystem.before = (method, path): undefined => {
+      if (
+        !fileSystem.disks
+          .get(DISK)
+          ?.has(".claude/skills/refresh-skill/SKILL.md")
+      )
+        missing.push(`${method} ${path}`);
+    };
     const result = await loadConfiguredSkillPrompt(
       "acct_test",
       ["acct_test/refresh-skill"],
@@ -488,21 +495,14 @@ describe("loadConfiguredSkillPrompt", () => {
       workspace({ provider: "s3" }),
     );
 
+    fileSystem.before = undefined;
+    expect(missing).toEqual([]);
     expect(result.stagedFiles).toEqual(["SKILL.md"]);
-    expect(s3Copies).toContainEqual({
-      sourceBucket: "test-skills-bucket",
-      sourceKey: "acct_test/refresh-skill/SKILL.md",
-      destinationBucket: "workspace-bucket",
-      destinationKey: `${canonicalPrefix}SKILL.md`,
-      options: { contentType: "text/plain; charset=utf-8", executable: false },
-    });
-    expect(
-      s3Writes.filter((write) => write.key.endsWith(".stage.json")),
-    ).toHaveLength(0);
-    expect(s3Deletes).toContainEqual({
-      bucket: "workspace-bucket",
-      key: `${canonicalPrefix}old.py`,
-    });
+    expect([...(fileSystem.disks.get(DISK)?.keys() ?? [])].sort()).toEqual([
+      ".agents/skills/refresh-skill/SKILL.md",
+      ".claude/skills/refresh-skill/SKILL.md",
+      "keep.md",
+    ]);
   });
 });
 
@@ -510,7 +510,6 @@ describe("skill staging per workspace storage", () => {
   const skillContent = createSkillMarkdown("run-skill", "Run skill");
 
   beforeEach(() => {
-    process.env.FILESYSTEM_BUCKET_NAME = "workspace-bucket";
     readS3TextMock.mockImplementation(async () => skillContent);
     listS3PrefixMock.mockImplementation(async (_bucket, prefix) =>
       prefix === "acct_test/run-skill/"
@@ -519,93 +518,56 @@ describe("skill staging per workspace storage", () => {
     );
   });
 
-  it("writes into a bring-your-own bucket with that bucket's credentials", async () => {
-    const access = { region: "eu-west-1" };
-    resolveS3ReadTargetMock.mockImplementationOnce(async () => ({
-      bucket: "customer-bucket",
-      prefix: "team/support/",
-      access: access,
+  it("stages onto an own bucket's plain disk with that bucket's keys", async () => {
+    process.env.AWS_REGION = "us-east-1";
+    const own = {
+      ...workspace({
+        provider: "s3",
+        bucket: "customer-bucket",
+        prefix: "team",
+        auth: {
+          type: "r2",
+          accessKeyId: "${R2_ID}",
+          secretAccessKey: "${R2_KEY}",
+        },
+        endpoint:
+          "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
+        owner: { accountId: "acct_test", workspaceId: "ws_1" },
+      }),
+    };
+    const mint = spyOn(
+      getStorage().workspaceConfigs,
+      "mintBucketCredentials",
+    ).mockImplementation(async () => ({
+      accessKeyId: "key",
+      secretAccessKey: "secret",
+      sessionToken: "session",
+      expiration: "2099-01-01T00:00:00.000Z",
     }));
     const { loadConfiguredSkillPrompt } =
       await import("../src/harness/skills.ts");
 
-    const result = await loadConfiguredSkillPrompt(
-      "acct_test",
-      ["acct_test/run-skill"],
-      "acct_test/run-skill",
-      [],
-      workspace({ provider: "s3", bucket: "customer-bucket", prefix: "team" }),
-    );
+    try {
+      const result = await loadConfiguredSkillPrompt(
+        "acct_test",
+        ["acct_test/run-skill"],
+        "acct_test/run-skill",
+        [],
+        own,
+      );
 
-    expect(result.stagedFiles).toEqual(["run.sh"]);
-    expect(s3Copies).toEqual([]);
-    expect(s3Writes.map((write) => [write.bucket, write.key])).toEqual([
-      ["customer-bucket", "team/support/.claude/skills/run-skill/"],
-      ["customer-bucket", "team/support/.agents/skills/run-skill/"],
-      ["customer-bucket", "team/support/.claude/skills/run-skill/run.sh"],
-      ["customer-bucket", "team/support/.agents/skills/run-skill/run.sh"],
-    ]);
-    expect(s3Writes[0]?.options?.access).toBe(access);
-    expect(ensureS3DirectoryMarkersMock.mock.calls).toEqual(
-      [".claude", ".agents"].map((dir) => [
-        "customer-bucket",
-        `team/support/${dir}/skills/run-skill/`,
-        "team/support/",
-        access,
-      ]),
-    );
-  });
-
-  it("marks each folder once, before the files are copied", async () => {
-    const files = ["SKILL.md", "docs/a.md", "docs/b.md", "docs/deep/c.md"];
-    listS3PrefixMock.mockImplementation(async (_bucket, prefix) =>
-      prefix === "acct_test/run-skill/"
-        ? files.map((file) => ({ key: `${prefix}${file}`, size: 9, etag: "e" }))
-        : [],
-    );
-    resolveS3ReadTargetMock.mockImplementationOnce(async () => ({
-      bucket: "customer-bucket",
-      prefix: "team/",
-      access: { region: "eu-west-1" },
-    }));
-    const { loadConfiguredSkillPrompt } =
-      await import("../src/harness/skills.ts");
-
-    await loadConfiguredSkillPrompt(
-      "acct_test",
-      ["acct_test/run-skill"],
-      "acct_test/run-skill",
-      [],
-      workspace({ provider: "s3", bucket: "customer-bucket", prefix: "team" }),
-    );
-
-    expect(ensureS3DirectoryMarkersMock).toHaveBeenCalledTimes(2);
-    for (const dir of [".claude", ".agents"]) {
-      const skill = `team/${dir}/skills/run-skill/`;
-      expect(
-        s3Writes
-          .filter((write) => write.key.startsWith(skill))
-          .map((write) => write.key.slice(skill.length)),
-      ).toEqual(["", "docs/", "docs/deep/", ...files]);
+      expect(result.stagedFiles).toEqual(["run.sh"]);
+      expect(fileSystem.plain.get(DISK)).toMatchObject({
+        plain: { store: "s3://customer-bucket/team" },
+      });
+      expect([...(fileSystem.disks.get(DISK)?.keys() ?? [])].sort()).toEqual([
+        ".agents/skills/run-skill/run.sh",
+        ".claude/skills/run-skill/run.sh",
+      ]);
+      expect(s3Writes).toEqual([]);
+    } finally {
+      mint.mockRestore();
     }
-  });
-
-  it("stages nothing on a disk workspace, whose files live on its sandbox", async () => {
-    const { loadConfiguredSkillPrompt } =
-      await import("../src/harness/skills.ts");
-
-    const result = await loadConfiguredSkillPrompt(
-      "acct_test",
-      ["acct_test/run-skill"],
-      "acct_test/run-skill",
-      [],
-      workspace({ provider: "disk" }),
-    );
-
-    expect(result.stagedPath).toBeUndefined();
-    expect(s3Copies).toEqual([]);
-    expect(s3Writes).toEqual([]);
-    expect(result.prompt).toContain("No sandbox staging path");
   });
 });
 

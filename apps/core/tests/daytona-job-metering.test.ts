@@ -16,13 +16,18 @@ import type {
   setSandboxInstanceStatus,
   upsertSandboxInstance,
 } from "../src/shared/convex/sandbox-instances.ts";
-import type { SandboxExecutorConfig } from "../src/harness/sandbox/types.ts";
+import type {
+  SandboxExecutorConfig,
+  SandboxReservationRecord,
+} from "../src/harness/sandbox/types.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import * as planLimits from "../src/harness/plan-limits.ts";
 
 const IDLE_SECONDS = 15 * 60;
 const MACHINE_ID = "sbx_1";
 const MINUTE = 60_000;
+// Where the machine was made, not where the config would put a new one.
+const MOUNT_ROOT = "/mnt/first-root";
 
 // One vCPU, so vCPU-seconds are machine seconds.
 let row: Parameters<typeof sandboxAccrual>[0] | undefined;
@@ -37,6 +42,7 @@ let key = "";
 // Quiet: the job prints nothing and uses no CPU.
 const run = mock(async (script: string) => {
   let stdout = "";
+  if (script.includes(".fp-jobs")) expect(script).toContain(MOUNT_ROOT);
   if (script.includes("setsid")) isJobRunning = true;
   else if (script.includes("base64 | tr")) {
     stdout = `${isJobRunning ? "running" : "done 0"}\n\n0 0\n`;
@@ -78,7 +84,12 @@ await mock.module("../src/harness/sandbox/instance-store.ts", () => ({
   claimSandboxInstance: async (): Promise<boolean> => true,
   deleteSandboxInstance: async (): Promise<void> => {},
   getSandboxExternalId: async (): Promise<string> => MACHINE_ID,
-  getSandboxReservationRecord: async (): Promise<null> => null,
+  getSandboxReservationRecord: async (): Promise<SandboxReservationRecord> => ({
+    externalId: MACHINE_ID,
+    claimedAt: 0,
+    expiresAt: 0,
+    mountRoot: MOUNT_ROOT,
+  }),
   saveSandboxInstance: async (): Promise<void> => {},
 }));
 
@@ -236,7 +247,7 @@ async function launch(
     },
   };
   const executor = createSandboxExecutor(config);
-  await executor.runBackground!({
+  const { mountRoot } = await executor.runBackground!({
     code: "sleep 1800",
     jobId: "job_1",
     reservationKey: key,
@@ -254,6 +265,7 @@ async function launch(
       reservationKey: key,
       externalId: MACHINE_ID,
     },
+    mountRoot: mountRoot,
     isSensitive: (): boolean => false,
     isRunOver: (): boolean => true,
   })?.start();

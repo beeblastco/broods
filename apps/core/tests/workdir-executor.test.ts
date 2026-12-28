@@ -9,19 +9,23 @@ import {
   jest,
   mock,
   setSystemTime,
-  spyOn,
 } from "bun:test";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requestBodyText, stubPublicDns } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
+import {
+  inSandbox,
+  tellNotice,
+  withOwed,
+  WRITES_LOST_EXIT,
+} from "../src/harness/sandbox/file-system-session.ts";
+import {
+  inMount,
+  runWithoutFileSystem,
+  sessionStdout,
+} from "./helpers/file-system.ts";
 import type { WorkdirSandboxExecutor as WorkdirExecutor } from "../src/harness/sandbox/workdir-executor.ts";
 import type { SandboxSnapshotRecord } from "../src/shared/convex/sandbox-snapshots.ts";
 import type { SandboxRunResult } from "../src/harness/sandbox/types.ts";
@@ -36,11 +40,21 @@ interface FetchCall {
 }
 
 let fetchCalls: FetchCall[] = [];
+let fileSystemCalls: string[] = [];
+let fileSystemAway = false;
+const FILE_SYSTEM_URL = "http://file-system.test:7002";
 let reconnectState = "running";
 let execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
 let createRefusal: number | null = null;
+// Runs while the host holds an exec's answer back.
+let duringExec: ((cmd: string) => Promise<void>) | null = null;
 let execRefusal: number | null = null;
-let mountCheckExitCode = 0;
+// Refuses the agent's command only, after its mount came up.
+let commandRefusal: number | null = null;
+let mountExitCode = 0;
+let mountAnswer: Parameters<typeof sessionStdout>[1] = {};
+let drainExitCode = 0;
+let drainError = "";
 let pendingDelete: Promise<void> | null = null;
 let execElapsedMs = 0;
 let resumeInFlight = false;
@@ -93,20 +107,13 @@ function sandboxObject(id: string, state: string): Record<string, unknown> {
   };
 }
 
-function isMountCheck(body: Record<string, unknown> | undefined): boolean {
-  const env = body?.env;
-  const carriesCredentials =
-    typeof env === "object" && env !== null && "AWS_ACCESS_KEY_ID" in env;
-
-  return String(body?.cmd).includes("mountpoint -q") && !carriesCredentials;
-}
-
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(payload === undefined ? null : JSON.stringify(payload), {
     status: status,
   });
 }
 
+let imageHasNoFileSystem = false;
 // Workdir answers 404 "not_found" for a sandbox it does not have.
 function failedResponse(status: number): Response {
   return jsonResponse(
@@ -127,6 +134,13 @@ let failedExecs: number[] = [];
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
     const full = String(url);
+    if (full.startsWith(FILE_SYSTEM_URL)) {
+      fileSystemCalls.push(
+        `${init?.method ?? "GET"} ${full.slice(FILE_SYSTEM_URL.length)}`,
+      );
+
+      return Response.json({}, { status: fileSystemAway ? 503 : 200 });
+    }
     const path = full.replace(/^https?:\/\/[^/]+/, "");
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body
@@ -158,6 +172,7 @@ const fetchMock = mock(
       );
     }
     if (method === "POST" && path.endsWith("/exec")) {
+      await duringExec?.(String(body?.cmd));
       const failure = failedExecs.shift();
       if (failure !== undefined) return failedResponse(failure);
       if (execRefusal !== null) {
@@ -166,8 +181,29 @@ const fetchMock = mock(
           execRefusal,
         );
       }
-      if (isMountCheck(body))
-        return jsonResponse({ exit_code: mountCheckExitCode, stdout: "" });
+      const script = String(body?.cmd);
+      if (script.includes("file-system session up "))
+        return jsonResponse({
+          exit_code: mountExitCode,
+          stdout: sessionStdout(script, mountAnswer),
+          stderr: "",
+        });
+      if (imageHasNoFileSystem && script.includes("file-system session ")) {
+        const { exitCode, ...output } = runWithoutFileSystem(script);
+
+        return jsonResponse({ exit_code: exitCode, ...output });
+      }
+      if (/file-system session (down|flush) /.test(script))
+        return jsonResponse({
+          exit_code: drainExitCode,
+          stdout: sessionStdout(script, { error: drainError }),
+          stderr: "",
+        });
+      if (commandRefusal !== null)
+        return jsonResponse(
+          { error: { code: "internal", message: "exec lost" } },
+          commandRefusal,
+        );
       if (execElapsedMs > 0) setSystemTime(Date.now() + execElapsedMs);
 
       return jsonResponse(execResult);
@@ -227,7 +263,11 @@ const getSandboxReservationRecordMock = mock(
   async (
     _provider: string,
     _key: string,
-  ): Promise<{ externalId: string; claimedAt: number } | null> =>
+  ): Promise<{
+    externalId: string;
+    claimedAt: number;
+    mountRoot?: string;
+  } | null> =>
     storedSandboxExternalId === null
       ? null
       : { externalId: storedSandboxExternalId, claimedAt: storedReservedAt },
@@ -267,25 +307,6 @@ const findSandboxSnapshotMock = mock(
 await mock.module("../src/shared/convex/sandbox-snapshots.ts", () => ({
   findSandboxSnapshot: findSandboxSnapshotMock,
   upsertSandboxSnapshot: mock(async (): Promise<void> => {}),
-}));
-
-let lastAssumeRoleInput: Record<string, unknown> | undefined;
-const assumeRoleSendMock = mock(async () => ({
-  Credentials: {
-    AccessKeyId: "ASIA_TEMP",
-    SecretAccessKey: "temp-secret",
-    SessionToken: "temp-token",
-  },
-}));
-await mock.module("@aws-sdk/client-sts", () => ({
-  STSClient: class {
-    send = assumeRoleSendMock;
-  },
-  AssumeRoleCommand: class {
-    constructor(input: Record<string, unknown>) {
-      lastAssumeRoleInput = input;
-    }
-  },
 }));
 
 const NS = "fs-0123456789abcdef0123456789abcdef01234567";
@@ -353,7 +374,20 @@ beforeEach(() => {
   execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
   createRefusal = null;
   execRefusal = null;
-  mountCheckExitCode = 0;
+  duringExec = null;
+  commandRefusal = null;
+  mountExitCode = 0;
+  drainExitCode = 0;
+  drainError = "";
+  imageHasNoFileSystem = false;
+  mountAnswer = {};
+  fileSystemCalls = [];
+  process.env.FILE_SYSTEM_URL = FILE_SYSTEM_URL;
+  process.env.FILE_SYSTEM_ADMIN_SECRET =
+    "admin-secret-0123456789abcdef0123456789";
+  process.env.FILE_SYSTEM_TOKEN_SECRET =
+    "token-secret-0123456789abcdef0123456789";
+  process.env.FILE_SYSTEM_MOUNT_ADDRESS = "file-system.test:7001";
   pendingDelete = null;
   execElapsedMs = 0;
   resumeInFlight = false;
@@ -361,15 +395,9 @@ beforeEach(() => {
   releaseHungResume = (): void => {};
   storedSandboxExternalId = null;
   storedReservedAt = Date.now();
-  process.env.AWS_REGION = "us-east-1";
-  process.env.FILESYSTEM_BUCKET_NAME = "workspace-bucket";
   delete process.env.WORKDIR_URL;
   delete process.env.WORKDIR_API_KEY;
-  // Default to the static-key (declarative) mount path; role tests opt in.
-  delete process.env.SANDBOX_MOUNT_ROLE_ARN;
-  lastAssumeRoleInput = undefined;
   fetchMock.mockClear();
-  assumeRoleSendMock.mockClear();
   getSandboxExternalIdMock.mockClear();
   claimSandboxInstanceMock.mockClear();
   saveSandboxInstanceMock.mockClear();
@@ -447,10 +475,64 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(
       fetchCalls.find((c) => c.method === "POST" && c.path === "/v1/sandboxes"),
     ).toBeTruthy();
-    expect(execCalls()[0]!.body).toMatchObject({
-      cmd: "timeout -k 5 30 bash -c 'echo hi && ls'",
-      cwd: `/mnt/workspaces/${NS}`,
+    const [, command, drain] = execCalls();
+    expect(String(command!.body?.cmd)).toContain("file-system session exec ");
+    // The mount ships and stops before the sandbox is deleted.
+    expect(String(drain!.body?.cmd)).toEndWith(
+      "exec file-system session down --stop-users 10 --timeout 90 --json --all '/mnt/workspaces'",
+    );
+    const deleted = fetchCalls.findIndex((c) => c.method === "DELETE");
+    expect(deleted).toBeGreaterThan(fetchCalls.indexOf(drain!));
+    await tick();
+    expect(fileSystemCalls).toContain(`POST /v1/disks/${NS}/revoke`);
+  });
+
+  it("fails an ephemeral run whose mount could not ship its writes", async (): Promise<void> => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
     });
+    drainExitCode = 5;
+    drainError = "workspace changes were not saved: NOT SHIPPED";
+
+    await expect(
+      executor.run({
+        code: "echo saved > file",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("workspace changes were not saved");
+    await tick();
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(true);
+  });
+
+  it("drains a mounted workspace when the command fails, keeping the command's error and naming a failed drain", async (): Promise<void> => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
+    });
+    commandRefusal = 500;
+    drainExitCode = 5;
+    drainError = "workspace changes were not saved: NOT SHIPPED";
+
+    const error = await executor
+      .run({
+        code: "echo saved > file",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(String(error)).toContain("exec lost");
+    expect(String(error)).toContain(
+      "the workspace's last writes may not be saved, so look before you run this again: /ws: workspace changes were not saved",
+    );
+    expect(execCommands().at(-1)).toContain("file-system session down ");
+    await tick();
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(true);
   });
 
@@ -530,6 +612,32 @@ describe("WorkdirSandboxExecutor.run", () => {
         exitCode: null,
         timedOut: true,
       });
+    }
+  });
+
+  it("answers a command no signal ends shortly after its deadline", async (): Promise<void> => {
+    const started = Promise.withResolvers<void>();
+    duringExec = async (): Promise<void> => {
+      started.resolve();
+      await new Promise((): void => {});
+    };
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
+    });
+    jest.useFakeTimers();
+    try {
+      const running = executor.run({
+        code: "cat gone.txt",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      await started.promise;
+      jest.advanceTimersByTime(45_000);
+
+      expect(await running).toMatchObject({ exitCode: null, timedOut: true });
+    } finally {
+      jest.useRealTimers();
     }
   });
 
@@ -835,162 +943,168 @@ describe("WorkdirSandboxExecutor.run", () => {
     });
   });
 
-  it("declares a top-level S3 mount and references AWS secret env names (not inline creds)", async () => {
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: {
-        workdirUrl: BASE,
-        mountAwsS3Buckets: true,
+  it("lets a workspace sandbox reach the file server host however its egress is set", async () => {
+    for (const [network, allow] of [
+      [{ mode: "deny-all" }, [{ type: "domain", value: "file-system.test" }]],
+      [
+        { mode: "restricted", allowCidrs: ["10.0.0.0/8"] },
+        [{ type: "domain", value: "file-system.test" }, "10.0.0.0/8"],
+      ],
+    ] as const) {
+      fetchCalls = [];
+      const executor = await newExecutor({
+        provider: "sandbox",
+        network: network,
+        options: { workdirUrl: BASE },
+      });
+      await executor.run({
+        code: "ls",
+        namespace: NS,
         workspaceRoot: "/mnt/workspaces",
-      },
-    });
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      expect((createBody().startup as Record<string, unknown>).network).toEqual(
+        { egress: "allowlist", allow: allow },
+      );
+    }
 
-    const result = await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(result).toMatchObject({ ok: true, provider: "sandbox" });
-    const body = createBody();
-    expect(body.mounts).toEqual([
-      {
-        type: "s3",
-        bucket: "workspace-bucket",
-        mount_path: `/mnt/workspaces/${NS}`,
-        // workdir defaults S3 mounts to read-only; the workspace mount opts out.
-        read_only: false,
-        prefix: `${NS}/`,
-        region: "us-east-1",
-      },
-    ]);
-    // mount-s3 reads spec.secret_env, which workdir fills from these named org secrets.
-    expect((body.startup as Record<string, unknown>).secrets).toEqual([
-      "AWS_ACCESS_KEY_ID",
-      "AWS_SECRET_ACCESS_KEY",
-    ]);
-    expect(JSON.stringify(body)).not.toContain("startup.env");
-  });
-
-  it("rejects an S3 mount without a namespace", async () => {
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE, mountAwsS3Buckets: true },
-    });
-
-    await expect(
-      executor.run({ code: "ls", timeoutSeconds: 30, outputLimitBytes: 4096 }),
-    ).rejects.toThrow(
-      "an AWS S3 workspace mount requires a workspace namespace",
-    );
-  });
-
-  it("mounts S3 via exec with scoped assume-role credentials when SANDBOX_MOUNT_ROLE_ARN is set", async () => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: {
-        workdirUrl: BASE,
-        mountAwsS3Buckets: true,
+    for (const [address, cidr] of [
+      ["tls://10.1.2.3:7001", "10.1.2.3/32"],
+      ["[2001:db8::7]:7001", "2001:db8::7/128"],
+    ] as const) {
+      process.env.FILE_SYSTEM_MOUNT_ADDRESS = address;
+      fetchCalls = [];
+      await (
+        await newExecutor({
+          provider: "sandbox",
+          network: { mode: "deny-all" },
+          options: { workdirUrl: BASE },
+        })
+      ).run({
+        code: "ls",
+        namespace: NS,
         workspaceRoot: "/mnt/workspaces",
-      },
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      expect((createBody().startup as Record<string, unknown>).network).toEqual(
+        {
+          egress: "allowlist",
+          allow: [cidr],
+        },
+      );
+    }
+  });
+
+  it("mounts the workspace's file system disk in its own exec, the token never in the command's env", async () => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
     });
 
-    const result = await executor.run({
+    // A namespace of its own: core makes each managed disk once per process.
+    await executor.run({
       code: "ls",
-      namespace: NS,
+      namespace: "fs-mounted",
       workspaceRoot: "/mnt/workspaces",
       timeoutSeconds: 30,
       outputLimitBytes: 4096,
     });
 
-    expect(result).toMatchObject({ ok: true, provider: "sandbox" });
-    // Role mode: the org secret store holds no per-namespace creds, so nothing mounts on create.
-    const body = createBody();
-    expect(body.mounts).toBeUndefined();
-    expect(
-      (body.startup as Record<string, unknown> | undefined)?.secrets,
-    ).toBeUndefined();
-
-    const mount = execCalls().find((c) =>
-      String(c.body?.cmd).includes("mount-s3"),
+    expect(createBody().mounts).toBeUndefined();
+    expect(fileSystemCalls).toEqual(["PUT /v1/disks/fs-mounted?mode=511"]);
+    const [mount, command] = execCalls();
+    expect(mount?.body?.cmd).toBe(
+      "exec file-system session up --json --server 'file-system.test:7001' '/mnt/workspaces/fs-mounted'",
     );
-    expect(mount).toBeTruthy();
-    expect(String(mount!.body?.cmd)).toContain(`'--prefix' '${NS}/'`);
-    expect(String(mount!.body?.cmd)).toContain("'--allow-delete'");
-    expect(String(mount!.body?.cmd)).toContain("'--allow-overwrite'");
-    // Clears a wedged FUSE endpoint first, and stamps the mount so aged credentials show.
-    expect(String(mount!.body?.cmd)).toContain("fusermount -u");
-    expect(String(mount!.body?.cmd)).toContain("umount -l");
-    expect(String(mount!.body?.cmd)).toContain(".mounted-at");
-    expect(String(mount!.body?.cmd)).toContain(`-lt ${45 * 60}`);
-    // The stamp is on agent-writable disk: a non-numeric one must read as unknown age, not
-    // abort the mount arithmetic and strand the workspace.
-    expect(String(mount!.body?.cmd)).toContain(
-      `case "$stamp" in '' | *[!0-9]* | 0?* | ???????????*) stamp=0 ;; esac;`,
+    expect(Object.keys(mount?.body?.env as object)).toEqual([
+      "FILE_SYSTEM_TOKEN",
+    ]);
+    const inWorkspace = inMount("/mnt/workspaces/fs-mounted", "ls");
+    expect(command?.body?.cmd).toBe(
+      `timeout -k 5 30 bash -c '${inWorkspace.replaceAll("'", "'\\''")}'`,
     );
-    expect(String(mount!.body?.cmd)).toContain(`[ "$age" -ge 0 ]`);
-    expect(mount!.body?.env).toMatchObject({
-      AWS_ACCESS_KEY_ID: "ASIA_TEMP",
-      AWS_SECRET_ACCESS_KEY: "temp-secret",
-      AWS_SESSION_TOKEN: "temp-token",
-    });
-    expect(String(lastAssumeRoleInput?.Policy)).toContain(
-      `workspace-bucket/${NS}/`,
+    expect(JSON.stringify(command?.body?.env ?? {})).not.toContain(
+      "FILE_SYSTEM_TOKEN",
     );
   });
 
-  it("mounts a managed workspace (no storage block) whenever the run has a namespace", async () => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
+  it("skips mounting for a run with no workspace", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    const result = await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(result).toMatchObject({ ok: true, provider: "sandbox" });
-    const mount = execCalls().find((c) =>
-      String(c.body?.cmd).includes("mount-s3"),
-    );
-    expect(mount).toBeTruthy();
-    expect(String(mount!.body?.cmd)).toContain(`'--prefix' '${NS}/'`);
-  });
-
-  it("declares a managed-workspace mount without a role (no storage, no opt-in flag)", async () => {
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
+      options: { workdirUrl: BASE },
     });
 
     await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
+      code: "echo hi",
       timeoutSeconds: 30,
       outputLimitBytes: 4096,
     });
 
-    expect(createBody().mounts).toEqual([
-      {
-        type: "s3",
-        bucket: "workspace-bucket",
-        mount_path: `/mnt/workspaces/${NS}`,
-        read_only: false,
-        prefix: `${NS}/`,
-        region: "us-east-1",
-      },
-    ]);
+    expect(fileSystemCalls).toEqual([]);
+    expect(execCommands()).toEqual(["timeout -k 5 30 bash -c 'echo hi'"]);
+  });
+
+  it("fails the run with the mount's own error, and still deletes an ephemeral sandbox", async (): Promise<void> => {
+    mountExitCode = 5;
+    mountAnswer = { error: "the server does not answer the mount" };
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
+    });
+
+    await expect(
+      executor.run({
+        code: "ls",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow(
+      "nothing was run: /ws: the server does not answer the mount",
+    );
+    await drainInFlight();
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(true);
+  });
+
+  it("reserves a persistent sandbox, reconnects by stored id, and never deletes it", async () => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await executor.run({
+      code: "echo one",
+      reservationKey: "tool:acct_1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect(claimSandboxInstanceMock).toHaveBeenCalledWith(
+      "sandbox",
+      "tool:acct_1",
+      "sbx_new",
+      undefined,
+      undefined,
+      {},
+    );
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
+
+    fetchCalls = [];
+    reconnectState = "stopped";
+    await executor.run({
+      code: "echo two",
+      reservationKey: "tool:acct_1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect(
+      fetchCalls.some((c) => c.method === "POST" && c.path === "/v1/sandboxes"),
+    ).toBe(false);
+    expect(fetchCalls.some((c) => c.path.endsWith("/resume"))).toBe(true);
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
   it("gives two sandbox configs on one workspace a machine each, with the workspace at one path", async (): Promise<void> => {
@@ -1012,7 +1126,6 @@ describe("WorkdirSandboxExecutor.run", () => {
         provider: "sandbox",
         persistent: true,
         snapshot: image,
-        onCreate: ["echo made"],
         options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
         controlPlane: {
           accountId: "acct_1",
@@ -1037,177 +1150,17 @@ describe("WorkdirSandboxExecutor.run", () => {
       getSandboxReservationRecordMock.mockImplementation(record!);
     }
 
+    expect([...rows.keys()]).toEqual([`${NS}@cfg_open`, `${NS}@cfg_shut`]);
     const created = fetchCalls
       .filter((c) => c.method === "POST" && c.path === "/v1/sandboxes")
       .map((c) => c.body?.image);
     expect(created).toEqual(["img-open", "img-shut"]);
-    expect([...rows.keys()]).toEqual([`${NS}@cfg_open`, `${NS}@cfg_shut`]);
-    expect(execCommands().some((cmd) => cmd.includes("echo made"))).toBe(true);
     expect(execCommands().some((cmd) => cmd.includes("@cfg"))).toBe(false);
   });
 
-  it("skips mounting for namespace-less runs when nothing opts in", async () => {
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE },
-    });
-
-    const result = await executor.run({
-      code: "ls",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(result).toMatchObject({ ok: true, provider: "sandbox" });
-    expect(createBody().mounts).toBeUndefined();
-    expect(
-      execCalls().some((c) => String(c.body?.cmd).includes("mount-s3")),
-    ).toBe(false);
-  });
-
-  it("mounts a bring-your-own bucket via exec using the workspace storage assume-role", async () => {
-    const { getStorage } = await import("../src/shared/storage.ts");
-    const externalId = spyOn(
-      getStorage().workspaceConfigs,
-      "storageExternalId",
-    ).mockImplementation(async (accountId) => `broods-ext-${accountId}`);
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-      storage: {
-        provider: "s3",
-        bucket: "acme-bucket",
-        prefix: "agents",
-        region: "us-west-2",
-        auth: {
-          type: "assumeRole",
-          roleArn: "arn:aws:iam::222222222222:role/byo",
-        },
-        owner: { accountId: "acct_byo", workspaceId: "ws_byo" },
-      },
-    });
-
-    const result = await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(result).toMatchObject({ ok: true, provider: "sandbox" });
-    expect(createBody().mounts).toBeUndefined();
-    const mount = execCalls().find((c) =>
-      String(c.body?.cmd).includes("mount-s3"),
-    );
-    expect(mount).toBeTruthy();
-    expect(String(mount!.body?.cmd)).toContain("'acme-bucket'");
-    // A BYO mount is always prefix-scoped; whole-bucket mounts are refused.
-    expect(String(mount!.body?.cmd)).toContain("'--prefix' 'agents/'");
-    expect(mount!.body?.env).toMatchObject({
-      AWS_ACCESS_KEY_ID: "ASIA_TEMP",
-      AWS_SESSION_TOKEN: "temp-token",
-    });
-    expect(lastAssumeRoleInput?.RoleArn).toBe(
-      "arn:aws:iam::222222222222:role/byo",
-    );
-    expect(lastAssumeRoleInput?.ExternalId).toBe("broods-ext-acct_byo");
-    externalId.mockRestore();
-  });
-
-  it("still deletes an ephemeral sandbox when minting its mount credentials fails", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    assumeRoleSendMock.mockImplementationOnce(async (): Promise<never> => {
-      throw new Error("sts down");
-    });
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    await expect(
-      executor.run({
-        code: "ls",
-        namespace: NS,
-        workspaceRoot: "/mnt/workspaces",
-        timeoutSeconds: 30,
-        outputLimitBytes: 4096,
-      }),
-    ).rejects.toThrow("sts down");
-    expect(
-      fetchCalls.some(
-        (c): boolean =>
-          c.method === "DELETE" && c.path === "/v1/sandboxes/sbx_new",
-      ),
-    ).toBe(true);
-    expect(execCalls()).toHaveLength(0);
-  });
-
-  it("leaves no unhandled rejection when the create fails while credentials are minting", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    createRefusal = 503;
-    assumeRoleSendMock.mockImplementationOnce(async (): Promise<never> => {
-      throw new Error("sts down");
-    });
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on("unhandledRejection", onUnhandled);
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    try {
-      await expect(
-        executor.run({
-          code: "ls",
-          namespace: NS,
-          workspaceRoot: "/mnt/workspaces",
-          timeoutSeconds: 30,
-          outputLimitBytes: 4096,
-        }),
-      ).rejects.toThrow("admission ceiling");
-      await tick();
-
-      expect(unhandled).toEqual([]);
-      expect(assumeRoleSendMock).toHaveBeenCalledTimes(1);
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
-    }
-  });
-
-  it("mounts a freshly created reserved sandbox without probing for a mount first", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(assumeRoleSendMock).toHaveBeenCalledTimes(1);
-    const commands = execCommands();
-    expect(commands).toHaveLength(2);
-    expect(commands[0]).toContain("mount-s3");
-    expect(commands[1]).toBe("timeout -k 5 30 bash -c 'ls'");
-  });
-
-  it("checks a reserved sandbox's live mount without minting credentials", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
+  it("sets the guest clock to now after a resume, before the workspace mount", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
+    reconnectState = "stopped";
     const executor = await newExecutor({
       provider: "sandbox",
       persistent: true,
@@ -1222,102 +1175,12 @@ describe("WorkdirSandboxExecutor.run", () => {
       outputLimitBytes: 4096,
     });
 
-    expect(assumeRoleSendMock).not.toHaveBeenCalled();
-    const commands = execCommands();
-    expect(commands).toHaveLength(2);
-    expect(commands[0]).toContain(`mountpoint -q '/mnt/workspaces/${NS}'`);
-    expect(commands[1]).toBe("timeout -k 5 30 bash -c 'ls'");
-  });
-
-  it("mints credentials and remounts when a reserved sandbox's mount is missing or stale", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    storedSandboxExternalId = "sbx_stored";
-    mountCheckExitCode = 1;
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(assumeRoleSendMock).toHaveBeenCalledTimes(1);
     const commands = execCommands();
     expect(commands).toHaveLength(3);
-    expect(commands[1]).toContain("mount-s3");
-    expect(commands[2]).toBe("timeout -k 5 30 bash -c 'ls'");
-  });
-
-  it("reserves a persistent sandbox, reconnects by stored id, and never deletes it", async () => {
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE },
-    });
-
-    await executor.run({
-      code: "echo one",
-      reservationKey: "tool:acct_1",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-    expect(claimSandboxInstanceMock).toHaveBeenCalledWith(
-      "sandbox",
-      "tool:acct_1",
-      "sbx_new",
-      undefined,
-      undefined,
-    );
-    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
-
-    fetchCalls = [];
-    reconnectState = "stopped";
-    await executor.run({
-      code: "echo two",
-      reservationKey: "tool:acct_1",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-    expect(
-      fetchCalls.some((c) => c.method === "POST" && c.path === "/v1/sandboxes"),
-    ).toBe(false);
-    expect(fetchCalls.some((c) => c.path.endsWith("/resume"))).toBe(true);
-    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
-  });
-
-  it("sets the guest clock to now after a resume, before the S3 remount", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    storedSandboxExternalId = "sbx_stored";
-    reconnectState = "stopped";
-    mountCheckExitCode = 1;
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    const commands = execCommands();
-    expect(commands).toHaveLength(4);
     const epoch = Number(/^date -u -s @(\d+) /.exec(commands[0] ?? "")?.[1]);
     expect(Math.abs(epoch - Date.now() / 1000)).toBeLessThan(5);
-    expect(commands[2]).toContain("mount-s3");
-    expect(commands[3]).toBe("timeout -k 5 30 bash -c 'ls'");
+    expect(commands[1]).toContain("file-system session up ");
+    expect(commands[2]).toContain("file-system session exec ");
   });
 
   it("gives up on a host that does not resume the reservation within a minute", async (): Promise<void> => {
@@ -1414,95 +1277,6 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
-  it("sets the guest clock in the remount, for a caller that found the reservation resuming", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    storedSandboxExternalId = "sbx_stored";
-    reconnectState = "resuming";
-    mountCheckExitCode = 1;
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    const mount = execCommands().find((cmd): boolean =>
-      cmd.includes("mount-s3"),
-    );
-    expect(mount).toMatch(/date -u -s @\d+[^\n]*\n?[^\n]*mount-s3/);
-  });
-
-  // Runs the real remount script in sh, which is dash on CI as in the guest.
-  // skip: flock comes from util-linux, so macOS has none; CI runs this on Linux.
-  it.skipIf(!Bun.which("flock"))(
-    "mounts a nested namespace and lets the next remount take the lock while the first mount-s3 daemon runs",
-    async (): Promise<void> => {
-      process.env.SANDBOX_MOUNT_ROLE_ARN =
-        "arn:aws:iam::123456789012:role/sandbox-mount";
-      storedSandboxExternalId = "sbx_stored";
-      reconnectState = "resuming";
-      mountCheckExitCode = 1;
-      const root = mkdtempSync(join(tmpdir(), "workdir-mount-"));
-      const pids = join(root, "daemon.pids");
-
-      try {
-        const executor = await newExecutor({
-          provider: "sandbox",
-          persistent: true,
-          options: { workdirUrl: BASE, workspaceRoot: root },
-        });
-        // An agent-isolated workspace: the lock's parent folder does not exist yet.
-        await executor.run({
-          code: "ls",
-          namespace: `${NS}/agent/fs-agent`,
-          workspaceRoot: root,
-          timeoutSeconds: 30,
-          outputLimitBytes: 4096,
-        });
-        const mount =
-          execCommands().find((cmd): boolean => cmd.includes("mount-s3")) ?? "";
-        // Stubs spare the host clock and mounts; mount-s3 forks a daemon like the real one.
-        const stubs = {
-          "mount-s3": `sleep 30 >/dev/null 2>&1 & echo $! >> '${pids}'`,
-          date: "exit 0",
-          fusermount: "exit 0",
-          mountpoint: "exit 1",
-        };
-        for (const [name, body] of Object.entries(stubs)) {
-          writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, {
-            mode: 0o755,
-          });
-        }
-        const env = { PATH: `${root}:${process.env.PATH}` };
-        expect(mount).not.toBe("");
-
-        const first = Bun.spawnSync(["sh", "-c", mount], { env: env });
-        expect(first.stderr.toString()).toBe("");
-        expect(first.exitCode).toBe(0);
-        expect(existsSync(pids)).toBe(true);
-        const second = Bun.spawnSync(["timeout", "3", "sh", "-c", mount], {
-          env: env,
-        });
-        expect(second.exitCode).toBe(0);
-      } finally {
-        // kill, not process.kill: a daemon that already exited must not hide the assertion.
-        const daemons = existsSync(pids)
-          ? readFileSync(pids, "utf8").trim().split("\n")
-          : [];
-        Bun.spawnSync(["kill", ...daemons]);
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-  );
-
   it("leaves the guest clock alone when the reservation is already running", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
     reconnectState = "running";
@@ -1598,7 +1372,7 @@ describe("WorkdirSandboxExecutor.run", () => {
 
       if (kept)
         await expect(run).rejects.toThrow(
-          "is gone ([500 failed] no such file or directory), so it is kept",
+          "[500 failed] no such file or directory",
         );
       else await run;
       expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
@@ -1913,6 +1687,106 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(fetchCalls.some((c) => c.path.endsWith("/resume"))).toBe(false);
   });
 
+  it("keeps a sandbox whose workspace cannot be saved: a release and a run past its lifetime both fail", async (): Promise<void> => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      lifecycle: { idleTimeoutSeconds: 120, maxLifetimeSeconds: 900 },
+      options: { workdirUrl: BASE },
+    });
+    storedSandboxExternalId = "sbx_stored";
+    storedReservedAt = Date.now() - 901_000;
+    drainExitCode = 5;
+    drainError = "the server is away";
+
+    await expect(executor.release({ namespace: NS })).rejects.toThrow(
+      "its workspace's last writes are not saved yet: /ws: the server is away",
+    );
+    expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+    expect(fileSystemCalls).not.toContain(`POST /v1/disks/${NS}/revoke`);
+
+    await expect(
+      executor.run({
+        code: "echo still here",
+        reservationKey: NS,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("The sandbox was kept");
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(
+      fetchCalls.some((c) => c.method === "POST" && c.path === "/v1/sandboxes"),
+    ).toBe(false);
+  });
+
+  it.each([
+    ["stopped", ["resume", "down", "delete"]],
+    ["failed", ["delete"]],
+  ])(
+    "deletes a %s sandbox that had a workspace only with its loss told",
+    async (state, order): Promise<void> => {
+      tellNotice(withOwed(NS, {}));
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      storedSandboxExternalId = "sbx_stored";
+      reconnectState = state;
+      drainExitCode = WRITES_LOST_EXIT;
+      drainError = "the mount ended while it held changes";
+      await executor.release({ namespace: NS, mountRoot: "/mnt/workspaces" });
+
+      expect(
+        fetchCalls.flatMap(({ method, path, body }): string[] => {
+          if (method === "DELETE") return ["delete"];
+          if (path.endsWith("/resume")) return ["resume"];
+
+          return String(body?.cmd).includes("session down") ? ["down"] : [];
+        }),
+      ).toEqual(order);
+      expect(tellNotice(withOwed(NS, {}))).toContain(
+        "deleted before everything was saved",
+      );
+    },
+  );
+
+  it("has nothing to save in an image without file-system, unless a workspace was mounted there", async (): Promise<void> => {
+    const root = mkdtempSync(join(tmpdir(), "no-file-system-"));
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const release = async (): Promise<void> => {
+      storedSandboxExternalId = "sbx_stored";
+      await executor.release({ namespace: NS, mountRoot: root });
+    };
+    const deletes = (): number =>
+      fetchCalls.filter((c) => c.method === "DELETE").length;
+    imageHasNoFileSystem = true;
+    try {
+      getSandboxReservationRecordMock.mockResolvedValueOnce({
+        externalId: "sbx_stored",
+        claimedAt: Date.now(),
+        mountRoot: root,
+      });
+      expect(await executor.snapshot({ namespace: NS })).toMatchObject({
+        snapshotId: "snap_1",
+      });
+      await release();
+      expect(deletes()).toBe(1);
+      expect(withOwed(NS, {})).toEqual({});
+
+      mkdirSync(join(root, `.${NS}.file-system`));
+      await expect(release()).rejects.toThrow("The sandbox was kept");
+      expect(deletes()).toBe(1);
+      expect(deleteSandboxInstanceMock).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a reserved sandbox that is still inside its max lifetime", async (): Promise<void> => {
     const executor = await newExecutor({
       provider: "sandbox",
@@ -2023,9 +1897,7 @@ describe("WorkdirSandboxExecutor background jobs", () => {
     expect(String(launch!.body?.cmd)).toContain("job_test.running");
   });
 
-  it("checks the reserved mount before launching a job, without minting credentials", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
+  it("mounts the workspace before launching a job", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
     const executor = await newExecutor({
       provider: "sandbox",
@@ -2042,10 +1914,12 @@ describe("WorkdirSandboxExecutor background jobs", () => {
       outputLimitBytes: 4096,
     });
 
-    expect(assumeRoleSendMock).not.toHaveBeenCalled();
     const commands = execCommands();
     expect(commands).toHaveLength(2);
-    expect(commands[0]).toContain(`mountpoint -q '/mnt/workspaces/${NS}'`);
+    expect(commands[0]).toContain("file-system session up ");
+    expect(commands[1]).toStartWith(
+      `exec file-system session exec '/mnt/workspaces/${NS}' -- bash -c `,
+    );
     expect(commands[1]).toContain("setsid bash -c");
   });
 
@@ -2095,6 +1969,24 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
         String(call.body?.cmd).includes("echo resume >> hook.txt"),
       ),
     ).toBe(true);
+  });
+
+  it("starts a harness machine that shares the agent's sandbox, and starts it again once it ended", async (): Promise<void> => {
+    const { sharedHarnessKey } = await import("./helpers/reservation-keys.ts");
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const reservation = { reservationKey: sharedHarnessKey("sandbox") };
+
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
+    reconnectState = "deleted";
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
   });
 
   it("reports whether a Harness reservation won the existing atomic create claim", async () => {
@@ -2196,7 +2088,7 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
 
   it("deletes its own sandbox after a lost claim even when the winner cannot be read", async () => {
     claimSandboxInstanceMock.mockImplementationOnce(async () => {
-      getSandboxExternalIdMock.mockImplementationOnce(async () => {
+      getSandboxReservationRecordMock.mockImplementationOnce(async () => {
         throw new Error("Convex is away");
       });
 
@@ -2301,31 +2193,231 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     expect(info).toEqual({ externalId: "sbx_stored", state: "suspended" });
   });
 
-  it("keeps a live sandbox when its host name fails to resolve for a moment", async () => {
-    storedSandboxExternalId = "sbx_live";
+  it.each([
+    [0, true],
+    [5, false],
+    [WRITES_LOST_EXIT, true],
+  ])(
+    "a pause after a flush that exits %i goes on: %p",
+    async (exitCode, paused) => {
+      storedSandboxExternalId = "sbx_stored";
+      drainExitCode = exitCode;
+      drainError = "not saved";
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+
+      const suspend = executor.suspend({ namespace: NS });
+      if (paused) await suspend;
+      else await expect(suspend).rejects.toThrow("not saved");
+      expect(
+        fetchCalls
+          .map((call) => call.path.split("/").pop())
+          .filter((verb) => verb === "exec" || verb === "pause"),
+      ).toEqual(paused ? ["exec", "pause"] : ["exec"]);
+      expect(execCommands()[0]).toContain("file-system session flush ");
+    },
+  );
+
+  it("carries what was lost with every result until a reader got it", async () => {
+    mountAnswer = { notice: { id: 7, text: "killed" } };
+    storedSandboxExternalId = "sbx_stored";
     const executor = await newExecutor({
       provider: "sandbox",
       persistent: true,
       options: { workdirUrl: BASE },
     });
-    // The words Bun 1.4 gives a failed lookup, on the first request only.
-    fetchMock.mockImplementationOnce(async (): Promise<Response> => {
-      throw Object.assign(new TypeError("getaddrinfo ENOTFOUND workdir.test"), {
-        code: "ENOTFOUND",
-      });
-    });
-
-    await expect(
+    const run = (): Promise<SandboxRunResult> =>
       executor.run({
-        code: "pwd",
+        code: "echo hi",
         namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
         timeoutSeconds: 30,
         outputLimitBytes: 4096,
-      }),
-    ).rejects.toThrow("ENOTFOUND");
-    expect(fetchCalls).toEqual([]);
-    expect(storedSandboxExternalId).toBe("sbx_live");
+      });
+
+    await run();
+    const second = await run();
+    expect(tellNotice(second)).toContain("killed");
+    await run();
+
+    const mounts = execCommands().filter((cmd) => cmd.includes("session up"));
+    expect(mounts.map((cmd) => cmd.includes(" --ack 7 "))).toEqual([
+      false,
+      false,
+      true,
+    ]);
   });
+
+  it("copies the disk only once a command that is mounting has run", async () => {
+    storedSandboxExternalId = "sbx_stored";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    let snapshot: Promise<unknown> | undefined;
+    duringExec = async (): Promise<void> => {
+      if (snapshot) return;
+      snapshot = executor.snapshot({ namespace: NS });
+      await Bun.sleep(30);
+    };
+
+    await executor.run({
+      code: "echo the-command",
+      namespace: NS,
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    await snapshot;
+
+    const command = fetchCalls.findIndex((call) =>
+      String(call.body?.cmd).includes("the-command"),
+    );
+    const copied = fetchCalls.findIndex((call) =>
+      call.path.endsWith("/snapshot"),
+    );
+    expect(command).toBeGreaterThan(0);
+    expect(copied).toBeGreaterThan(command);
+  });
+
+  it.each(["release", "suspend"] as const)(
+    "%s saves a stopped sandbox that a run started before it got its turn",
+    async (verb) => {
+      storedSandboxExternalId = "sbx_stored";
+      reconnectState = "stopped";
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      const running = Promise.withResolvers<void>();
+      const command = inSandbox("sbx_stored", () => running.promise);
+      const ended = executor[verb]({ namespace: NS });
+      await Bun.sleep(5);
+      reconnectState = "running";
+      running.resolve();
+      await Promise.all([command, ended]);
+
+      expect(execCommands().at(-1)).toContain(
+        verb === "release"
+          ? "file-system session down "
+          : "file-system session flush ",
+      );
+    },
+  );
+
+  it("starts a stopped sandbox to clear its mounts before a snapshot", async () => {
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "stopped";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    await executor.snapshot({ namespace: NS });
+
+    const verbs = fetchCalls.map(({ path, body }) =>
+      String(body?.cmd).includes("session down --clear")
+        ? "clear"
+        : (path.split("/").pop() ?? ""),
+    );
+    expect(
+      verbs.filter((verb) => ["resume", "clear", "snapshot"].includes(verb)),
+    ).toEqual(["resume", "clear", "snapshot"]);
+  });
+
+  it("ends the tokens a copy could hold, and deletes the copy when that fails", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    for (let snapshots = 0; snapshots < 2; snapshots += 1)
+      getSandboxReservationRecordMock.mockResolvedValueOnce({
+        externalId: "sbx_stored",
+        claimedAt: Date.now(),
+        mountRoot: "/mnt/workspaces",
+      });
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const copied = (): string[] =>
+      fetchCalls
+        .filter(
+          ({ path }) => path.endsWith("/snapshot") || path.includes("img"),
+        )
+        .map(({ method, path }) => `${method} ${path}`);
+    try {
+      expect(await executor.snapshot({ namespace: NS })).toEqual({
+        snapshotId: "snap_1",
+        externalImageId: "img_1",
+      });
+      expect(fileSystemCalls.at(-1)).toBe(`POST /v1/disks/${NS}/revoke`);
+
+      fileSystemAway = true;
+      await expect(executor.snapshot({ namespace: NS })).rejects.toThrow(
+        "Nothing was captured",
+      );
+    } finally {
+      fileSystemAway = false;
+    }
+
+    expect(copied()).toEqual([
+      "POST /v1/sandboxes/sbx_stored/snapshot",
+      "POST /v1/sandboxes/sbx_stored/snapshot",
+      "DELETE /v1/images/img_1",
+    ]);
+  });
+
+  it("takes no snapshot while a workspace mount cannot save what it holds", async () => {
+    storedSandboxExternalId = "sbx_stored";
+    drainExitCode = 4;
+    drainError = "in use by node (pid 41)";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await expect(executor.snapshot({ namespace: NS })).rejects.toThrow(
+      "Nothing was captured: /ws: in use by node (pid 41)",
+    );
+    expect(fetchCalls.some((call) => call.path.endsWith("/snapshot"))).toBe(
+      false,
+    );
+  });
+
+  it.each(["run", "release"] as const)(
+    "a %s keeps a live sandbox when its host name fails to resolve for a moment",
+    async (verb) => {
+      storedSandboxExternalId = "sbx_live";
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      // The words Bun 1.4 gives a failed lookup, on the first request only.
+      fetchMock.mockImplementationOnce(async (): Promise<Response> => {
+        throw Object.assign(
+          new TypeError("getaddrinfo ENOTFOUND workdir.test"),
+          { code: "ENOTFOUND" },
+        );
+      });
+
+      await expect(
+        executor[verb]({
+          code: "pwd",
+          namespace: NS,
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        }),
+      ).rejects.toThrow("ENOTFOUND");
+      expect(fetchCalls).toEqual([]);
+      expect(storedSandboxExternalId).toBe("sbx_live");
+    },
+  );
 
   it("releases a reserved sandbox and drops its instance record", async () => {
     storedSandboxExternalId = "sbx_stored";
@@ -2336,11 +2428,21 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     });
 
     await executor.release({ namespace: NS });
-    expect(
-      fetchCalls.some(
-        (c) => c.method === "DELETE" && c.path === "/v1/sandboxes/sbx_stored",
-      ),
-    ).toBe(true);
+    const deleted = fetchCalls.findIndex(
+      (c) => c.method === "DELETE" && c.path === "/v1/sandboxes/sbx_stored",
+    );
+    // Every file system mount it holds ships what it has before the sandbox goes.
+    const drained = fetchCalls.findIndex(
+      (c) =>
+        c.path.endsWith("/exec") &&
+        String(c.body?.cmd).includes(
+          "file-system session down --stop-users 10",
+        ),
+    );
+    expect(drained).toBeGreaterThanOrEqual(0);
+    expect(deleted).toBeGreaterThan(drained);
+    // A token copied out of the sandbox stops working once it is released.
+    expect(fileSystemCalls).toContain(`POST /v1/disks/${NS}/revoke`);
     expect(deleteSandboxInstanceMock).toHaveBeenCalledWith(
       "sandbox",
       NS,

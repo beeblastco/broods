@@ -36,6 +36,45 @@ vi.mock("../model/s3", async (importOriginal) => {
   };
 });
 
+const diskCalls = vi.hoisted(() => ({
+  list: vi.fn(async () => [
+    {
+      path: "notes.md",
+      isFolder: false,
+      executable: false,
+      size: 2,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+  ]),
+  remove: vi.fn().mockResolvedValue(1),
+  branch: vi.fn().mockResolvedValue(undefined),
+  checkpoints: vi.fn().mockResolvedValue([]),
+  create: vi.fn().mockResolvedValue(undefined),
+  createCheckpoint: vi.fn().mockResolvedValue(undefined),
+  deleteCheckpoint: vi.fn().mockResolvedValue(true),
+  pruneAutomaticCheckpoints: vi.fn().mockResolvedValue(0),
+  rename: vi.fn().mockResolvedValue(1),
+  restoreCheckpoint: vi.fn().mockResolvedValue(undefined),
+  setSaves: vi.fn().mockResolvedValue(undefined),
+  size: vi.fn().mockResolvedValue(2),
+  write: vi.fn().mockResolvedValue(undefined),
+}));
+
+// The file server is the other boundary: a workspace's files live there.
+vi.mock("../model/fileSystem", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../model/fileSystem")>();
+
+  return {
+    ...original,
+    fileSystemDisk: vi.fn(async (id: string) => ({ id: id, ...diskCalls })),
+    fileSystemServer: vi.fn(() => ({
+      url: "http://file-system.test",
+      bearer: "admin",
+    })),
+    isolatedFolders: vi.fn().mockResolvedValue([]),
+  };
+});
+
 type T = TestConvex<typeof schema>;
 
 afterEach((): void => {
@@ -138,9 +177,62 @@ test("a disabled account cannot reach workspace storage or MCP servers", async (
       }),
     };
   });
-  await disable(t, accountId);
-
   const workspace = { projectId: projectId, workspaceId: workspaceId };
+  const share = (): Promise<unknown> =>
+    caller.action(api.workspace.filesPublic.shareLink, {
+      ...workspace,
+      path: "notes.md",
+    });
+  const setRole = (role: "member" | "owner"): Promise<void> =>
+    t.run(async (ctx) => {
+      const row = await ctx.db
+        .query("orgMembers")
+        .filter((q) => q.eq(q.field("orgId"), orgId))
+        .unique();
+      await ctx.db.patch(row!._id, { role: role });
+      // An org's owner is its owner whatever the membership says.
+      await ctx.db.patch(orgId, {
+        ownerAuthId: role === "owner" ? AUTH_ID : "someone-else",
+      });
+    });
+  // The link is public for a day, so a member who may only read cannot make one.
+  await setRole("member");
+  expect(
+    await caller.action(api.workspace.filesPublic.downloadPath, {
+      ...workspace,
+      path: "notes.md",
+    }),
+  ).toMatch(/^\/v1\/downloads\/[\w-]{16,128}$/);
+  await expect(share()).rejects.toThrow("by an org admin");
+  await setRole("owner");
+  await share();
+  const events = await t.run((ctx) => ctx.db.query("auditEvents").collect());
+  expect(
+    events.filter((event) => event.action === "file-link-created"),
+  ).toMatchObject([
+    {
+      actor: { kind: "dashboardUser", id: AUTH_ID },
+      resource: { kind: "workspaceFile", id: workspaceId, name: "notes.md" },
+    },
+  ]);
+  const checkpoint = { ...workspace, name: "v1" };
+  await caller.action(api.workspace.filesPublic.createCheckpoint, checkpoint);
+  await caller.action(api.workspace.filesPublic.restoreCheckpoint, checkpoint);
+  await caller.action(api.workspace.filesPublic.forkCheckpoint, checkpoint);
+  await caller.action(api.workspace.filesPublic.deleteCheckpoint, checkpoint);
+  const audited = await t.run((ctx) => ctx.db.query("auditEvents").collect());
+  expect(
+    audited
+      .filter((event) => event.action.startsWith("checkpoint-"))
+      .map((event) => [event.action, event.actor.kind, event.resource.name]),
+  ).toEqual(
+    ["created", "restored", "forked", "deleted"].map((change) => [
+      `checkpoint-${change}`,
+      "dashboardUser",
+      "v1",
+    ]),
+  );
+  await disable(t, accountId);
   await expect(
     caller.action(api.workspace.filesPublic.upload, {
       ...workspace,
@@ -162,9 +254,11 @@ test("a disabled account cannot reach workspace storage or MCP servers", async (
     }),
   ).rejects.toThrow(NOT_ACTIVE);
   // Listing is a read, so it stays open.
-  vi.stubEnv("FILESYSTEM_BUCKET_NAME", BUCKET);
   expect(
-    await caller.action(api.workspace.filesPublic.list, workspace),
+    await caller.action(api.workspace.filesPublic.list, {
+      ...workspace,
+      isolated: [],
+    }),
   ).toMatchObject([{ path: "notes.md", isFolder: false }]);
 
   const node = { projectId: projectId, stageId: stageId, nodeId: "mcp-node" };
@@ -184,6 +278,9 @@ test("a disabled account cannot reach workspace storage or MCP servers", async (
   expect(storageCalls.writeObject).not.toHaveBeenCalled();
   expect(storageCalls.deleteObject).not.toHaveBeenCalled();
   expect(storageCalls.deletePrefix).not.toHaveBeenCalled();
+  expect(diskCalls.write).not.toHaveBeenCalled();
+  expect(diskCalls.rename).not.toHaveBeenCalled();
+  expect(diskCalls.remove).not.toHaveBeenCalled();
 });
 
 test("a disabled account cannot change or remove project config, and can still read it", async (): Promise<void> => {

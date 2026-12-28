@@ -21,20 +21,36 @@ private def items (value : Json) : List Json :=
 private def isUndefined (value : Json) : Bool :=
   value.compress == Twin.undefinedJson.compress
 
+private def text (value : Json) : String :=
+  value.getStr?.toOption.getD ""
+
 private def number (value : Json) : Nat :=
   match value with
   | .num n => n.mantissa.toNat
   | _ => 0
 
-/-- `cleanupChannelPartitions`: a conversation-partitioned channel drops each conversation-isolated
-workspace's reserved sandboxes and stored files for the closed conversation. -/
+/-- `CLOSE_PASSES` and `CLOSE_CLAIM_SECONDS`. -/
+private def closePasses : Nat := 3
+private def closeClaimSeconds : Nat := 4 * 24 * 60 * 60
+
+/-- `cleanupChannelPartitions`: the first delivery of a close drops each conversation-isolated workspace
+folder of a conversation-partitioned channel, unless a message came after the last one that `before` read, or over a minute after the close's own time.
+A folder that cannot go is logged and leaves the others alone. -/
 private def cleanupChannelPartitions (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let accountId := member options "accountId"
   let channelName := member options "channelName"
   let conversationKey := member options "conversationKey"
   let partition ← Prog.effect "channelPartitionOf" [member options "agentConfig", channelName]
-  if member partition "by" != toJson "conversation" then
+  let before := member options "before"
+  if member partition "by" != toJson "conversation" || isUndefined before then
+    return Twin.undefinedJson
+  let scopedKey ← Prog.effect "channelScopeKeyFromConversation" [conversationKey, toJson "conversation"]
+  let arrivedAt := member before "arrivedAt"
+  let key := s!"close:{text (member options "agentId")}:{text (member options "eventId")}"
+  let isFirst ← Prog.effect "runtime.mutate" [toJson "claimEvent",
+    Json.mkObj [("accountId", accountId), ("key", toJson key), ("ttlSeconds", toJson closeClaimSeconds)]]
+  if isFirst != .bool true then
     return Twin.undefinedJson
   let _ ← Prog.effect "getStorage"
   for ref in items (member (member options "agentConfig") "workspaces") do
@@ -42,21 +58,76 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
     let config := member record "config"
     if member config "isolation" != toJson "conversation" then
       continue
+    if member (member config "storage") "provider" == toJson "disk" then
+      continue
     let base ← Prog.effect "workspaceNamespace" [accountId, member ref "workspaceId"]
     let channelScopeKey ← Prog.effect "channelScopeKeyFromConversation" [conversationKey]
-    let scopedKey ← Prog.effect "channelScopeKeyFromConversation"
-      [conversationKey, toJson "conversation"]
     let isolated ← Prog.effect "isolatedWorkspaceNamespace"
       [base, toJson "conversation",
        Json.mkObj [("channelName", channelName), ("channelScopeKey", channelScopeKey),
          ("conversationKey", scopedKey), ("partition", partition)]]
-    let keys ← Prog.effect "accountReservationKeys" [accountId, isolated]
-    let _ ← Prog.effect "releaseReservedSandboxes" [accountId, keys]
-    let context ← Prog.effect "workspaceReadContext" [member config "storage", isolated]
-    let target ← Prog.effect "resolveS3ReadTarget" [context]
-    let _ ← Prog.effect "deleteS3Prefix"
-      [member target "bucket", member target "prefix", member target "access"]
+    Prog.drain (fun _ _ => do let _ ← Prog.effect "lastMessageOf" [accountId, conversationKey]) closePasses
+    match ← Prog.attempt "deleteClosedFolder" [accountId, isolated, record, arrivedAt,
+        Json.mkObj [("$fn", toJson "isReopened")]] with
+    | .ok _ => pure ()
+    | .threw error _ => let _ ← Prog.effect "toErrorMessage" [error]
+    | .pending => return ← Prog.unsupported "the delete never settled"
   return Twin.undefinedJson
+
+/-- `lastMessageOf`: when the conversation's last message was admitted. -/
+private def lastMessageOf (call : Json) : Prog Json := do
+  let key ← Prog.effect "channelScopeKeyFromConversation" [Twin.callArg call 1, toJson "conversation"]
+  Prog.effect "runtime.query" [toJson "latestConversationMessage",
+    Json.mkObj [("accountId", Twin.callArg call 0), ("conversationKey", key)]]
+
+/-- `readBeforeClose`: starts the read of the last message of a conversation that the request closes. -/
+private def readBeforeClose (call : Json) : Prog Json := do
+  let agent := Twin.callArg call 1
+  let adapter := Twin.callArg call 2
+  let partition ← Prog.effect "channelPartitionOf" [member agent "config", member adapter "name"]
+  if member partition "by" != toJson "conversation" || isUndefined (member adapter "closes") then
+    return Twin.undefinedJson
+  let closed ← Prog.effect "adapter.closes" [Twin.callArg call 3]
+  if isUndefined closed then return Twin.undefinedJson
+  Prog.spawn "lastMessageOf" [Twin.callArg call 0, member closed "conversationKey"]
+  let now ← Prog.effect "Date.now"
+  let closedAt := member closed "closedAt"
+  return Json.mkObj ([("arrivedAt", now),
+      ("lastMessage", Json.mkObj [("$opaque", toJson "Promise"), ("$fields", Json.mkObj [])])] ++
+    if isUndefined closedAt then [] else [("closedAt", closedAt)])
+
+/-- `deleteClosedFolder`: reads which disk it is and how often it changed, asks for a new message, and
+purges the disk only as it was then, by the fence of the workspace's row. One in the trash stays, and is said so. A run of before the close may write past that, so it is tried
+again, `closePasses` times in all. -/
+private def deleteClosedFolder (call : Json) : Prog Json := do
+  let accountId := Twin.callArg call 0
+  let ns := Twin.callArg call 1
+  let storage := member (member (Twin.callArg call 2) "config") "storage"
+  let own := (member storage "bucket").getStr?.toOption.any (!·.isEmpty)
+  let answer (deleted released : Nat) (kept : List (String × Json)) : Json :=
+    Json.mkObj ([("deleted", toJson deleted), ("released", toJson released)] ++ kept)
+  let _ ← Prog.effect "workspaceDisk" [storage, ns]
+  let mut deleted := 0
+  let mut released := 0
+  for _ in List.range closePasses do
+    let mark ← Prog.effect "disk.mark" []
+    if (← Prog.effect "isReopened" []) == .bool true then
+      return answer deleted released [("kept", toJson "it is used again")]
+    if mark == .null then
+      match ← Prog.effect "disk.inTrash" [] with
+      | .str "purging" => return answer deleted released [("kept", toJson "its purge has not ended yet")]
+      | .str _ => return answer deleted released [("kept", toJson "its workspace is in the trash")]
+      | _ => pure ()
+    let keys ← Prog.effect "accountReservationKeys" [accountId, ns]
+    released := released + number (← Prog.effect "releaseReservedSandboxes" [accountId, keys])
+    if !own then
+      deleted := deleted + number (← Prog.effect "deleteLegacyFiles" [ns])
+    let isGone ← if mark == .null then (· == .null) <$> Prog.effect "disk.mark" [] else
+      (· != toJson "overtaken") <$> Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true),
+        ("fence", member (Twin.callArg call 2) "fence"), ("before", Twin.callArg call 3), ("since", mark), ("files", .bool own)]]
+    if isGone then
+      return answer deleted released []
+  return answer deleted released [("kept", toJson "it still changes")]
 
 /-- `setLogService`: later log lines carry this service name. -/
 private def setLogService (call : Json) : Prog Json := do
@@ -310,6 +381,9 @@ private def slackUserName (call : Json) : Prog Json := do
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/integrations.ts#cleanupChannelPartitions" cleanupChannelPartitions,
+   Twin.traced "apps/core/src/harness/integrations.ts#deleteClosedFolder" deleteClosedFolder,
+   Twin.traced "apps/core/src/harness/integrations.ts#lastMessageOf" lastMessageOf,
+   Twin.traced "apps/core/src/harness/integrations.ts#readBeforeClose" readBeforeClose,
    Twin.traced "apps/discord-forwarder/src/log.ts#setLogService" setLogService,
    Twin.traced "apps/core/src/shared/discord-channel.ts#fetchDiscordFile" fetchDiscordFile,
    Twin.traced "apps/core/src/shared/whatsapp-channel.ts#BroodsWhatsAppAdapter.graphApiUpload" graphApiUpload,

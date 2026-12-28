@@ -28,6 +28,20 @@ const MEDIA_EXTENSION_TYPES: Record<string, string> = {
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 };
 
+// Shown as text by a link that opens in the browser; HTML and SVG as their source.
+const PLAIN_TEXT_EXTENSION =
+  /\.(?:c|cpp|cs|css|csv|go|h|html?|ini|java|js|json|jsonl|jsx|kt|log|md|mjs|php|py|rb|rs|sh|sql|svg|toml|ts|tsx|txt|xml|ya?ml)$/i;
+
+/** What a browser may render from our origin: media it only plays, and text as plain text. */
+export function inlineContentType(path: string): string {
+  if (PLAIN_TEXT_EXTENSION.test(path)) return "text/plain; charset=utf-8";
+  const type = contentTypeForPath(path);
+
+  return /^(?:audio|image)\//.test(type) || type === "application/pdf"
+    ? type
+    : "application/octet-stream";
+}
+
 export function contentTypeForPath(path: string): string {
   const extension = path.split(".").pop()?.toLowerCase() ?? "";
 

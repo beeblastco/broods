@@ -215,12 +215,17 @@ def publicHttpsUrlProblemProg (call : Json) : Prog Json := do
       return Spec.Twin.undefinedJson
   | _ => Prog.unsupported "value is not a string"
 
+/-- Every class `instanceof ConvexError` accepts: `ClientError`, and the classes that extend it. -/
+private def convexErrorClasses : List Json :=
+  ["ConvexError", "ClientError", "FileSystemChangedError", "NoIsolatedDiskError",
+    "WorkspaceUnsavedError"].map .str
+
 /-- `clientErrorData`: the code and message of a `ConvexError` carrying a known client code, or null. -/
 def clientErrorData (call : Json) : Prog Json := do
   let error := Spec.Twin.callArg call 0
   let details := get error "$error"
   let cls := get details "$class"
-  if cls != .str "ConvexError" && cls != .str "ClientError" then return .null
+  if !convexErrorClasses.contains cls then return .null
   let data := get (get details "fields") "data"
   match data with
   | .obj _ =>

@@ -93,9 +93,9 @@ describe("readTool execute", (): void => {
     );
   });
 
-  test("a workspace with no sandbox reads from storage", async (): Promise<void> => {
+  test("a workspace with no sandbox reads from its disk", async (): Promise<void> => {
     spies.push(
-      spyOn(filesystemUtils, "s3ReadNumbered").mockResolvedValue("1\thello"),
+      spyOn(filesystemUtils, "diskReadNumbered").mockResolvedValue("1\thello"),
     );
 
     expect(
@@ -130,14 +130,15 @@ describe("readTool execute", (): void => {
     );
   });
 
-  test("a read-only workspace reads through its mount", async (): Promise<void> => {
-    sandboxAnswers(ran({ stdout: "1\tx\n" }));
+  test("a shell-only sandbox reads in core", async (): Promise<void> => {
+    spies.push(
+      spyOn(filesystemUtils, "diskReadNumbered").mockResolvedValue("1\tx\n"),
+    );
 
     expect(
-      await read([workspace({ sandbox: undefined, readMount: LAMBDA })], {
-        file_path: "a.txt",
-      }),
+      await read([workspace({ sandbox: WORKER })], { file_path: "a.txt" }),
     ).toBe("1\tx\n");
+    expect(scripts).toHaveLength(0);
   });
 });
 
@@ -159,8 +160,8 @@ describe("globTool execute", (): void => {
     );
   });
 
-  test("a workspace with no sandbox globs in storage", async (): Promise<void> => {
-    spies.push(spyOn(filesystemUtils, "s3Glob").mockResolvedValue("a.ts\n"));
+  test("a workspace with no sandbox globs on its disk", async (): Promise<void> => {
+    spies.push(spyOn(filesystemUtils, "diskGlob").mockResolvedValue("a.ts\n"));
 
     expect(
       await glob([workspace({ sandbox: undefined })], { pattern: "*.ts" }),
@@ -183,32 +184,13 @@ describe("globTool execute", (): void => {
     );
   });
 
-  test("a shell-only sandbox filters the listing in core", async (): Promise<void> => {
-    sandboxAnswers(
-      ran({ stdout: "./b.ts\n./a.ts\n./c.md\n\n", truncated: true }),
-    );
+  test("a shell-only sandbox globs in core", async (): Promise<void> => {
+    spies.push(spyOn(filesystemUtils, "diskGlob").mockResolvedValue("b.ts\n"));
 
     expect(
       await glob([workspace({ sandbox: WORKER })], { pattern: "*.ts" }),
-    ).toBe(
-      "a.ts\nb.ts\n(listing cut at the sandbox's output limit; narrow the path)\n",
-    );
-  });
-
-  test("a shell-only sandbox with no match says so", async (): Promise<void> => {
-    sandboxAnswers(ran({ stdout: "./c.md\n" }));
-
-    expect(
-      await glob([workspace({ sandbox: WORKER })], { pattern: "*.ts" }),
-    ).toBe("No files found\n");
-  });
-
-  test("a failed shell-only listing is an error", async (): Promise<void> => {
-    sandboxAnswers(ran({ ok: false, stderr: "no such directory" }));
-
-    await expect(
-      glob([workspace({ sandbox: WORKER })], { pattern: "*.ts" }),
-    ).rejects.toThrow("no such directory");
+    ).toBe("b.ts\n");
+    expect(scripts).toHaveLength(0);
   });
 });
 
@@ -290,15 +272,33 @@ describe("writeTool execute", (): void => {
     expect(
       await write([workspace()], { file_path: "a.txt", content: "hi" }),
     ).toBe("Wrote a.txt (2 bytes)");
-    expect(scripts[0]).toContain("sync 'a.txt'");
+    expect(scripts[0]).toContain(`mv -f "$t" 'a.txt' && sync "$d"`);
   });
 
-  test("a shell-only sandbox skips the sync", async (): Promise<void> => {
-    sandboxAnswers(ran({ stdout: "Wrote a.txt (0 bytes)\n" }));
+  test("a shell-only sandbox writes in core", async (): Promise<void> => {
+    const written: unknown[][] = [];
+    spies.push(
+      spyOn(filesystemUtils, "diskWrite").mockImplementation(
+        async (...args: unknown[]): Promise<void> => {
+          written.push(args.slice(1));
+        },
+      ),
+    );
 
-    await write([workspace({ sandbox: WORKER })], { file_path: "a.txt" });
-
-    expect(scripts[0]).not.toContain("sync");
+    expect(
+      await write([workspace({ sandbox: WORKER })], {
+        file_path: "a.txt",
+        content: "hé",
+      }),
+    ).toBe("Wrote a.txt (3 bytes)");
+    expect(
+      await write([workspace({ sandbox: WORKER })], { file_path: "b" }),
+    ).toBe("Wrote b (0 bytes)");
+    expect(written).toEqual([
+      ["a.txt", "hé"],
+      ["b", ""],
+    ]);
+    expect(scripts).toHaveLength(0);
   });
 
   test("a failed write reports the shell's words", async (): Promise<void> => {
