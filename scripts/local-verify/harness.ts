@@ -101,6 +101,8 @@ export interface VerifyContext {
   // Valid only on requests that skip the edge.
   serviceSecret: string;
   stageTicketSecret: string;
+  /** Where core looks for its workdir host, unless `WORKDIR_URL` was set at `up`. */
+  workdirPort: number;
 }
 
 export class VerifyFailure extends Error {

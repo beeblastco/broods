@@ -411,7 +411,7 @@ function PreviewContent({
       <div className="h-full overflow-y-auto px-4 py-3">
         <Streamdown
           components={MARKDOWN_IMAGE_COMPONENTS}
-          className="text-sm wrap-break-word [&>*:first-child]:mt-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto"
+          className="markdown-lists text-sm wrap-break-word [&>*:first-child]:mt-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto"
         >
           {state.content.text}
         </Streamdown>

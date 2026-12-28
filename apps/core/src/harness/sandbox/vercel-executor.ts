@@ -53,9 +53,11 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   assertSnapshotBootable,
   configString,
   isSandboxGoneError,
+  isWorkspaceKey,
   mergeSandboxEnv,
   meterEphemeralSandbox,
   sandboxNamePrefix,
@@ -267,7 +269,8 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     sandbox: VercelSandbox,
     request: SandboxRunRequest,
   ): Promise<void> {
-    if (!mountsWorkspace(request)) return;
+    if (!mountsWorkspace(request))
+      return this.#assertStillMounted(sandbox, request);
     const mountPath = workspacePath(request, this.#workspaceRoot())!;
     const now = Math.floor(Date.now() / 1000);
     const check = await sandbox.runCommand({
@@ -296,6 +299,20 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           : {}),
       },
     });
+  }
+
+  // A call by key alone cannot mount again, so a session that resumed without its mount refuses it.
+  async #assertStillMounted(
+    sandbox: VercelSandbox,
+    request: SandboxRunRequest,
+  ): Promise<void> {
+    const key = sandboxReservationKey(request, this.#config);
+    if (!key || !isWorkspaceKey(key)) return;
+    const check = await sandbox.runCommand({
+      cmd: "bash",
+      args: ["-lc", `mountpoint -q ${shellQuote(this.#workDir(key))}`],
+    });
+    if (check.exitCode !== 0) assertNamesWorkspace(request, key);
   }
 
   // Vercel's timeout is a hard cap, not an idle timer; past the plan's cap a refusal only logs.
@@ -411,6 +428,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
 
           return sandbox;
         }
+        assertNamesWorkspace(request, key);
         // Retired at acquire, never on a timer, so it never cuts a running command.
         await sandbox.delete();
         await deleteSandboxInstance(
@@ -422,6 +440,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       } catch (error) {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
         if (!isSandboxGoneError(error)) throw error;
+        assertNamesWorkspace(request, key);
         await deleteSandboxInstance(
           "vercel",
           key,
@@ -429,6 +448,8 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           storedName,
         ).catch(() => {});
       }
+    } else {
+      assertNamesWorkspace(request, key);
     }
 
     // Fresh name: `getOrCreate` on a key-derived one could hand back a machine being swept.

@@ -94,7 +94,7 @@ export function CopilotTrace({
                 <div key={part.id} data-dock-reasoning className="min-w-0">
                   <Streamdown
                     components={MARKDOWN_IMAGE_COMPONENTS}
-                    className="wrap-break-word text-sm text-muted-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_pre]:max-w-full [&_pre]:overflow-x-auto"
+                    className="markdown-lists wrap-break-word text-sm text-muted-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_pre]:max-w-full [&_pre]:overflow-x-auto"
                   >
                     {part.text}
                   </Streamdown>

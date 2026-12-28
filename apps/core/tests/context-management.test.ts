@@ -24,6 +24,7 @@ import type {
   StoredConversationEventPage,
   TurnContextSnapshot,
 } from "../src/harness/session.ts";
+import type { AsyncToolDelivery } from "../src/harness/async-tool-result.ts";
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
 import * as actualS3 from "../src/shared/s3.ts";
 
@@ -1988,6 +1989,93 @@ describe("harness turn history", () => {
     ],
   ];
 
+  it("names only the approvals a person can still answer", async (): Promise<void> => {
+    const at = (
+      daysAgo: number,
+      message: ModelMessage,
+    ): StoredConversationEventPage["page"][number] => ({
+      ...row(message),
+      cursor: new Date(Date.now() - daysAgo * 86_400_000).toISOString(),
+    });
+    const ask = at(3, { role: "user", content: "delete the branch" });
+    const request = (
+      daysAgo: number,
+    ): StoredConversationEventPage["page"][number] =>
+      at(daysAgo, {
+        role: "assistant",
+        content: [
+          toolCall("pending"),
+          {
+            type: "tool-approval-request",
+            approvalId: "approval",
+            toolCallId: "pending",
+          },
+        ],
+      });
+    const denial = at(0.3, {
+      role: "tool",
+      content: [
+        {
+          type: "tool-approval-response",
+          approvalId: "approval",
+          approved: false,
+        },
+      ],
+    });
+    const summary = at(0.2, {
+      role: "system",
+      content:
+        "<session-compaction-summary>\nEarlier.\n</session-compaction-summary>",
+    });
+    const refused = at(0.1, { role: "user", content: "never mind" });
+    const next = at(0, { role: "user", content: "still there?" });
+    const open = async (
+      rows: StoredConversationEventPage["page"],
+      delivery?: AsyncToolDelivery,
+    ): Promise<TurnContextSnapshot> =>
+      (
+        await turnFromStore(
+          rows,
+          { harness: { type: "opencode" }, skills: { enabled: false } },
+          false,
+          [],
+          delivery,
+        )
+      ).turn;
+    const api: AsyncToolDelivery = { kind: "async" };
+    const waiting = [ask, request(0.5), refused, next];
+
+    const turn = await open(waiting, api);
+    expect(turn.openApprovalIds).toEqual(["approval"]);
+    // What a turn that starts over sends: nothing said since the last reply is lost.
+    expect(
+      harnessInput(turn.messages).map((message) => message.content),
+    ).toEqual(["delete the branch", "never mind", "still there?"]);
+
+    // Answered after a refused message: the request is still there for its answer.
+    const answered = await open(
+      [ask, request(0.5), refused, { ...denial, cursor: next.cursor }],
+      api,
+    );
+    expect(answered.messages.map(({ role }) => role)).toEqual([
+      "assistant",
+      "user",
+      "tool",
+    ]);
+
+    for (const [rows, delivery] of [
+      [[ask, request(0.5), denial, refused], api],
+      [[ask, refused], api],
+      [[ask, request(0.5), summary, refused], api],
+      [[ask, request(2), refused], api],
+      [waiting, { kind: "channel", channelName: "slack", source: {} }],
+      // A subagent: its parent cannot answer.
+      [waiting, undefined],
+    ] as const) {
+      expect((await open([...rows], delivery)).openApprovalIds).toEqual([]);
+    }
+  });
+
   it.each(cases)(
     "reads a bounded tail of a long conversation for %s",
     async (_name, rows): Promise<void> => {
@@ -2107,6 +2195,47 @@ describe("auto-compaction after a turn", () => {
       expect(writes).toContain("appendConversationEvent");
     } finally {
       runtime.mutate = originalMutate;
+      history.restore();
+    }
+  });
+
+  it("summarizes a harness conversation whose approval still waits", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const history = await stubHistory([
+      row({ role: "user", content: "delete the branch" }),
+      row({
+        role: "assistant",
+        content: [
+          toolCall("pending"),
+          {
+            type: "tool-approval-request",
+            approvalId: "approval",
+            toolCallId: "pending",
+          },
+        ],
+      }),
+    ]);
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const { isCompactionSummaryMessage } =
+      await import("../src/harness/compaction.ts");
+    const mutate = spyOn(runtime, "mutate").mockResolvedValue(null);
+    try {
+      const session = await newSession({
+        ...compactingAgentConfig,
+        harness: { type: "opencode" },
+      });
+
+      expect(await session.compactConversation("")).toMatchObject({
+        modelCalls: 1,
+      });
+      const written = mutate.mock.calls.flatMap(([name, args]) =>
+        name === "appendConversationEvent" && "events" in args && args.events
+          ? args.events.map(({ event }) => event.message)
+          : [],
+      );
+      expect(written.map(isCompactionSummaryMessage)).toEqual([true]);
+    } finally {
+      mutate.mockRestore();
       history.restore();
     }
   });
@@ -2679,6 +2808,7 @@ describe("conversation summary", () => {
 async function newSession(
   agentConfig: AgentConfig,
   conversationKey: string = "conversation",
+  delivery?: AsyncToolDelivery,
 ): Promise<Session> {
   const { Session } = await import("../src/harness/session.ts");
 
@@ -2688,6 +2818,7 @@ async function newSession(
     accountId: "acct",
     agentId: "agent",
     agentConfig: agentConfig,
+    ...(delivery ? { delivery: delivery } : {}),
   });
 }
 
@@ -2775,6 +2906,7 @@ async function turnFromStore(
   config: AgentConfig,
   ignoreBounds: boolean,
   systemReadOnly: StoredConversationEventPage["page"] = [],
+  delivery?: AsyncToolDelivery,
 ): Promise<{ served: number; turn: TurnContextSnapshot }> {
   const { runtime } = await import("../src/shared/convex/runtime.ts");
   const originalQuery = runtime.query.bind(runtime);
@@ -2797,7 +2929,7 @@ async function turnFromStore(
     return page;
   }) as typeof runtime.query;
   try {
-    const session = await newSession(config);
+    const session = await newSession(config, "conversation", delivery);
     const turn = await session.createTurnContext();
 
     return { served: served, turn: turn };

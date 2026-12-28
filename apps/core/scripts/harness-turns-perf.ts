@@ -176,6 +176,7 @@ async function runConversation(): Promise<TurnMetrics[]> {
       ...opened,
       agent: agent,
       broodsSession: broodsSession,
+      isStored: true,
       machine: "perf",
       reservationKey: "perf",
       openApprovals: openApprovals(),

@@ -1016,9 +1016,10 @@ private def executorHas (executor : Json) (method : String) : Bool :=
 
 /-- `auditedSandboxCall`, the callback it enters, and the executor call made inside that callback. -/
 private def callThrough (context : Json) (label : String) (argument : Json)
-    (more : List Json := []) : Prog Json := do
+    (more : List Json := []) (first : Prog Bool := pure true) : Prog Json := do
   let _ ← Prog.drain (fun _ _ => pure ()) 1
-  let _ ← Prog.attempt label (argument :: more)
+  if ← first then
+    let _ ← Prog.attempt label (argument :: more)
   let outer ← Prog.attempt "auditedSandboxCall" [context, obj [("$fn", .str "")]]
   match outer with
   | .ok value => return value
@@ -1134,6 +1135,10 @@ private def execSandbox (call : Json) : Prog Json := do
   let key := field context "reservationKey"
   let result ← callThrough context "context.executor.run"
     (obj [("code", .str code), ("reservationKey", key), ("timeoutSeconds", timeoutSeconds), ("outputLimitBytes", outputLimit)])
+    (first := do
+      if field config "persistent" != .bool true then
+        if let .threw _ _ ← Prog.attempt "assertNamesWorkspace" [field context "ref", key] then return false
+      return true)
   let _ ← Prog.effect "queueMirrorStatus" [context, .str "running"]
   let truncated := Json.bool (field result "truncated" == .bool true)
   auditThen context (if truth (field result "ok") then "ok" else "error")
