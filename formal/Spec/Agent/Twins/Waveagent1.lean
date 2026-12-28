@@ -360,6 +360,8 @@ private def startHarnessSession (call : Json) : Prog Json := do
   let start := Twin.callArg call 2
   let sandbox ← Prog.effect "openSandbox" [obj [("sessionId", field start "sessionId"),
     ("abortSignal", field options "abortSignal")]]
+  if truth (field options "throwIfLost") then
+    let _ ← Prog.effect "options.throwIfLost"
   let outcome ← Prog.attempt "options.agent.createSession"
     [merge start (obj [("sandboxSession", sandbox), ("abortSignal", field options "abortSignal")])]
   match outcome with

@@ -62,6 +62,27 @@ describe("openAiSdkHarnessSession", () => {
     expect(machine.stop).not.toHaveBeenCalled();
   });
 
+  it("touches neither the machine nor its bridge once another run owns the conversation", async () => {
+    const machine = { stop: mock(async (): Promise<void> => {}) };
+    const createSession = mock(async () => ({}));
+
+    const opened = openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
+      agent: { createSession: createSession } as never,
+      sandbox: { createSession: async () => machine } as never,
+      stored: null,
+      throwIfLost: (): never => {
+        throw new Error("lost");
+      },
+      type: "opencode",
+    });
+
+    await expect(opened).rejects.toThrow("lost");
+    expect(createSession).not.toHaveBeenCalled();
+    expect(machine.stop).not.toHaveBeenCalled();
+  });
+
   it("resumes a harness-v1 session from its resume state", async () => {
     const createSession = mock(async () => ({ sessionId: "native-session" }));
 
@@ -423,12 +444,12 @@ describe("harnessReservationKey", () => {
 });
 
 describe("prepareHarnessTurn", () => {
-  it("stores the input, applies steering, then loads the stored session", async () => {
+  it("stores the input, loads the stored session, then applies steering", async () => {
     const calls: string[] = [];
     const turn = await prepareHarnessTurn(turnOptions({ calls: calls }));
     await turn.dispose();
 
-    expect(calls).toEqual(["flush", "steering", "load", "createAgent"]);
+    expect(calls).toEqual(["flush", "load", "steering", "createAgent"]);
     expect(turn.machine).toBe("lambda:machine-key");
   });
 
@@ -511,6 +532,8 @@ describe("prepareHarnessTurn", () => {
     ],
   };
 
+  const message = { role: "user" as const, content: "and?" };
+
   it("refuses a new message while a harness-v1 approval can be answered, and still takes the answer", async () => {
     const { native, open, options, save } = storedTurn("opencode", {
       ...RESUME_STATE,
@@ -572,24 +595,25 @@ describe("prepareHarnessTurn", () => {
   );
 
   it.each([
-    ["opencode", ["answer"]],
-    ["codex", ["answer", "message"]],
-  ] as const)(
-    "takes an approval's answer first when a message follows at once: %s gets %p",
-    async (type, taken) => {
-      const { native, options } = storedTurn(type, waitingState);
-      options.turnContext.messages = [request, answer];
-      options.applySteering = async (): Promise<void> => {
-        options.turnContext.messages.push({ role: "user", content: "and?" });
-      };
+    ["an answer starts a waiting", waitingState, [request, answer], false],
+    ["a message meets a waiting", waitingState, [message], false],
+    [
+      "a message follows an ended",
+      { ...RESUME_STATE, continueFrom: undefined },
+      [message],
+      true,
+    ],
+  ])(
+    "takes steering in only when nothing waits: %s harness-v1 turn",
+    async (_what, resumeState, messages, steers) => {
+      const { options } = storedTurn("opencode", resumeState);
+      const steering = mock(async (): Promise<void> => {});
+      options.applySteering = steering;
+      options.turnContext.messages = messages;
+      options.turnContext.openApprovalIds = ["approval-1"];
 
-      await prepareHarnessTurn(options);
-      expect(
-        options.turnContext.messages
-          .slice(1)
-          .map(({ role }) => (role === "tool" ? "answer" : "message")),
-      ).toEqual([...taken]);
-      expect(native.destroy).not.toHaveBeenCalled();
+      await prepareHarnessTurn(options).catch(() => {});
+      expect(steering).toHaveBeenCalledTimes(steers ? 1 : 0);
     },
   );
 
@@ -656,10 +680,15 @@ describe("prepareHarnessTurn", () => {
       const turn = await prepareHarnessTurn(
         turnOptions({
           abortController: abortController,
-          openSession: async (): Promise<OpenedHarnessSession> => {
+          openSession: async ({
+            throwIfLost,
+          }): Promise<OpenedHarnessSession> => {
+            expect(throwIfLost).not.toThrow();
             jest.advanceTimersByTime(1_500);
             await Promise.resolve();
             abortedDuringOpen = abortController.signal.aborted;
+            // A stop is no other run: the machine still has to be opened and stopped.
+            expect(throwIfLost).not.toThrow();
 
             return openedSession();
           },
@@ -674,6 +703,27 @@ describe("prepareHarnessTurn", () => {
         "message",
         "stopped",
       );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("tells the open that another run took the conversation", async () => {
+    jest.useFakeTimers();
+    try {
+      const turn = prepareHarnessTurn(
+        turnOptions({
+          openSession: async ({ throwIfLost }): Promise<never> => {
+            jest.advanceTimersByTime(1_500);
+            await Promise.resolve();
+            throwIfLost?.();
+            throw new Error("went on");
+          },
+          renew: async (): Promise<"stale"> => "stale",
+        }),
+      );
+
+      await expect(turn).rejects.toThrow("Conversation ownership changed");
     } finally {
       jest.useRealTimers();
     }

@@ -1997,7 +1997,7 @@ describe("harness turn history", () => {
       ...row(message),
       cursor: new Date(Date.now() - daysAgo * 86_400_000).toISOString(),
     });
-    const ask = at(9, { role: "user", content: "delete the branch" });
+    const ask = at(3, { role: "user", content: "delete the branch" });
     const request = (
       daysAgo: number,
     ): StoredConversationEventPage["page"][number] =>
@@ -2012,7 +2012,7 @@ describe("harness turn history", () => {
           },
         ],
       });
-    const denial = at(3, {
+    const denial = at(0.3, {
       role: "tool",
       content: [
         {
@@ -2022,12 +2022,12 @@ describe("harness turn history", () => {
         },
       ],
     });
-    const summary = at(2, {
+    const summary = at(0.2, {
       role: "system",
       content:
         "<session-compaction-summary>\nEarlier.\n</session-compaction-summary>",
     });
-    const refused = at(1, { role: "user", content: "never mind" });
+    const refused = at(0.1, { role: "user", content: "never mind" });
     const next = at(0, { role: "user", content: "still there?" });
     const open = async (
       rows: StoredConversationEventPage["page"],
@@ -2043,7 +2043,7 @@ describe("harness turn history", () => {
         )
       ).turn;
     const api: AsyncToolDelivery = { kind: "async" };
-    const waiting = [ask, request(4), refused, next];
+    const waiting = [ask, request(0.5), refused, next];
 
     const turn = await open(waiting, api);
     expect(turn.openApprovalIds).toEqual(["approval"]);
@@ -2052,11 +2052,22 @@ describe("harness turn history", () => {
       harnessInput(turn.messages).map((message) => message.content),
     ).toEqual(["delete the branch", "never mind", "still there?"]);
 
+    // Answered after a refused message: the request is still there for its answer.
+    const answered = await open(
+      [ask, request(0.5), refused, { ...denial, cursor: next.cursor }],
+      api,
+    );
+    expect(answered.messages.map(({ role }) => role)).toEqual([
+      "assistant",
+      "user",
+      "tool",
+    ]);
+
     for (const [rows, delivery] of [
-      [[ask, request(4), denial, refused], api],
+      [[ask, request(0.5), denial, refused], api],
       [[ask, refused], api],
-      [[ask, request(4), summary, refused], api],
-      [[ask, request(8), refused], api],
+      [[ask, request(0.5), summary, refused], api],
+      [[ask, request(2), refused], api],
       [waiting, { kind: "channel", channelName: "slack", source: {} }],
       // A subagent: its parent cannot answer.
       [waiting, undefined],

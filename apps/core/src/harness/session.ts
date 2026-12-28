@@ -59,6 +59,7 @@ import {
   isUserConversationKey,
 } from "../shared/runtime-keys.ts";
 import { isMissingS3Error, readS3TextHead } from "../shared/s3.ts";
+import { ISOLATED_SANDBOX_RELEASE_SECONDS } from "../shared/sandbox.ts";
 import { getStorage } from "../shared/storage.ts";
 import {
   resolveAgentRuntime,
@@ -86,7 +87,6 @@ import {
 import {
   applySteering,
   DEFAULT_CONVERSATION_LEASE_TTL_MS,
-  DEFAULT_INGRESS_STATUS_TTL_MS,
   releaseIngressOwner,
   renewIngressOwner,
   settleIngress,
@@ -2246,8 +2246,9 @@ function missingHarnessRole(
 }
 
 function openApprovalIds(entries: StoredConversationEntry[]): string[] {
+  // By then the machine that waits for the answer is released.
   const oldest = new Date(
-    Date.now() - DEFAULT_INGRESS_STATUS_TTL_MS,
+    Date.now() - ISOLATED_SANDBOX_RELEASE_SECONDS * 1000,
   ).toISOString();
   const open = new Set<string>();
   for (const { createdAt, event } of entries) {

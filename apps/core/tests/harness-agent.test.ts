@@ -40,7 +40,6 @@ interface HarnessTurnOptions {
   startedBy?: unknown[];
   steeredBy?: unknown[];
   appendIngressEvents?: (events: unknown) => Promise<[]>;
-  context?: { openApprovalIds?: string[] };
   messages?: ModelMessage[];
 }
 
@@ -154,39 +153,6 @@ it("asks the run who drives it after a steer, before or during a turn", async ()
 
   expect(steeredBy).toStrictEqual([sender, sender]);
   expect(startedBy).toStrictEqual([sender, sender]);
-});
-
-it("counts an approval as answered when a steer brings the answer", async () => {
-  const context = { openApprovalIds: ["approval-1", "approval-2"] };
-  let queued = true;
-  await runHarnessTurn(
-    "opencode",
-    async () => {
-      if (!queued) return null;
-      queued = false;
-
-      return {
-        events: [
-          {
-            role: "tool",
-            content: [
-              {
-                type: "tool-approval-response",
-                approvalId: "approval-1",
-                approved: true,
-              },
-            ],
-          },
-          { role: "user", content: "and?" },
-        ],
-        contributingEventIds: ["steer-1", "steer-2"],
-        appliedMode: "steer",
-      };
-    },
-    { context: context },
-  );
-
-  expect(context.openApprovalIds).toEqual(["approval-2"]);
 });
 
 it("leaves steering queued for the next turn on an adapter that cannot take it", async () => {
@@ -611,12 +577,12 @@ async function startHarnessTurn(
         system: [],
       }),
     } as never,
-    Object.assign(options.context ?? {}, {
+    {
       messages: messages,
       system: [],
       ephemeralSystem: [],
       systemContextSnapshot: { cursor: null, messages: [] },
-    }),
+    },
     {
       provider: { openai: { apiKey: "openai-key" } },
       model: { provider: "openai", modelId: "gpt-test" },

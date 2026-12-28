@@ -30,6 +30,7 @@ import { extractText } from "../../shared/channels.ts";
 import type { AgentConfig } from "../../shared/domain/agent-config.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { logInfo, logWarn } from "../../shared/log.ts";
+import { ISOLATED_SANDBOX_RELEASE_SECONDS } from "../../shared/sandbox.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
 import type { ResolvedAgentSandbox } from "../../shared/workspaces.ts";
 import type { HookDispatcher } from "../hook-dispatcher.ts";
@@ -53,14 +54,12 @@ const HARNESS_CANCEL_RETRY_MS = 100;
 // A stopped turn gets this long to record its end; past it the run ends without a checkpoint.
 const HARNESS_CANCEL_TIMEOUT_MS = 10_000;
 const HARNESS_LEASE_RENEWAL_FAILURE_LIMIT = 3;
-// An unshared machine frees after a day idle, not the default week: abandoned tasks hold none.
-const ISOLATED_SANDBOX_RELEASE_SECONDS = 24 * 60 * 60;
 const NOTHING_WAITS_TEXT =
   "Nothing is waiting for an answer any more. Send a message to continue.";
 // The SDK continues a waiting turn only with every tool the turn began with.
 const TOOL_MISSING = /cannot continue turn because tool .* is no longer/;
 const TOOL_MISSING_TEXT =
-  "A tool this conversation was using is not available. Send your answer again once it is back, or send a message to start over.";
+  "A tool this conversation was using is not available. Send a message to start over. If the tool comes back, you can also send your answer again.";
 const TURN_LOST_TEXT =
   "The last turn was interrupted and cannot go on. Your files are still there, but the agent no longer remembers this conversation. Send any message to continue; your last one is included.";
 export const MID_TURN_STEERING_UNSUPPORTED = new Set<AiSdkHarnessType>();
@@ -80,6 +79,8 @@ export interface OpenAiSdkHarnessSessionOptions {
   machine: string;
   sandbox: AiSdkHarnessRuntime["sandbox"];
   stored: StoredHarnessSession | null;
+  /** Throws when another run took the conversation while the machine was opening. */
+  throwIfLost?: () => void;
   type: AiSdkHarnessType;
 }
 
@@ -284,14 +285,9 @@ export async function prepareHarnessTurn(
   const harnessType = agentConfig.harness.type;
   // No step boundary carries the turn's input on this path: store it now.
   await session.flushPendingStoredEvents();
-  // Harness-v1 takes an answer or a message, never both: the message stays queued for its own turn.
-  if (
-    turnContext.messages.at(-1)?.role !== "tool" ||
-    harnessSessionParking(harnessType) === "checkpoint"
-  ) {
-    await options.applySteering();
-  }
   const stored = await session.loadHarnessSession();
+  // A waiting harness-v1 turn takes only its answer. What is queued stays for a turn of its own.
+  if (!stored?.resumeState?.continueFrom) await options.applySteering();
   const reservationKey = harnessReservationKey({
     agentReservationKey: options.agentReservationKey,
     conversationKey: session.conversationKey,
@@ -360,16 +356,16 @@ export async function prepareHarnessTurn(
   // Opening can outlast the lease, so renewal starts first. A lease lost mid-open aborts once
   // the open settles: cancelling it would leave a booting machine with no session to destroy.
   let opened = false;
-  let lostDuringOpen: { reason: unknown } | undefined;
+  let lostDuringOpen: { reason: unknown; toAnotherRun: boolean } | undefined;
   const stopLeaseMonitor = startHarnessLeaseMonitor(
     session,
     options.abortController.signal,
     options.stopMessage,
-    (reason: unknown): void => {
+    (reason: unknown, toAnotherRun: boolean): void => {
       if (opened) {
         options.abortController.abort(reason);
       } else {
-        lostDuringOpen = { reason: reason };
+        lostDuringOpen = { reason: reason, toAnotherRun: toAnotherRun };
       }
     },
   );
@@ -380,6 +376,9 @@ export async function prepareHarnessTurn(
       machine: machine,
       sandbox: runtime.sandbox,
       stored: stored,
+      throwIfLost: (): void => {
+        if (lostDuringOpen?.toAnotherRun) throw lostDuringOpen.reason;
+      },
       type: harnessType,
     })
     .catch((error: unknown): never => {
@@ -652,6 +651,8 @@ async function startHarnessSession(
     sessionId: start.sessionId,
     abortSignal: options.abortSignal,
   });
+  // The machine is the new owner's now: neither stop it nor start a bridge on it.
+  options.throwIfLost?.();
   try {
     return {
       nativeSession: await options.agent.createSession({
@@ -699,7 +700,7 @@ function startHarnessLeaseMonitor(
   session: Session,
   signal: AbortSignal,
   stopMessage: string,
-  onLost: (reason: unknown) => void,
+  onLost: (reason: unknown, toAnotherRun: boolean) => void,
 ): () => void {
   let checking = false;
   let consecutiveFailures = 0;
@@ -708,10 +709,10 @@ function startHarnessLeaseMonitor(
     done = true;
     clearInterval(timer);
   };
-  const lose = (reason: unknown): void => {
+  const lose = (reason: unknown, toAnotherRun = false): void => {
     if (done) return;
     stop();
-    onLost(reason);
+    onLost(reason, toAnotherRun);
   };
   const timer = setInterval(async () => {
     if (checking || done || signal.aborted) {
@@ -726,6 +727,7 @@ function startHarnessLeaseMonitor(
       } else if (renewal === "stale") {
         lose(
           new Error("Conversation ownership changed during HarnessAgent turn"),
+          true,
         );
       }
     } catch (error) {

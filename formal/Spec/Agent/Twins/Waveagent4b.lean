@@ -817,13 +817,9 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let type := field harness "type"
   let conversationKey := prop session "conversationKey"
   let _ ← Prog.effect "session.flushPendingStoredEvents"
-  let newestAtStart := (items (field (field options "turnContext") "messages")).getLast?.getD undef
-  let takesSteering ← if field newestAtStart "role" == toJson "tool" then do
-      pure ((← Prog.effect "harnessSessionParking" [type]) == toJson "checkpoint")
-    else pure true
-  if takesSteering then
-    let _ ← Prog.effect "options.applySteering"
   let storedSession ← Prog.effect "session.loadHarnessSession"
+  if !truthy (field (field storedSession "resumeState") "continueFrom") then
+    let _ ← Prog.effect "options.applySteering"
   let reservationKey ← Prog.effect "harnessReservationKey"
     [objDefined
       [("agentReservationKey", field options "agentReservationKey"),
@@ -865,7 +861,8 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let opened ← Prog.attempt "options .openSession"
     [objDefined
       [("abortSignal", signal), ("agent", field runtime "agent"), ("machine", machine),
-       ("sandbox", field runtime "sandbox"), ("stored", storedSession), ("type", type)]]
+       ("sandbox", field runtime "sandbox"), ("stored", storedSession),
+       ("throwIfLost", Json.mkObj [("$fn", toJson "throwIfLost")]), ("type", type)]]
   let harnessSession ← match opened with
     | .ok value => pure value
     | .pending => Prog.unsupported "opening never finished"

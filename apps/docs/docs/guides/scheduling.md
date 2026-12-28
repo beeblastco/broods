@@ -55,7 +55,7 @@ On broods.app an organization on Hobby can have 1,000 scheduled jobs, paused one
 - Give the key of an existing channel conversation, such as a Slack thread the agent already answered in, and the run continues that conversation with the same channel rules. The reply goes to that thread.
 - Any other key, including the default `cron:<cronId>`, gives the run its own conversation. Read the result through the run status API. Nothing is posted unless the agent sends it: a job with no `conversationKey`, or with `context: "inherited"`, on an agent with a channel, gets [`send-message`](../channels/index.md).
 
-A run that fires while its conversation is busy is skipped and recorded as failed. So is a run whose worker died. A run that stops for an approval stays `started` until someone answers it, then records that turn's result; one nobody answers within 7 days is recorded as failed.
+A run that fires while its conversation is busy is skipped and recorded as failed. So is a run whose worker died. A run that stops for an approval stays `started` until someone answers it, then records that turn's result; one nobody answers within 7 days is recorded as failed. On Deep Agents and OpenCode, later runs in the same conversation are refused while the approval waits, for at most a day.
 
 ## Let a job read a chat
 
