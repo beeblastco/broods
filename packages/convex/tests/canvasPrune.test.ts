@@ -100,9 +100,8 @@ test("keeps an unreferenced sandbox config while an instance holds it", async ()
       async function names(): Promise<string[]> {
         const sandboxes = await ctx.db.query("sandboxConfigs").collect();
         const workspaces = await ctx.db.query("workspaceConfigs").collect();
-        const live = workspaces.filter((row) => row.deletedAt === undefined);
 
-        return [...sandboxes, ...live].map((row): string => row.name);
+        return [...sandboxes, ...workspaces].map((row): string => row.name);
       }
     },
   );

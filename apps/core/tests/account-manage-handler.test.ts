@@ -18,10 +18,6 @@ import * as sandboxIndex from "../src/harness/sandbox/index.ts";
 import * as sandboxAudit from "../src/shared/convex/sandbox-audit-events.ts";
 import * as sandboxInstances from "../src/shared/convex/sandbox-instances.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
-import {
-  type FakeFileSystem,
-  startFakeFileSystem,
-} from "./helpers/file-system.ts";
 
 const originalAdminSecret = process.env.ADMIN_ACCOUNT_SECRET;
 const originalServiceSecret = process.env.SERVICE_AUTH_SECRET;
@@ -30,7 +26,6 @@ const originalSkillsBucketName = process.env.SKILLS_BUCKET_NAME;
 const originalToolBundlesBucketName = process.env.TOOL_BUNDLES_BUCKET_NAME;
 const originalRuntimeMutate = runtime.mutate.bind(runtime);
 const originalRuntimeQuery = runtime.query.bind(runtime);
-let fileSystem: FakeFileSystem | undefined;
 
 afterEach(() => {
   if (originalAdminSecret === undefined) {
@@ -52,18 +47,6 @@ afterEach(() => {
   if (originalToolBundlesBucketName === undefined)
     delete process.env.TOOL_BUNDLES_BUCKET_NAME;
   else process.env.TOOL_BUNDLES_BUCKET_NAME = originalToolBundlesBucketName;
-  fileSystem?.stop();
-  fileSystem = undefined;
-  for (const name of [
-    "FILE_SYSTEM_URL",
-    "FILE_SYSTEM_ADMIN_SECRET",
-    "FILE_SYSTEM_TOKEN_SECRET",
-    "FILE_SYSTEM_MOUNT_ADDRESS",
-    "LEGACY_WORKSPACE_BUCKET",
-    "LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID",
-    "LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY",
-  ])
-    delete process.env[name];
   runtime.mutate = originalRuntimeMutate;
   runtime.query = originalRuntimeQuery;
   mock.restore();
@@ -306,97 +289,8 @@ describe("account management HTTP handler", () => {
     expect(disableCalls).toBe(0);
   });
 
-  it("revokes the account's workspace tokens right after the disable, and a failed revoke does not stop the delete", async () => {
-    stubAccountDeletionDependencies();
-    process.env.FILE_SYSTEM_URL = "http://file-system.test";
-    process.env.FILE_SYSTEM_ADMIN_SECRET =
-      "admin-secret-0123456789abcdef0123456789";
-    const accountSecret = "bask_revoke";
-    const account = {
-      ...fakeAccount(),
-      secretHash: hashAccountSecret(accountSecret),
-    };
-    const namespace = workspaceNamespace(account.accountId, "ws_1");
-    const events: string[] = [];
-    let revokeStatus = 200;
-    spyOn(globalThis, "fetch").mockImplementation((async (
-      url: string,
-      init?: RequestInit,
-    ): Promise<Response> => {
-      const path = new URL(url).pathname;
-      events.push(`${init?.method ?? "GET"} ${path}`);
-      if (path === "/v1/disks")
-        return Response.json({
-          disks: [namespace, `${namespace}-${"a".repeat(20)}`, "fs-other"],
-          now: Date.now(),
-        });
-      if (path.endsWith("/revoke")) {
-        const body = JSON.parse(
-          typeof init?.body === "string" ? init.body : "{}",
-        ) as { before: number };
-        events.push(`before=${body.before}`);
-
-        return Response.json({}, { status: revokeStatus });
-      }
-
-      return new Response(null, { status: 204 });
-    }) as typeof fetch);
-    setStorageForTests(
-      createFakeStorage({
-        accounts: {
-          getBySecretHash: async () => account,
-          disable: async () => {
-            events.push("disable");
-
-            return { ...account, status: "disabled" as const };
-          },
-        },
-        workspaceConfigs: {
-          list: async (_accountId: string, deleted?: boolean) =>
-            deleted ? [] : [{ workspaceId: "ws_1", config: {} }],
-        },
-      }),
-    );
-    const headers = { authorization: `Bearer ${accountSecret}` };
-    const now = Date.now();
-
-    expect(
-      (await handler(createEvent("DELETE", "/v1/account", headers))).status,
-    ).toBe(200);
-    const revoked = events.filter((event) => event.endsWith("/revoke"));
-    const before = Number(
-      events.find((event) => event.startsWith("before="))?.slice(7),
-    );
-    const early = [
-      `POST /v1/disks/${namespace}/revoke`,
-      `POST /v1/disks/${namespace}-${"a".repeat(20)}/revoke`,
-    ];
-    expect(events.indexOf("disable")).toBeLessThan(events.indexOf(early[0]!));
-    // Right after the disable, then again by each disk's destroy.
-    expect(revoked.slice(0, 2)).toEqual(early);
-    expect(revoked).toHaveLength(4);
-    // Exclusive: a token minted in the millisecond of the disable is cut too.
-    expect(before).toBeGreaterThan(now);
-    expect(
-      events.findIndex((event) => event.startsWith("DELETE /v1/disks/")),
-    ).toBeGreaterThan(events.indexOf(early[1]!));
-
-    events.length = 0;
-    revokeStatus = 500;
-    expect(
-      (await handler(createEvent("DELETE", "/v1/account", headers))).status,
-    ).toBe(200);
-    expect(
-      events.filter((event) => event === `POST /v1/disks/${namespace}/revoke`),
-    ).toHaveLength(4);
-  });
-
   it("deletes the files Broods stores for an account and no customer bucket's", async () => {
     process.env.ADMIN_ACCOUNT_SECRET = "admin-secret";
-    fileSystem = startFakeFileSystem();
-    process.env.LEGACY_WORKSPACE_BUCKET = "test-files";
-    process.env.LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID = "key";
-    process.env.LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY = "secret";
     stubAccountDeletionDependencies();
     process.env.FILESYSTEM_BUCKET_NAME = "test-files";
     const deleted: string[] = [];
@@ -420,9 +314,7 @@ describe("account management HTTP handler", () => {
           },
         },
         workspaceConfigs: {
-          list: async function (_accountId: string, trashed?: boolean) {
-            if (trashed) return [];
-
+          list: async function () {
             return [
               { workspaceId: "ws_managed", config: {} },
               {
@@ -716,43 +608,6 @@ describe("account management HTTP handler", () => {
       createEvent("POST", "/v1/sandboxes/sbx_dev/suspend", headers, {}),
     );
     expect(dev.status).toBe(400);
-  });
-
-  it("lets a lifecycle verb through on a config saved with the removed mount options", async () => {
-    process.env.SERVICE_AUTH_SECRET = "service-secret";
-    setStorageForTests(
-      createFakeStorage({
-        sandboxConfigs: {
-          getById: async function () {
-            return {
-              accountId: "acct_test",
-              sandboxId: "sbx_1",
-              config: {
-                provider: "daytona",
-                options: {
-                  mountAwsS3Buckets: true,
-                  s3Endpoint: "https://s3.example.com",
-                },
-              },
-            };
-          },
-        },
-      }),
-    );
-
-    const response = await handler(
-      createEvent(
-        "POST",
-        "/v1/sandboxes/sbx_1/suspend",
-        { authorization: "Bearer service-secret", "x-account-id": "acct_test" },
-        {},
-      ),
-    );
-
-    // The next check: the saved options did not stop it.
-    expect(await responseJson(response)).toMatchObject({
-      error: { message: "reservationKey is required" },
-    });
   });
 
   it("refuses a lifecycle verb on a stored config with a removed image option", async () => {

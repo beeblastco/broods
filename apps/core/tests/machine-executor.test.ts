@@ -1,12 +1,4 @@
-import {
-  afterAll,
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  spyOn,
-  test,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { sealStageSessionTicket } from "@broods/convex/model/stageSessionTicket";
 import {
@@ -31,7 +23,6 @@ import {
   compatibilityApprovalStatus,
   createRuntimeToolApproval,
 } from "../src/harness/policy.ts";
-import * as fileSystemMounts from "../src/harness/sandbox/file-system-mount.ts";
 import {
   MachineSandboxExecutor,
   isMachineUpgrade,
@@ -40,7 +31,6 @@ import {
   runMachineComputerAction,
   type MachineSocketData,
 } from "../src/harness/sandbox/machine-executor.ts";
-import type { SandboxRunResult } from "../src/harness/sandbox/types.ts";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createTools } from "../src/harness/tools/index.ts";
@@ -95,7 +85,6 @@ import {
   type MachineConnectionWrite,
   type MachineKeyGrant,
 } from "./helpers/machine.ts";
-import { sessionStdout, startFakeFileSystem } from "./helpers/file-system.ts";
 
 const PNG_1X1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -124,12 +113,10 @@ beforeEach(() => {
   setStorageForTests(machineStorage());
 });
 
-// A connected socket still looks up its login while it closes, so the storage stays until the end.
-afterAll((): void => resetStorageForTests());
-
 afterEach(async (): Promise<void> => {
   for (const socket of sockets.splice(0)) socket.close();
   for (const server of servers.splice(0)) await server.stop(true);
+  resetStorageForTests();
 });
 
 test("a run round-trips through the daemon socket that claimed the record", async () => {
@@ -158,158 +145,6 @@ test("a run round-trips through the daemon socket that claimed the record", asyn
     stdout: "ran: echo hi in /Users/me/app as me",
     durationMs: 7,
     provider: "machine",
-  });
-});
-
-test("a command past its time limit failed, though its shell had exited 0 with a program left behind", async () => {
-  await connectDaemon(core(), "my-mac", (frame, socket) => {
-    socket.send(
-      JSON.stringify(result(frame.id, { exitCode: 0, timedOut: true })),
-    );
-  });
-
-  const outcome = await new MachineSandboxExecutor(machineExecutorConfig()).run(
-    {
-      code: "sleep 99 & echo started",
-      timeoutSeconds: 3,
-      outputLimitBytes: 1024,
-    },
-  );
-
-  expect(outcome).toMatchObject({ ok: false, exitCode: null, timedOut: true });
-});
-
-test("a workspace mounts in an exec of its own, so the command's env never holds the token, and the result carries what the mount lost", async () => {
-  const fileSystem = startFakeFileSystem();
-  const frames: MachineExecFrame[] = [];
-  const lost = { id: 7, text: "killed" };
-  await connectDaemon(core(), "my-mac", (frame, socket) => {
-    frames.push(frame);
-    const answer = sessionStdout(frame.code, { notice: lost });
-    socket.send(JSON.stringify(result(frame.id, { stdout: answer || "ok" })));
-  });
-
-  let ran: SandboxRunResult;
-  try {
-    ran = await new MachineSandboxExecutor(machineExecutorConfig()).run({
-      code: "echo hi",
-      namespace: "fs-machine",
-      timeoutSeconds: 5,
-      outputLimitBytes: 1024,
-    });
-  } finally {
-    fileSystem.stop();
-  }
-
-  const [mount, command] = frames;
-  expect(frames).toHaveLength(2);
-  const path = `"$HOME/.broods/workspaces/fs-machine"`;
-  expect(mount?.code).toBe(
-    `exec file-system session up --json --server '127.0.0.1:7001' ${path}`,
-  );
-  expect(ran.notice).toMatchObject(lost);
-  expect(Object.keys(mount?.env ?? {})).toEqual(["FILE_SYSTEM_TOKEN"]);
-  expect(command?.code).toBe(
-    `exec file-system session exec ${path} -- bash -c 'echo hi'`,
-  );
-  expect(JSON.stringify(command?.env ?? {})).not.toContain("FILE_SYSTEM_TOKEN");
-});
-
-describe("mount tokens on a computer", () => {
-  const minted = (): (string | undefined)[] =>
-    mount.mock.calls.map((call) => call[3]);
-  const run = (): Promise<unknown> =>
-    new MachineSandboxExecutor(machineExecutorConfig()).run({
-      code: "echo hi",
-      namespace: "fs-machine",
-      timeoutSeconds: 5,
-      outputLimitBytes: 1024,
-    });
-  const answer = (frame: MachineExecFrame, socket: WebSocket): void =>
-    socket.send(
-      JSON.stringify(
-        result(frame.id, { stdout: sessionStdout(frame.code) || "ok" }),
-      ),
-    );
-  const of = (kind: MachineConnectionWrite["kind"]): MachineConnectionWrite[] =>
-    writes.filter((write) => write.kind === kind);
-  let mount: ReturnType<
-    typeof spyOn<typeof fileSystemMounts, "fileSystemMountTarget">
-  >;
-  let writes: MachineConnectionWrite[];
-
-  beforeEach(() => {
-    writes = [];
-    setStorageForTests(machineStorage(writes));
-    mount = spyOn(fileSystemMounts, "fileSystemMountTarget").mockResolvedValue({
-      server: "127.0.0.1:7001",
-      tls: false,
-      disk: "fs-machine",
-      token: "token",
-    });
-  });
-
-  afterEach(() => {
-    mount.mockRestore();
-  });
-
-  test("name the session Convex keeps for the daemon, asked once a connection, and a plain disconnect ends none", async () => {
-    const server = core();
-    const daemon = { instance: "one" };
-    const first = await connectDaemon(server, "my-mac", answer, daemon);
-    await run();
-    await run();
-    const closed = closeOf(first.socket);
-    first.socket.close();
-    await closed;
-    await waitFor(() => of("disconnected").length > 0);
-    await connectDaemon(server, "my-mac", answer, daemon);
-    await run();
-
-    expect(minted()).toEqual(Array(3).fill("sub-of-one"));
-    expect(of("openMount")).toEqual(
-      Array(2).fill(
-        expect.objectContaining({
-          namespace: "fs-machine",
-          ref: expect.objectContaining({
-            sandboxConfigId: MACHINE_SANDBOX_ID,
-            instance: "one",
-          }),
-        }),
-      ),
-    );
-    expect(of("endMounts")).toEqual([]);
-  });
-
-  test("end when the daemon is refused, on its live socket or as it comes back to a restarted core", async () => {
-    const daemon = await connectDaemon(core(), "my-mac", answer, {
-      instance: "deleted",
-    });
-    const closed = closeOf(daemon.socket);
-    const storage = machineStorage(writes);
-    setStorageForTests({
-      ...storage,
-      sandboxConfigs: {
-        ...storage.sandboxConfigs,
-        getById: async (): Promise<null> => null,
-      },
-    });
-    await recheckMachine(MACHINE_ACCOUNT_ID, MACHINE_SANDBOX_ID);
-    expect((await closed).code).toBe(MACHINE_CLOSE.unknownSandbox.code);
-    await waitFor(() => of("endMounts").length === 1);
-    expect(of("endMounts")[0]?.ref).toMatchObject({ instance: "deleted" });
-
-    setStorageForTests(machineStorage(writes));
-    const refused = openSocket(core(), MACHINE_READ_ONLY_ROLE_TOKEN);
-    refused.onopen = (): void =>
-      refused.send(
-        JSON.stringify({ type: "hello", sandbox: "my-mac", instance: "back" }),
-      );
-    expect((await closeOf(refused)).code).toBe(
-      MACHINE_CLOSE.unknownSandbox.code,
-    );
-    await waitFor(() => of("endMounts").length === 2);
-    expect(of("endMounts")[1]?.ref).toMatchObject({ instance: "back" });
   });
 });
 

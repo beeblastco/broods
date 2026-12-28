@@ -1,21 +1,9 @@
-import { spawnSync } from "node:child_process";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import { signUserToken } from "../../../packages/broods/src/user-token.ts";
 import { USER_TOKEN_HEADER } from "../../../packages/convex/model/userToken.ts";
-import {
-  OK_AGENT,
-  assertStep,
-  connectMachine,
-  unmountWorkspace,
-  type VerifyContext,
-} from "../harness.ts";
+import { OK_AGENT, assertStep, type VerifyContext } from "../harness.ts";
 
-const MACHINE_MOUNTS = join(homedir(), ".broods", "workspaces");
-
-// Each user's folder is its own file system disk, mounted on a machine sandbox in this process.
+// CLOUDFLARE_WORKER_URL on core: `bun run dev` in apps/cloudflare-worker, or a deployed Worker.
 export async function conversationFiles(context: VerifyContext): Promise<void> {
   const project = `files-${context.runId}`;
   const sync = new BroodsSyncClient({
@@ -30,14 +18,19 @@ export async function conversationFiles(context: VerifyContext): Promise<void> {
       resources: [
         {
           kind: "sandbox",
-          name: project,
+          name: "disk",
           config: {
-            provider: "machine",
+            provider: "worker",
+            persistent: true,
             permissionMode: "bypass",
-            network: { mode: "allow-all" },
+            network: { mode: "deny-all" },
           },
         },
-        { kind: "workspace", name: "project", config: {} },
+        {
+          kind: "workspace",
+          name: "project",
+          config: { storage: { provider: "disk" } },
+        },
         {
           kind: "agent",
           name: "coder",
@@ -45,7 +38,7 @@ export async function conversationFiles(context: VerifyContext): Promise<void> {
             ...context.model,
             agent: OK_AGENT,
             publicAccess: true,
-            sandboxes: [project],
+            sandboxes: ["disk"],
             workspaces: [{ name: "project", workspaceId: "project" }],
           },
         },
@@ -55,8 +48,10 @@ export async function conversationFiles(context: VerifyContext): Promise<void> {
   );
   const agentId = deployed.ids.agents.coder;
   const { deployment } = deployed;
-  if (!deployment || !agentId)
-    throw new Error("the manifest deployed no agent");
+  if (!process.env.CLOUDFLARE_WORKER_URL || !deployment || !agentId) {
+    console.log("  skip conversation files (set CLOUDFLARE_WORKER_URL)");
+    return;
+  }
   const rotated = await sync.rotateUserTokenSecret(project, "development");
   const tokenFor = (userId: string): Promise<string> =>
     signUserToken({ userId: userId, secret: rotated?.secret ?? "" });
@@ -88,32 +83,14 @@ export async function conversationFiles(context: VerifyContext): Promise<void> {
     ],
   };
 
-  const before = new Set(mountsUnder(MACHINE_MOUNTS));
-  const path = process.env.PATH;
-  // The daemon runs in this process, so its shell finds `file-system` where the stack's binary is.
-  process.env.PATH = `${dirname(context.fileSystem.bin)}:${path}`;
-  const machine = await connectMachine(context, {
-    computer: false,
-    name: project,
-    sandboxId: deployed.ids.sandboxes[project],
-  });
-  let put: Awaited<ReturnType<typeof call>>;
-  let read: Awaited<ReturnType<typeof call>>;
-  let other: Awaited<ReturnType<typeof call>>;
-  let anonymous: Awaited<ReturnType<typeof call>>;
-  try {
-    put = await context.measure("seed a conversation folder", () =>
-      call("PUT", "alice", seed),
-    );
-    read = await context.measure("read it back", () => call("GET", "alice"));
-    other = await call("GET", "bob");
-    anonymous = await call("GET", null);
-  } finally {
-    process.env.PATH = path;
-    await machine.stop();
-    for (const mount of mountsUnder(MACHINE_MOUNTS))
-      if (!before.has(mount)) unmountWorkspace(mount);
-  }
+  const put = await context.measure("seed a conversation folder", () =>
+    call("PUT", "alice", seed),
+  );
+  const read = await context.measure("read it back", () =>
+    call("GET", "alice"),
+  );
+  const other = await call("GET", "bob");
+  const anonymous = await call("GET", null);
   assertStep(
     "a user seeds and reads back only their own conversation's folder",
     put.status === 200 &&
@@ -127,11 +104,4 @@ export async function conversationFiles(context: VerifyContext): Promise<void> {
       anonymous: anonymous,
     }),
   );
-}
-
-function mountsUnder(root: string): string[] {
-  return spawnSync("mount", [], { encoding: "utf8" })
-    .stdout.split("\n")
-    .map((line) => line.split(" on ")[1]?.split(" type ")[0] ?? "")
-    .filter((mount) => mount.startsWith(`${root}/`));
 }

@@ -10,14 +10,10 @@ const USAGE = { input_tokens: 100, output_tokens: 10 };
 // a status read's step save (`read`), or the answer of a child that saves no history.
 const HELD_RESULT = /async_tool_(resume|read|child)hold_[0-9a-f-]{36}/;
 const DELIVERED = "CRASHPAYLOAD-";
-/** A provider key with it gets this model on every stack, and no answer from a real one. */
-export const FAKE_MODEL_KEY = "fake-model";
-// Where `fake-microvm.ts` says its VMs are; AWS serves them on https, the stand-in on its port.
-const MICROVM_ENDPOINT = /^https:\/\/([\w-]+)\.microvm\.localhost(\/.*)$/;
-const ASKED = /ASK_TOOL:(\w+):([\w+/=]+)/;
-const ANSWERED = /ANSWER_TEXT:([\w+/=]+)/;
 // `ASYNC_STATUS:<ms>:<id>` reads a result after <ms>; `SUBAGENT:<agentId>:<prompt>` delegates.
 const STATUS_READ = /ASYNC_STATUS:(\d+):(async_tool_[\w-]+)/;
+// `BACKGROUND_BASH:<base64 command>` starts it as a background job.
+const BACKGROUND_BASH = /BACKGROUND_BASH:([A-Za-z0-9+/=]+)/;
 const SUBAGENT_RUN = /SUBAGENT:([\w-]+):(ASYNC_STATUS:\d+:async_tool_[\w-]+)/;
 const ANSWER_WRITES = new Set(["runtime:updateAsyncAgentResult"]);
 const HISTORY_WRITES = new Set([
@@ -37,6 +33,25 @@ export interface MessagesRequest {
 
 const realFetch = globalThis.fetch;
 
+// A workspace on a reserved sandbox (`crash`'s readers) reads its memory file at turn start:
+// this S3 has none, so such a turn runs with no AWS. Only as the stack's preload: an importer
+// would keep the listener open.
+if (TRACE_PATH) {
+  const emptyS3 = Bun.serve({
+    port: 0,
+    fetch: (): Response =>
+      new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 }),
+  });
+  Object.assign(process.env, {
+    AWS_ACCESS_KEY_ID: "local",
+    AWS_ENDPOINT_URL_S3: emptyS3.url.href,
+    AWS_REGION: "us-east-1",
+    AWS_SECRET_ACCESS_KEY: "local",
+    // Not DNS-safe, so the SDK addresses it by path on the local endpoint.
+    FILESYSTEM_BUCKET_NAME: "broods_local",
+  });
+}
+
 globalThis.fetch = Object.assign(
   async (
     input: string | URL | Request,
@@ -44,11 +59,7 @@ globalThis.fetch = Object.assign(
   ): Promise<Response> => {
     const url = input instanceof Request ? input.url : input.toString();
     const body = typeof init?.body === "string" ? init.body : "";
-    if (
-      new URL(url).hostname === "api.anthropic.com" &&
-      (TRACE_PATH ||
-        new Headers(init?.headers).get("x-api-key") === FAKE_MODEL_KEY)
-    ) {
+    if (new URL(url).hostname === "api.anthropic.com") {
       const request = JSON.parse(body) as MessagesRequest;
       const last = lastContent(request);
       if (toolCall(last, toolNames(request))?.name === "async_status") {
@@ -57,12 +68,6 @@ globalThis.fetch = Object.assign(
 
       return fakeModel(request);
     }
-    const vm = MICROVM_ENDPOINT.exec(url);
-    if (vm)
-      return realFetch(
-        `${process.env.AWS_ENDPOINT_URL_LAMBDA_MICROVMS}/guest/${vm[1]}${vm[2]}`,
-        init,
-      );
     if (TRACE_PATH && CONVEX_URL && url.startsWith(CONVEX_URL)) {
       const fn = /"path":"([^"]+)"/.exec(body)?.[1] ?? new URL(url).pathname;
       appendFileSync(
@@ -100,16 +105,6 @@ function event(type: string, fields: Record<string, unknown>): string {
   return `event: ${type}\ndata: ${JSON.stringify({ type: type, ...fields })}\n\n`;
 }
 
-/** A prompt that has the model call `tool` with `input`, once. */
-export function fakeModelAsks(tool: string, input: unknown): string {
-  return `ASK_TOOL:${tool}:${btoa(JSON.stringify(input))}`;
-}
-
-/** A prompt that has the model answer `text` to a call that does not stream. */
-export function fakeModelAnswers(text: string): string {
-  return `ANSWER_TEXT:${btoa(text)}`;
-}
-
 export function fakeModel(request: MessagesRequest): Response {
   const message = {
     id: `msg_${Date.now()}`,
@@ -119,11 +114,9 @@ export function fakeModel(request: MessagesRequest): Response {
     stop_sequence: null,
   };
   if (!request.stream) {
-    const answer = ANSWERED.exec(lastContent(request))?.[1];
-
     return Response.json({
       ...message,
-      content: [{ type: "text", text: answer ? atob(answer) : "Summary." }],
+      content: [{ type: "text", text: "Summary." }],
       stop_reason: "end_turn",
       usage: USAGE,
     });
@@ -191,10 +184,6 @@ function toolCall(
 ): { name: string; input: unknown } | undefined {
   if (last.includes('"tool_result"') || last.includes(DELIVERED))
     return undefined;
-  const asked = ASKED.exec(last);
-  if (asked) {
-    return { name: asked[1]!, input: JSON.parse(atob(asked[2]!)) as unknown };
-  }
   const delegate = SUBAGENT_RUN.exec(last);
   if (tools.has("run_subagent") && delegate) {
     return {
@@ -205,6 +194,12 @@ function toolCall(
   const read = STATUS_READ.exec(last);
   if (tools.has("async_status") && read) {
     return { name: "async_status", input: { statusId: read[2] } };
+  }
+  const job = BACKGROUND_BASH.exec(last)?.[1];
+  if (tools.has("bash") && job) {
+    const command = Buffer.from(job, "base64").toString("utf8");
+
+    return { name: "bash", input: { command: command, background: true } };
   }
   if (tools.has("bash") && last.includes("RUN_BASH")) {
     return { name: "bash", input: { command: "hostname" } };

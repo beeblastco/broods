@@ -168,21 +168,6 @@ test("ships a job's lines without secrets and settles it when it exits", async (
   expect(settled[0]?.error).toContain("exited with code 3");
 });
 
-test("reads a job under the folder its machine was made with", async () => {
-  const roots: (string | undefined)[] = [];
-  watch(
-    async (request) => {
-      roots.push(request.mountRoot);
-
-      return runningRead("", request, undefined);
-    },
-    { mountRoot: "/old/root" },
-  );
-  await until(() => roots.length > 0);
-
-  expect(roots[0]).toBe("/old/root");
-});
-
 test("a sensitive run ships nothing and is still settled", async () => {
   const asked: number[] = [];
   const files = jobFiles("balance 42\n", 0);
@@ -725,7 +710,7 @@ async function until(done: () => boolean): Promise<void> {
 
 function watch(
   readJob: (request: SandboxJobReadRequest) => Promise<SandboxJobRead>,
-  options: Parameters<typeof launch>[0] = {},
+  options: { isSensitive?: () => boolean; isRunOver?: () => boolean } = {},
 ): void {
   start(readJob);
   launch(options)?.start();
@@ -736,7 +721,6 @@ function launch(
     isSensitive?: () => boolean;
     isRunOver?: () => boolean;
     jobId?: string;
-    mountRoot?: string;
   } = {},
 ): ReturnType<typeof watchLaunchedJob> {
   return runWithObservabilityScope(() => {
@@ -755,7 +739,6 @@ function launch(
       sandboxName: "files",
       config: config,
       sandbox: machine,
-      mountRoot: options.mountRoot,
       isSensitive: options.isSensitive ?? ((): boolean => false),
       isRunOver: options.isRunOver ?? ((): boolean => true),
     });

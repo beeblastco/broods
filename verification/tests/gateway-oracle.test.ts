@@ -11,8 +11,7 @@ const ORACLE = new URL("../.lake/build/bin/gateway-oracle", import.meta.url)
 // `Dest` in verification/Broods/Gateway.lean; `sockets` maps by rule order to `Socket`.
 const DESTS: Record<string, string> = {
   health: "health",
-  "file-system-files": "core",
-  downloads: "core",
+  downloads: "config",
   config: "config",
   "secret-webhooks": "core",
   webhooks: "core",

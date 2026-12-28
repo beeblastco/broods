@@ -46,7 +46,6 @@ const CHATS_WORKSPACE: WorkspaceConfigRecord = {
   workspaceId: "ws_chats",
   name: "chats",
   config: { storage: { provider: "s3" }, isolation: "conversation" },
-  fence: 0,
   createdAt: CREATED_AT,
   updatedAt: CREATED_AT,
 };

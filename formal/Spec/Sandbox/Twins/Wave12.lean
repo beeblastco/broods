@@ -1,6 +1,5 @@
 import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
-import Spec.Sandbox.Twins.Wavesandbox4a
 
 /-!
 Twins of the MicroVM executor's lifecycle verbs that no repository test reaches, driven by the
@@ -25,25 +24,17 @@ private def reservedId (call : Json) : Prog Json := do
   if !truthy key then return Json.null
   Prog.effect "getSandboxExternalId" [toJson "lambda", key]
 
-private def send (command : String) (microvmId : Json) : Prog Unit := do
-  let built ← Prog.effect command [Json.mkObj [("microvmIdentifier", microvmId)]]
-  let _ ← Prog.effect "this.#client.send" [built]
-
-/-- `suspend` sends its command once no other one runs in the VM. -/
-private def suspend (call : Json) : Prog Json := do
+/-- `suspend` and `resume` send one command for the reserved VM, and nothing without one. -/
+private def lifecycleVerb (command : String) (call : Json) : Prog Json := do
   let microvmId ← reservedId call
   if truthy microvmId then
-    let _ ← Wavesandbox4a.runsLast "closeSandbox" [microvmId] (send "new SuspendMicrovmCommand" microvmId)
-  return Twin.undefinedJson
-
-private def resume (call : Json) : Prog Json := do
-  let microvmId ← reservedId call
-  if truthy microvmId then send "new ResumeMicrovmCommand" microvmId
+    let built ← Prog.effect command [Json.mkObj [("microvmIdentifier", microvmId)]]
+    let _ ← Prog.effect "this.#client.send" [built]
   return Twin.undefinedJson
 
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
-  [Twin.traced (microvm ++ "suspend") suspend,
-   Twin.traced (microvm ++ "resume") resume]
+  [Twin.traced (microvm ++ "suspend") (lifecycleVerb "new SuspendMicrovmCommand"),
+   Twin.traced (microvm ++ "resume") (lifecycleVerb "new ResumeMicrovmCommand")]
 
 end Spec.Sandbox.Wave12

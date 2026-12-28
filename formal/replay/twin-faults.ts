@@ -97,13 +97,4 @@ export const FAULTS: readonly TwinFault[] = [
     cwd: "apps/core",
     tests: ["tests/isolate-executor.test.ts"],
   },
-  {
-    name: "a read-only disk token can write",
-    twin: "apps/core/src/file-system-files.ts#handleFileSystemFilesRequest",
-    file: "apps/core/src/file-system-files.ts",
-    find: "(!reads && !claims.write)",
-    replace: "(!reads && false)",
-    cwd: "apps/core",
-    tests: ["tests/file-system-files.test.ts"],
-  },
 ];

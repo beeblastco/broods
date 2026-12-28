@@ -24,10 +24,6 @@ import {
 import { unreadableMediaNote } from "../src/shared/media-types.ts";
 import type { S3Access, S3ObjectHead } from "../src/shared/s3.ts";
 import {
-  startFakeFileSystem,
-  type FakeFileSystem,
-} from "./helpers/file-system.ts";
-import {
   resetStorageForTests,
   setStorageForTests,
   type Storage,
@@ -89,7 +85,6 @@ await mock.module("../src/shared/s3.ts", () => ({
   s3ObjectExists: mock(async () => true),
   getS3ObjectUrl: mock(async () => ""),
   putS3ObjectUrl: mock(async () => ""),
-  listS3Folders: mock(async () => []),
   listS3Prefix: mock(async () => []),
   deleteS3Object: mock(async () => {}),
   deleteS3Prefix: mock(async () => 0),
@@ -122,10 +117,8 @@ const {
   resolveMediaType,
   sealConversationMedia,
 } = await import("../src/harness/channel-media.ts");
-const { startLegacyImport } = await import("../src/shared/legacy-import.ts");
 
 const ORIGINAL_ENV = { ...process.env };
-let fileSystem: FakeFileSystem;
 const ORIGINAL_FETCH = globalThis.fetch;
 const ACCOUNT = "acct_1";
 const PNG_BYTES = Buffer.from(
@@ -133,11 +126,9 @@ const PNG_BYTES = Buffer.from(
   "base64",
 );
 
-beforeEach(async () => {
-  fileSystem = startFakeFileSystem();
+beforeEach(() => {
   process.env.AWS_REGION = "us-east-1";
   process.env.FILESYSTEM_BUCKET_NAME = "filesystem-bucket";
-  await startLegacyImport();
   process.env.MEDIA_TICKET_SECRET = "media-ticket-secret";
   delete process.env.MEDIA_TICKET_TTL_SECONDS;
   process.env.PUBLIC_BASE_URL = "https://core.example";
@@ -167,7 +158,6 @@ beforeEach(async () => {
 });
 
 afterEach(async (): Promise<void> => {
-  fileSystem.stop();
   await flushUsage();
   process.env = { ...ORIGINAL_ENV };
   globalThis.fetch = ORIGINAL_FETCH;
@@ -225,15 +215,15 @@ describe("ingestInboundAttachments", () => {
     expect(image.image).toStartWith("https://core.example/v1/media/");
     expect(image.mediaType).toBe("image/png");
 
-    // One copy on the workspace disk, one in the attachment store a workspace clean-up misses.
-    expect(writeS3ObjectMock).toHaveBeenCalledTimes(1);
-    const [[workspacePath, workspaceBody] = []] = [
-      ...(fileSystem.disks.get(workspace().namespace) ?? []),
-    ];
-    const [, storeKey] = writeS3ObjectMock.mock.calls[0]!;
-    expect(workspacePath).toStartWith("media/");
-    expect(workspacePath).toEndWith("-photo.png");
-    expect(Buffer.from(workspaceBody ?? [])).toEqual(PNG_BYTES);
+    // One copy in the agent's mount, one in the attachment store a workspace clean-up can't reach.
+    expect(writeS3ObjectMock).toHaveBeenCalledTimes(2);
+    const [, workspaceKey, workspaceBody, workspaceOptions] =
+      writeS3ObjectMock.mock.calls[0]!;
+    const [, storeKey] = writeS3ObjectMock.mock.calls[1]!;
+    expect(workspaceKey).toStartWith(`${workspace().namespace}/media/`);
+    expect(workspaceKey).toEndWith("-photo.png");
+    expect(workspaceBody).toEqual(PNG_BYTES);
+    expect(workspaceOptions).toEqual({ contentType: "image/png" });
     expect(storeKey).toStartWith(`attachments/${ACCOUNT}/media/`);
     expect(storeKey).toEndWith("-photo.png");
     recordInboundBytes(parts.inbound, true);
@@ -247,7 +237,7 @@ describe("ingestInboundAttachments", () => {
     ]);
   });
 
-  it("writes a bring-your-own workspace copy to its plain disk on the assumed role, the store copy on core's", async () => {
+  it("writes a bring-your-own workspace copy on the assumed role, the store copy on core's", async () => {
     setStorageForTests({
       budgets: { record: async (): Promise<void> => undefined },
       workspaceConfigs: {
@@ -274,23 +264,18 @@ describe("ingestInboundAttachments", () => {
       },
     });
 
-    expect(writeS3ObjectMock).toHaveBeenCalledTimes(1);
-    const [storeBucket, , , storeOptions] = writeS3ObjectMock.mock.calls[0]!;
-    expect(fileSystem.plain.get(workspace().namespace)).toEqual({
-      plain: {
-        store: "s3://acme/agents",
-        region: "eu-west-1",
-        credentials: {
-          access_key_id: "ASIA_BYO",
-          secret_access_key: "byo-secret",
-          session_token: "byo-token",
-        },
-        exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
-      },
+    expect(writeS3ObjectMock).toHaveBeenCalledTimes(2);
+    const [workspaceBucket, workspaceKey, , workspaceOptions] =
+      writeS3ObjectMock.mock.calls[0]!;
+    const [storeBucket, , , storeOptions] = writeS3ObjectMock.mock.calls[1]!;
+    expect(workspaceBucket).toBe("acme");
+    expect(workspaceKey).toStartWith("agents/media/");
+    expect(workspaceOptions?.access?.credentials).toEqual({
+      accessKeyId: "ASIA_BYO",
+      secretAccessKey: "byo-secret",
+      sessionToken: "byo-token",
     });
-    expect(
-      [...(fileSystem.disks.get(workspace().namespace)?.keys() ?? [])][0],
-    ).toStartWith("media/");
+    expect(workspaceOptions?.access?.region).toBe("eu-west-1");
     expect(storeBucket).toBe("filesystem-bucket");
     expect(storeOptions?.access).toBeUndefined();
   });
@@ -356,7 +341,7 @@ describe("ingestInboundAttachments", () => {
       [...parts.stored, ...parts.turn].filter((part) => part.type !== "text"),
     ).toEqual([]);
     expect(noteText(parts)).toContain("voice.aac");
-    expect(writeS3ObjectMock).toHaveBeenCalledTimes(1);
+    expect(writeS3ObjectMock).toHaveBeenCalledTimes(2);
   });
 
   it("sends a voice note natively to a provider that listens to it", async () => {
@@ -489,7 +474,7 @@ describe("ingestInboundAttachments", () => {
       },
     );
 
-    expect(writeS3ObjectMock).toHaveBeenCalledTimes(10);
+    expect(writeS3ObjectMock).toHaveBeenCalledTimes(20);
     recordInboundBytes(parts.inbound, true);
     await flushUsage();
     expect(meterWrites).toEqual([
@@ -813,10 +798,6 @@ describe("rehydrateStoredMedia", () => {
   // The provider refetches a prompt link on every model step, so the turn reads it once.
   it("hands the model a sealed link's bytes, read once per link", async (): Promise<void> => {
     setStorageForTests(storageWithWorkspace());
-    fileSystem.disks.set(
-      workspace().namespace,
-      new Map([["media/ef56/0-image-1.jpeg", new Uint8Array([1, 2, 3])]]),
-    );
     headS3ObjectMock.mockImplementation(async (): Promise<S3ObjectHead> => ({
       contentLength: 3,
     }));
@@ -856,8 +837,8 @@ describe("rehydrateStoredMedia", () => {
       { role: "user", content: [image] },
     ]);
     expect(replay).toEqual(first);
-    // The replay comes from the media cache; managed bytes are metered as egress.
-    expect(readS3BytesMock).toHaveBeenCalledTimes(1);
+    // The replay comes from the media cache; managed-bucket bytes are metered as egress.
+    expect(readS3BytesMock).toHaveBeenCalledTimes(2);
     const egress = { accountId: ACCOUNT, usage: { egressGb: 3 / 1e9 } };
     // The two links are read side by side, so in either order.
     await flushUsage();

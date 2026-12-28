@@ -13,10 +13,6 @@ import type { ChannelFile, ChannelImage } from "../src/shared/channels.ts";
 import { channelAttachmentBytes } from "../src/shared/channels.ts";
 import { openMediaTicket } from "../src/shared/media-ticket.ts";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
-import {
-  startFakeFileSystem,
-  type FakeFileSystem,
-} from "./helpers/file-system.ts";
 
 const s3ObjectExistsMock = mock(async (_bucket: string, _key: string) => true);
 
@@ -60,22 +56,7 @@ const WORKSPACE: ResolvedWorkspace = {
   config: { storage: { provider: "s3" } },
 };
 
-let fileSystem: FakeFileSystem;
-
 beforeEach(() => {
-  fileSystem = startFakeFileSystem();
-  const pdf = new TextEncoder().encode("pdf-bytes");
-  fileSystem.disks.set(
-    NS,
-    new Map(
-      [
-        "profile.jpeg",
-        "charts/q3.png",
-        "docs/declaration.pdf",
-        "docs/prices.csv",
-      ].map((path): [string, Uint8Array] => [path, pdf]),
-    ),
-  );
   process.env.AWS_REGION = "us-east-1";
   process.env.FILESYSTEM_BUCKET_NAME = "filesystem-bucket";
   process.env.PUBLIC_BASE_URL = "https://gateway.test";
@@ -84,7 +65,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fileSystem.stop();
   process.env = { ...ORIGINAL_ENV };
   s3ObjectExistsMock.mockImplementation(async () => true);
 });
@@ -107,7 +87,10 @@ describe("sendImagesTool", () => {
       caption: "here you go",
     });
 
-    expect(fileSystem.requests).toContain(`HEAD /v1/disks/${NS}/file`);
+    expect(s3ObjectExistsMock.mock.calls[0]).toEqual([
+      "filesystem-bucket",
+      `${NS}/profile.jpeg`,
+    ]);
     expect(sentCaption).toBe("[safe] here you go");
     expect(sent.map((image) => image.type)).toEqual(["image", "image"]);
     expect(sent.map((image) => image.mimeType)).toEqual([
@@ -214,6 +197,7 @@ describe("sendImagesTool", () => {
   it("reports a missing workspace file instead of sending", async (): Promise<void> => {
     const { sendImagesTool } =
       await import("../src/harness/tools/channel.tool.ts");
+    s3ObjectExistsMock.mockImplementation(async () => false);
     const sendImages = mock(async function (): Promise<void> {});
     const tools = sendImagesTool(channelContext(sendImages));
 
@@ -400,6 +384,7 @@ describe("sendFilesTool", () => {
   it("reports a missing workspace file instead of sending", async (): Promise<void> => {
     const { sendFilesTool } =
       await import("../src/harness/tools/channel.tool.ts");
+    s3ObjectExistsMock.mockImplementation(async () => false);
     const sendText = mock(async function (): Promise<void> {});
     const context = channelContext(async function (): Promise<void> {});
     const tools = sendFilesTool({

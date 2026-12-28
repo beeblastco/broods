@@ -18,10 +18,7 @@ import {
   authorizationHeaderName,
   type McpRecord,
 } from "../../shared/domain/mcp.ts";
-import {
-  workspaceCheckpointTool,
-  workspaceMemoryHarnessEnabled,
-} from "../../shared/domain/workspace-config.ts";
+import { workspaceMemoryHarnessEnabled } from "../../shared/domain/workspace-config.ts";
 import { logWarn } from "../../shared/log.ts";
 import { publicConversationKeyFromScoped } from "../../shared/runtime-keys.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
@@ -74,7 +71,6 @@ import grepTool from "./grep.tool.ts";
 import loadSkillTool from "./load-skill.tool.ts";
 import memoryDeleteTool from "./memory-delete.tool.ts";
 import memoryTool from "./memory.tool.ts";
-import workspaceCheckpointToolSet from "./workspace-checkpoint.tool.ts";
 import { providerToolBuild } from "./provider-tool.ts";
 import readTool from "./read.tool.ts";
 import {
@@ -244,15 +240,6 @@ export async function createTools(
         memoryDeleteTool(fsContext),
       );
     }
-    if (
-      sandboxWorkspaces.some((workspace) =>
-        workspaceCheckpointTool(workspace.config),
-      )
-    )
-      Object.assign(
-        sandboxTools,
-        workspaceCheckpointToolSet(sandboxWorkspaces),
-      );
   }
   Object.assign(tools, sandboxTools);
 

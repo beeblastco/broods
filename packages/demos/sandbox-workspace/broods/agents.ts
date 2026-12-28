@@ -1,12 +1,15 @@
 import { defineAgent, defineSandbox, defineWorkspace, env } from "broods";
 
-// Workdir provider: compute is ephemeral per call, files persist on the shared workspace mount.
+// Workdir provider: compute is ephemeral per call, files persist through the shared S3 mount.
 export const workspaceSandbox = defineSandbox({
   name: "workspace-sandbox",
   provider: "sandbox",
   network: { mode: "allow-all" },
   permissionMode: "bypass",
   timeout: 120,
+  options: {
+    mountAwsS3Buckets: true,
+  },
 });
 
 export const projectWorkspace = defineWorkspace({

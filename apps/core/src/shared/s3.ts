@@ -17,7 +17,7 @@ import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import { optionalEnv } from "./env.ts";
 import { S3ObjectTooLargeError, toErrorMessage } from "./errors.ts";
 import { assertPublicHttpsUrl, publicHostLookup } from "./http.ts";
-import { logError } from "./log.ts";
+import { logDebug, logError } from "./log.ts";
 
 const SANDBOX_UID = "993";
 const SANDBOX_GID = "990";
@@ -162,6 +162,28 @@ export async function deleteS3Prefix(
   return deleted;
 }
 
+// `root` ends in "/" or is empty. Keys scoped to a customer's prefix cannot write above it.
+export async function ensureS3DirectoryMarkers(
+  bucket: string,
+  key: string,
+  root: string,
+  access?: S3Access,
+): Promise<void> {
+  const parts = key.split("/").filter(Boolean);
+  parts.pop();
+
+  let prefix = "";
+  for (const part of parts) {
+    prefix = prefix ? `${prefix}/${part}` : part;
+    if (!`${prefix}/`.startsWith(root)) continue;
+    await putS3Object(bucket, `${prefix}/`, "", {
+      contentType: "application/x-directory",
+      metadata: posixMetadata("directory"),
+      access: access,
+    });
+  }
+}
+
 export async function getS3ObjectUrl(
   bucket: string,
   key: string,
@@ -224,22 +246,6 @@ export function isMissingS3Error(error: unknown): boolean {
     candidate.Code === "NoSuchKey" ||
     candidate.$metadata?.httpStatusCode === 404
   );
-}
-
-/** The folders right after `prefix`, of the first thousand, in a bucket core's own role reads. */
-export async function listS3Folders(
-  bucket: string,
-  prefix: string,
-): Promise<string[]> {
-  const page = await awsClient().send(
-    new ListObjectsV2Command({
-      Bucket: bucket,
-      Prefix: prefix,
-      Delimiter: "/",
-    }),
-  );
-
-  return (page.CommonPrefixes ?? []).map((folder) => folder.Prefix ?? "");
 }
 
 export async function listS3Prefix(
@@ -349,6 +355,46 @@ export async function readS3TextHead(
   return body.transformToString();
 }
 
+export async function s3ObjectExists(
+  bucket: string,
+  key: string,
+  access?: S3Access,
+): Promise<boolean> {
+  logDebug("s3.exists start", { bucket: bucket, key: key });
+  try {
+    const head = await headS3Object(bucket, key, access);
+    logDebug("s3.exists result", {
+      bucket: bucket,
+      key: key,
+      exists: head !== null,
+    });
+
+    return head !== null;
+  } catch (err) {
+    const details: Record<string, unknown> = {
+      bucket: bucket,
+      key: key,
+      error: err instanceof Error ? err.message : String(err),
+      errorName: err instanceof Error ? err.name : typeof err,
+      errorStack: err instanceof Error ? err.stack : undefined,
+      errorCause:
+        err instanceof Error && err.cause
+          ? toErrorMessage(err.cause)
+          : undefined,
+    };
+    if (err && typeof err === "object") {
+      const e = err as Record<string, unknown>;
+      const metadata = e.$metadata as Record<string, unknown> | undefined;
+      details.statusCode = e.statusCode ?? e.status ?? metadata?.httpStatusCode;
+      details.errorCode = e.code ?? e.Code;
+      details.errorRequestId = e.requestId ?? metadata?.requestId;
+      details.errorKeys = Object.keys(e);
+    }
+    logError("s3.exists failed", details);
+    throw err;
+  }
+}
+
 export async function writeS3Object(
   bucket: string,
   key: string,
@@ -442,11 +488,7 @@ function awsClient(access?: S3Access): AwsS3Client {
 
     return client;
   }
-  const endpoint = optionalEnv("AWS_ENDPOINT_URL_S3");
-  defaultClient ??= new AwsS3Client({
-    region: process.env.AWS_REGION,
-    ...(endpoint ? { endpoint: endpoint, forcePathStyle: true } : {}),
-  });
+  defaultClient ??= new AwsS3Client({ region: process.env.AWS_REGION });
 
   return defaultClient;
 }

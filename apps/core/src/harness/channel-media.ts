@@ -50,7 +50,10 @@ import {
   transcriptAdvice,
   type TranscriptOutcome,
 } from "./transcribe.ts";
-import { workspaceDisk } from "./sandbox/file-system-mount.ts";
+import {
+  resolveS3ReadTarget,
+  workspaceReadContext,
+} from "./sandbox/s3-mount.ts";
 import { toolContentItems, type ToolContentPart } from "./tools/utils.ts";
 
 const MEDIA_DIRECTORY = "media";
@@ -1163,10 +1166,14 @@ async function writeMediaObject(
   mediaType: string,
 ): Promise<string | undefined> {
   const ticket: AttachmentMediaTicket = { accountId: accountId, path: path };
+  const target = await resolveS3ReadTarget(
+    workspaceReadContext(workspace.config.storage, workspace.namespace),
+  );
   await Promise.all([
-    workspaceDisk(workspace.config.storage, workspace.namespace).then(
-      (disk): Promise<void> => disk.write(path, bytes),
-    ),
+    writeS3Object(target.bucket, `${target.prefix}${path}`, bytes, {
+      contentType: mediaType,
+      access: target.access,
+    }),
     writeS3Object(
       requireEnv("FILESYSTEM_BUCKET_NAME"),
       attachmentStoreKey(ticket),

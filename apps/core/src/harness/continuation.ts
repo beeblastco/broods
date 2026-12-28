@@ -28,7 +28,6 @@ import type { DirectInboundEvent } from "./integrations.ts";
 import { isToolApprovalResponseMessage } from "./pruning.ts";
 import type { PendingQuestionSummary } from "./questions.ts";
 import type { Session, TurnContextSnapshot } from "./session.ts";
-import { takeTurnCheckpoints } from "./workspace-checkpoints.ts";
 import {
   SubagentCoordinator,
   type SubagentCoordinatorDependencies,
@@ -182,7 +181,6 @@ export async function runParentContinuationLoop(
 async function runParentPasses(
   options: ParentPassOptions,
 ): Promise<ParentContinuationResult> {
-  await takeTurnCheckpoints(options.session.resolvedWorkspaces(), Date.now());
   let turnContext = options.initialTurnContext;
   let finalResponse: JSONValue | undefined;
   let traceId: string | undefined;

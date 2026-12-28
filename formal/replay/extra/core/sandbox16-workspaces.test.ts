@@ -88,11 +88,11 @@ describe("resolveAgentRuntime references", (): void => {
 });
 
 describe("assertSandboxReachesWorkspace", (): void => {
-  const managed = { ws_a: { storage: { provider: "s3" } } };
-  const refs = [{ name: "scratch", workspaceId: "ws_a", sandbox: "sb_1" }];
+  const disk = { ws_disk: { storage: { provider: "disk" } } };
+  const refs = [{ name: "scratch", workspaceId: "ws_disk", sandbox: "sb_1" }];
 
-  test("a worker sandbox holds a workspace and carries its storage", async (): Promise<void> => {
-    storeWith({ sb_1: { provider: "worker" } }, managed);
+  test("a disk workspace runs on a persistent worker sandbox", async (): Promise<void> => {
+    storeWith({ sb_1: { provider: "worker", persistent: true } }, disk);
 
     const resolved = await resolveAgentRuntime(
       { workspaces: refs },
@@ -100,44 +100,31 @@ describe("assertSandboxReachesWorkspace", (): void => {
     );
 
     expect(resolved.workspaces[0]?.sandbox).toEqual(
-      expect.objectContaining({
-        provider: "worker",
-        storage: { provider: "s3" },
-      }),
+      expect.objectContaining({ provider: "worker", persistent: true }),
     );
+    expect(resolved.workspaces[0]?.sandbox).not.toHaveProperty("storage");
   });
 
-  test("an e2b sandbox is refused with the hint", async (): Promise<void> => {
-    storeWith({ sb_1: { provider: "e2b" } }, managed);
+  test("a disk workspace on another sandbox is refused with the hint", async (): Promise<void> => {
+    storeWith({ sb_1: { provider: "lambda" } }, disk);
 
     await expect(
       resolveAgentRuntime({ workspaces: refs }, { accountId: "acct_1" }),
-    ).rejects.toThrow(
-      'Workspace "scratch" cannot run on a e2b sandbox: a workspace mounts only on',
-    );
+    ).rejects.toThrow('Workspace "scratch": a "disk" workspace lives on');
   });
 
-  test("a fallback that cannot mount is refused", async (): Promise<void> => {
-    storeWith(
-      { sb_1: { provider: "sandbox", fallbackProvider: "e2b" } },
-      managed,
-    );
+  test("a disk workspace with no sandbox is refused", async (): Promise<void> => {
+    storeWith({}, disk);
 
     await expect(
-      resolveAgentRuntime({ workspaces: refs }, { accountId: "acct_1" }),
-    ).rejects.toThrow('Workspace "scratch" cannot run on a e2b sandbox');
-  });
-
-  test("a workspace with no sandbox is read-only, not refused", async (): Promise<void> => {
-    storeWith({}, managed);
-
-    const resolved = await resolveAgentRuntime(
-      {
-        workspaces: [{ name: "scratch", workspaceId: "ws_a", sandbox: null }],
-      },
-      { accountId: "acct_1" },
-    );
-
-    expect(resolved.workspaces[0]).not.toHaveProperty("sandbox");
+      resolveAgentRuntime(
+        {
+          workspaces: [
+            { name: "scratch", workspaceId: "ws_disk", sandbox: null },
+          ],
+        },
+        { accountId: "acct_1" },
+      ),
+    ).rejects.toThrow("give it a worker sandbox with persistent: true");
   });
 });

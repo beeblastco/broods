@@ -94,8 +94,8 @@ function jobRequest(): { jobId: string; reservationKey: string } {
 
 function useStoredName(name: string | undefined): void {
   spies.push(
-    spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
-      name ? { externalId: name, claimedAt: 0, expiresAt: 0 } : null,
+    spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(
+      name as string,
     ),
   );
 }
@@ -126,7 +126,7 @@ describe("vercel background jobs", () => {
 
   test("reports what a failed launch printed", async (): Promise<void> => {
     useStoredName("vercel-box");
-    outputs = [{ ...result(7, "", "no room") }];
+    outputs = [{ exitCode: 0 }, { ...result(7, "", "no room") }];
 
     await expect(
       new VercelSandboxExecutor(config(true)).runBackground(
@@ -137,7 +137,7 @@ describe("vercel background jobs", () => {
 
   test("falls back when a failed launch printed nothing", async (): Promise<void> => {
     useStoredName("vercel-box");
-    outputs = [{ ...result(7) }];
+    outputs = [{ exitCode: 0 }, { ...result(7) }];
 
     await expect(
       new VercelSandboxExecutor(config(true)).runBackground(

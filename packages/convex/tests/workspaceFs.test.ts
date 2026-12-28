@@ -1,378 +1,398 @@
+import {
+  CopyObjectCommand,
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+} from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   deleteWorkspacePath,
-  listWorkspaceFiles,
-  type ListOptions,
   readWorkspaceFile,
   renameWorkspacePath,
-  uploadWorkspaceFile,
 } from "../model/workspaceFs";
-import {
-  destroyFileSystemWorkspace,
-  fileSystemDiskId,
-} from "../model/fileSystem";
 import { workspaceNamespace } from "../model/workspaceRules";
-import {
-  fakeFileSystemServer,
-  type FakeFileSystemServer,
-} from "../../../apps/core/tests/helpers/fake-file-system";
 
-const FILE_SYSTEM_URL = "http://file-system.test";
+// The role may list only under a prefix, so a missing key answers 403, not 404.
+const { bucket, mockSend } = vi.hoisted(() => {
+  const bucket = new Map<string, Uint8Array>();
+  const read = (key: string | undefined): Uint8Array => {
+    const bytes = bucket.get(key ?? "");
+    if (bytes) return bytes;
+    throw Object.assign(new Error("Forbidden"), {
+      name: "403",
+      $metadata: { httpStatusCode: 403 },
+    });
+  };
+  const etag = (bytes: Uint8Array | undefined): string =>
+    `"etag-${Buffer.from(bytes ?? []).toString("hex")}"`;
+  const mockSend = vi.fn(async (command: object): Promise<object> => {
+    if (command instanceof ListObjectsV2Command) {
+      const { Prefix = "", MaxKeys } = command.input;
+      const keys = [...bucket.keys()].filter((key) => key.startsWith(Prefix));
+
+      return {
+        Contents: keys
+          .sort()
+          .slice(0, MaxKeys)
+          .map((key) => ({
+            Key: key,
+            Size: bucket.get(key)?.byteLength,
+            ETag: etag(bucket.get(key)),
+          })),
+      };
+    }
+    if (command instanceof CopyObjectCommand) {
+      const { CopySource = "", Key = "" } = command.input;
+      const from = CopySource.slice(CopySource.indexOf("/") + 1);
+      bucket.set(Key, read(decodeURIComponent(from)));
+    } else if (command instanceof PutObjectCommand)
+      bucket.set(command.input.Key ?? "", new Uint8Array());
+    else if (command instanceof DeleteObjectCommand)
+      bucket.delete(command.input.Key ?? "");
+    else if (command instanceof DeleteObjectsCommand)
+      for (const { Key = "" } of command.input.Delete?.Objects ?? [])
+        bucket.delete(Key);
+    else if (
+      command instanceof GetObjectCommand ||
+      command instanceof HeadObjectCommand
+    ) {
+      const bytes = read(command.input.Key);
+
+      return {
+        ContentLength: bytes.byteLength,
+        ETag: etag(bytes),
+        Body: { transformToByteArray: async () => bytes },
+      };
+    }
+
+    return {};
+  });
+
+  return { bucket: bucket, mockSend: mockSend };
+});
+
+vi.mock("../model/aws", () => ({
+  assumeScopedS3Credentials: vi.fn(async () => ({
+    accessKeyId: "AKIA_TEST",
+    secretAccessKey: "secret",
+    sessionToken: "token",
+  })),
+  s3Client: vi.fn(async () => ({ send: mockSend })),
+}));
+
 const REF = { accountId: "account_a", workspaceId: "workspace_a" };
 
-let fileSystem: FakeFileSystemServer;
+const send = mockSend.getMockImplementation()!;
 
 beforeEach(() => {
-  fileSystem = fakeFileSystemServer();
-  vi.stubEnv("FILE_SYSTEM_URL", FILE_SYSTEM_URL);
-  vi.stubEnv(
-    "FILE_SYSTEM_ADMIN_SECRET",
-    "admin-secret-0123456789abcdef0123456789",
-  );
-  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
-    fileSystem.handle(new Request(url, init)),
-  );
+  mockSend.mockImplementation(send);
+  vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
+  bucket.clear();
+  mockSend.mockClear();
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  vi.unstubAllGlobals();
 });
 
-test("an upload makes the workspace's disk and lists, reads and renames there", async () => {
-  const disk = await workspaceNamespace("account_a", "workspace_a");
-  await uploadWorkspaceFile(REF, {
-    path: "notes.md",
-    contentBase64: btoa("# Notes"),
-  });
-  await renameWorkspacePath(REF, "notes.md", "moved.md");
+test("reads a file under the workspace's own namespace as text", async () => {
+  const namespace = await workspaceNamespace("account_a", "workspace_a");
+  bucket.set(`${namespace}/docs/guide.md`, new TextEncoder().encode("# Guide"));
 
-  expect([...(fileSystem.disks.get(disk)?.keys() ?? [])]).toEqual(["moved.md"]);
-  expect(await readWorkspaceFile(REF, "moved.md")).toBe("# Notes");
-  expect(await listWorkspaceFiles(REF)).toMatchObject([
-    { path: "moved.md", name: "moved.md", isFolder: false, sizeBytes: 7 },
+  expect(await readWorkspaceFile(REF, "docs/guide.md")).toBe("# Guide");
+});
+
+test("a move in a customer bucket writes no folder above its own prefix", async () => {
+  bucket.set("team/support/a.txt", new Uint8Array(1));
+
+  await renameWorkspacePath(
+    {
+      ...REF,
+      externalId: "external_a",
+      storage: {
+        provider: "s3",
+        bucket: "customer-bucket",
+        prefix: "team/support",
+        auth: {
+          type: "assumeRole",
+          roleArn: "arn:aws:iam::111122223333:role/broods",
+        },
+      },
+    },
+    "a.txt",
+    "docs/a.txt",
+  );
+
+  expect([...bucket.keys()].sort()).toEqual([
+    "team/support/",
+    "team/support/docs/",
+    "team/support/docs/a.txt",
   ]);
 });
 
-test("a missing file is a client error, and one over the limit is refused unread", async () => {
-  const disk = await workspaceNamespace("account_a", "workspace_a");
-  fileSystem.disks.set(
-    disk,
-    new Map([["big.log", new Uint8Array(512 * 1024 + 1)]]),
+test("a folder moves 16 files at a time and writes each marker once", async () => {
+  const root = await fillFolder(40);
+  const link = slowLink();
+
+  expect(await renameWorkspacePath(REF, "src", "lib")).toBe(40);
+
+  expect(link.peak()).toBe(16);
+  expect(
+    mockSend.mock.calls.filter(
+      ([command]) => command instanceof PutObjectCommand,
+    ),
+  ).toHaveLength(4);
+  expect([...bucket.keys()].filter((key) => key.includes("/src/"))).toEqual([]);
+  expect(bucket.get(`${root}lib/d1/f39`)).toEqual(new Uint8Array([39]));
+});
+
+test("a refused copy stops the move with no call running, and a second try finishes it", async () => {
+  const root = await fillFolder(120);
+  const link = slowLink(`${root}lib/d0/f4`);
+
+  await expect(renameWorkspacePath(REF, "src", "lib")).rejects.toThrow(
+    "AccessDenied",
   );
+  expect(link.running()).toBe(0);
+  const files = [...bucket].filter(([key]) => !key.endsWith("/"));
+  expect(new Set(files.map(([, bytes]) => bytes[0])).size).toBe(120);
+  expect(bucket.has(`${root}src/d0/f4`)).toBe(true);
+  expect(
+    [...bucket.keys()].filter((key) => key.includes("/src/")).length,
+  ).toBeGreaterThan(60);
+
+  slowLink();
+  await renameWorkspacePath(REF, "src", "lib");
+  expect([...bucket.keys()].filter((key) => key.includes("/src/"))).toEqual([]);
+  expect(bucket.get(`${root}lib/d0/f4`)).toEqual(new Uint8Array([4]));
+});
+
+test("a moved folder marker keeps its content while files move into that folder", async () => {
+  const root = await fillFolder(40);
+  bucket.set(`${root}src/d1/`, new Uint8Array([99]));
+  slowLink();
+
+  await renameWorkspacePath(REF, "src", "lib");
+
+  expect(bucket.get(`${root}lib/d1/`)).toEqual(new Uint8Array([99]));
+});
+
+test("a file stays when its equal copy is gone and a missing key answers 403", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  // 16 files move at a time, so the one after them is looked up after the first copies.
+  for (let index = 0; index < 16; index += 1)
+    bucket.set(`${root}a/x${index}`, new Uint8Array(1));
+  for (const path of ["a/y", "b/y"])
+    bucket.set(`${root}${path}`, new Uint8Array(1));
+  mockSend.mockImplementation(async (command) => {
+    if (command instanceof CopyObjectCommand) bucket.delete(`${root}b/y`);
+
+    return send(command);
+  });
+
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow("Forbidden");
+
+  expect(bucket.has(`${root}a/y`)).toBe(true);
+});
+
+test("a move to a path of 400 folders looks them up a few at a time", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  bucket.set(`${root}x.txt`, new Uint8Array(1));
+  const link = slowLink();
+
+  await renameWorkspacePath(REF, "x.txt", `${"d/".repeat(400)}x.txt`);
+
+  expect(link.peak()).toBe(16);
+  expect(bucket.has(`${root}${"d/".repeat(400)}x.txt`)).toBe(true);
+});
+
+test("a refused last look at a copy leaves no look at its original running", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (const path of ["x", "y"])
+    bucket.set(`${root}${path}`, new Uint8Array(1));
+  let looks = 0;
+  let running = 0;
+  mockSend.mockImplementation(async (command) => {
+    if (!(command instanceof HeadObjectCommand)) return send(command);
+    looks += 1;
+    // The first two looks compare the files before the move starts.
+    if (looks > 2 && command.input.Key === `${root}y`)
+      throw new Error("AccessDenied");
+    running += 1;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    running -= 1;
+
+    return send(command);
+  });
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "AccessDenied",
+  );
+
+  expect(running).toBe(0);
+  expect(bucket.has(`${root}x`)).toBe(true);
+});
+
+test("no lookup runs or starts after a refused one has ended the move", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  bucket.set(`${root}x.txt`, new Uint8Array(1));
+  let running = 0;
+  mockSend.mockImplementation(async (command) => {
+    if (
+      command instanceof ListObjectsV2Command &&
+      command.input.Prefix === `${root}x.txt`
+    )
+      throw new Error("Forbidden");
+    running += 1;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    running -= 1;
+
+    return send(command);
+  });
+
+  await expect(
+    renameWorkspacePath(REF, "x.txt", `${"d/".repeat(400)}x.txt`),
+  ).rejects.toThrow("Forbidden");
+
+  expect(running).toBe(0);
+  const calls = mockSend.mock.calls.length;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(mockSend).toHaveBeenCalledTimes(calls);
+});
+
+test("a file of unknown size is not downloaded", async () => {
+  mockSend.mockImplementation(async (command) =>
+    command instanceof ListObjectsV2Command
+      ? { Contents: [{ Key: command.input.Prefix }] }
+      : send(command),
+  );
+
+  await expect(readWorkspaceFile(REF, "x.txt")).rejects.toThrow("over 512 KiB");
+});
+
+test("a missing file is a client error, not a crash", async () => {
+  const namespace = await workspaceNamespace("account_a", "workspace_a");
+  bucket.set(`${namespace}/gone.txt.bak`, new Uint8Array(1));
 
   await expect(readWorkspaceFile(REF, "gone.txt")).rejects.toThrow(
     "Workspace file not found",
   );
+});
+
+test("a file over the upload limit is refused before it is downloaded", async () => {
+  const namespace = await workspaceNamespace("account_a", "workspace_a");
+  bucket.set(`${namespace}/big.log`, new Uint8Array(512 * 1024 + 1));
+
   await expect(readWorkspaceFile(REF, "big.log")).rejects.toThrow(
     "cannot be previewed",
   );
-  expect(fileSystem.requests).not.toContain(`GET /v1/disks/${disk}/file`);
-});
-
-test("purge deletes the workspace's disk and its isolated disks, never a neighbour's", async () => {
-  const disk = await workspaceNamespace("account_a", "workspace_a");
-  const neighbour = await workspaceNamespace("account_a", "workspace_b");
-  for (const id of [disk, `${disk}-0123456789abcdef0123`, neighbour])
-    fileSystem.disks.set(id, new Map());
-
-  expect(await destroyFileSystemWorkspace(disk)).toBe(2);
-  expect([...fileSystem.disks.keys()]).toEqual([neighbour]);
-  expect([...fileSystem.trash.keys()]).toEqual([
-    disk,
-    `${disk}-0123456789abcdef0123`,
-  ]);
-});
-
-test("an explicit purge deletes the disks now", async () => {
-  const disk = await workspaceNamespace("account_a", "workspace_a");
-  fileSystem.disks.set(disk, new Map());
-
-  expect(await destroyFileSystemWorkspace(disk, { purge: true })).toBe(1);
-  expect(fileSystem.disks.size + fileSystem.trash.size).toBe(0);
-});
-
-test("an own-bucket workspace is a plain disk made with the keys minted for its prefix", async () => {
-  const disk = await workspaceNamespace("account_a", "workspace_a");
-  const ref = {
-    ...REF,
-    storage: {
-      provider: "s3" as const,
-      bucket: "customer-bucket",
-      prefix: "agents/",
-      auth: {
-        type: "assumeRole" as const,
-        roleArn: "arn:aws:iam::123456789012:role/broods-workspace",
-      },
-    },
-  };
-  await expect(listWorkspaceFiles(ref)).rejects.toThrow(
-    "Workspace storage credentials were not minted",
-  );
-  await listWorkspaceFiles({
-    ...ref,
-    plain: {
-      bucket: "customer-bucket",
-      prefix: "agents/",
-      region: "eu-west-1",
-      credentials: {
-        accessKeyId: "AKIA_TEST",
-        secretAccessKey: "secret",
-        sessionToken: "token",
-        expiresAt: new Date("2099-01-01T00:00:00Z"),
-      },
-    },
-  });
-
-  expect(fileSystem.plain.get(disk)).toEqual({
-    plain: {
-      store: "s3://customer-bucket/agents",
-      region: "eu-west-1",
-      credentials: {
-        access_key_id: "AKIA_TEST",
-        secret_access_key: "secret",
-        session_token: "token",
-        expires_at: 4070908800,
-      },
-      exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
-    },
-  });
-});
-
-test("a 502 on a plain disk sends its keys again once, as after a file server restart, and retries", async () => {
-  const disk = await workspaceNamespace("account_a", "workspace_a");
-  const ref = {
-    ...REF,
-    storage: {
-      provider: "s3" as const,
-      bucket: "customer-bucket",
-      prefix: "agents/",
-      auth: {
-        type: "assumeRole" as const,
-        roleArn: "arn:aws:iam::123456789012:role/broods-workspace",
-      },
-    },
-    plain: {
-      bucket: "customer-bucket",
-      prefix: "agents/",
-      credentials: { accessKeyId: "AKIA_TEST", secretAccessKey: "secret" },
-    },
-  };
-  await listWorkspaceFiles(ref);
-  fileSystem.requests.length = 0;
-  let failed = false;
-  fileSystem.before = (_method, path): Response | undefined => {
-    if (failed || !path.startsWith(`/v1/disks/${disk}/files`)) return undefined;
-    failed = true;
-
-    return Response.json({ error: "bucket unreachable" }, { status: 502 });
-  };
-
-  expect(await listWorkspaceFiles(ref)).toEqual([]);
-  // Next to it, the isolated folders the listing adds.
   expect(
-    fileSystem.requests.filter((call) => call !== "GET /v1/disks"),
-  ).toEqual([
-    `PUT /v1/disks/${disk}/credentials`,
-    `GET /v1/disks/${disk}`,
-    `GET /v1/disks/${disk}/files`,
-    `PUT /v1/disks/${disk}/credentials`,
-    `GET /v1/disks/${disk}`,
-    `GET /v1/disks/${disk}/files`,
-  ]);
-});
-
-test("an isolated agent's disk lists as a folder at its old path, and reads and writes there go to it", async () => {
-  const base = await workspaceNamespace(REF.accountId, REF.workspaceId);
-  const folder = `agent/fs-${"a".repeat(40)}`;
-  const isolated = await fileSystemDiskId(`${base}/${folder}`);
-  fileSystem.disks.set(
-    base,
-    new Map([["shared.txt", new TextEncoder().encode("s")]]),
-  );
-  fileSystem.disks.set(
-    isolated,
-    new Map([["notes.txt", new TextEncoder().encode("mine")]]),
-  );
-  fileSystem.settings.set(isolated, {
-    label: `${folder}/`,
-    snapshots: new Map(),
-    revokedSubs: [],
-  });
-
-  const listed = (await listWorkspaceFiles(REF)).map(
-    (entry) => `${entry.path}${entry.isFolder ? "/" : ""}`,
-  );
-  const read = await readWorkspaceFile(REF, `${folder}/notes.txt`);
-  await uploadWorkspaceFile(REF, {
-    path: `${folder}/new.txt`,
-    contentBase64: btoa("added"),
-  });
-
-  expect(listed).toEqual([
-    "shared.txt",
-    "agent/",
-    `${folder}/`,
-    `${folder}/notes.txt`,
-  ]);
-  expect(read).toBe("mine");
-  expect(
-    new TextDecoder().decode(fileSystem.disks.get(isolated)?.get("new.txt")),
-  ).toBe("added");
-  expect(fileSystem.disks.get(base)?.has(`${folder}/new.txt`)).toBe(false);
-  // Named only, its files stay unlisted and its disk unasked, until a caller opens the folder.
-  fileSystem.requests.length = 0;
-  const closed = await listWorkspaceFiles(REF, { isolated: [] });
-  expect(closed).toEqual([
-    expect.objectContaining({ path: "shared.txt" }),
-    { path: "agent", name: "agent", isFolder: true },
-    {
-      path: folder,
-      name: folder.split("/")[1],
-      isFolder: true,
-      isolated: true,
-    },
-  ]);
-  expect(fileSystem.requests.some((call) => call.includes(isolated))).toBe(
-    false,
-  );
-  expect(await listWorkspaceFiles(REF, { isolated: [folder] })).toHaveLength(5);
-  // A write before that disk exists would sit in the shared one and vanish behind it later.
-  await expect(
-    uploadWorkspaceFile(REF, {
-      path: `agent/fs-${"b".repeat(40)}/x.txt`,
-      contentBase64: btoa("x"),
-    }),
-  ).rejects.toThrow("does not exist yet");
-  expect([...fileSystem.disks.get(base)!.keys()]).toEqual(["shared.txt"]);
-});
-
-test("a listing opens only the isolated disks under its prefix, eight at a time", async () => {
-  const base = await workspaceNamespace(REF.accountId, REF.workspaceId);
-  fileSystem.disks.set(base, new Map());
-  const folders = Array.from(
-    { length: 20 },
-    (_, index) => `users/fs-${String(index).padStart(40, "0")}`,
-  );
-  for (const folder of folders) {
-    const id = await fileSystemDiskId(`${base}/${folder}`);
-    fileSystem.disks.set(id, new Map([["a.txt", new Uint8Array(1)]]));
-    fileSystem.settings.set(id, {
-      label: `${folder}/`,
-      snapshots: new Map(),
-      revokedSubs: [],
-    });
-  }
-  let open = 0;
-  let most = 0;
-  fileSystem.before = async (_method, path): Promise<undefined> => {
-    if (!path.includes("/files?") || path.includes(`${base}/`)) return;
-    most = Math.max(most, ++open);
-    // Long enough for a slow machine to start the other seven.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    open--;
-  };
-  const opened = async (options: ListOptions): Promise<number> => {
-    fileSystem.requests.length = 0;
-    await listWorkspaceFiles(REF, options);
-
-    return fileSystem.requests.filter(
-      (call) => call.endsWith("/files") && !call.includes(`${base}/`),
-    ).length;
-  };
-
-  expect(await listWorkspaceFiles(REF)).toHaveLength(41);
-  expect(most).toBe(8);
-  expect(await opened({ prefix: `${folders[3]}/` })).toBe(1);
-  expect(await opened({ prefix: `${folders[3]}/`, shallow: true })).toBe(1);
-  expect(await opened({ prefix: "users/", shallow: true })).toBe(0);
-  expect(await opened({ prefix: "docs/" })).toBe(0);
-});
-
-test("a listing asks the file server for its prefix only, and for one level when shallow", async () => {
-  const base = await workspaceNamespace(REF.accountId, REF.workspaceId);
-  const folder = `agent/fs-${"a".repeat(40)}`;
-  const isolated = await fileSystemDiskId(`${base}/${folder}`);
-  const files = (paths: string[]): Map<string, Uint8Array<ArrayBuffer>> =>
-    new Map(paths.map((path) => [path, new Uint8Array(1)]));
-  fileSystem.disks.set(
-    base,
-    files(["docs/a.txt", "docs/old/b.txt", "top.txt"]),
-  );
-  fileSystem.disks.set(
-    isolated,
-    files(["mine/c.txt", "mine/deep/d.txt", "e.txt"]),
-  );
-  fileSystem.settings.set(isolated, {
-    label: `${folder}/`,
-    snapshots: new Map(),
-    revokedSubs: [],
-  });
-  const asked: string[] = [];
-  fileSystem.before = (_method, path): undefined => {
-    if (!path.includes("/files?")) return;
-    const url = new URL(path, "http://file-system.test");
-    asked.push(
-      `${url.pathname.includes(isolated) ? "isolated" : "shared"} ${url.searchParams.get("path")}${url.searchParams.has("recursive") ? " all" : ""}`,
-    );
-  };
-  const list = async (
-    prefix: string,
-    shallow = false,
-  ): Promise<[string[], string[]]> => {
-    asked.length = 0;
-    const listed = await listWorkspaceFiles(REF, {
-      prefix: prefix,
-      shallow: shallow,
-    });
-
-    return [
-      listed.map((entry) => entry.path).filter((it) => it.startsWith(prefix)),
-      [...asked],
-    ];
-  };
-
-  expect(await list("docs/")).toEqual([
-    ["docs/a.txt", "docs/old", "docs/old/b.txt"],
-    ["shared docs all"],
-  ]);
-  expect(await list("docs/", true)).toEqual([
-    ["docs/a.txt", "docs/old"],
-    ["shared docs"],
-  ]);
-  // A prefix may end inside a name.
-  expect(await list("to", true)).toEqual([["top.txt"], ["shared "]]);
-  expect(await list(`${folder}/mine/`, true)).toEqual([
-    [`${folder}/mine/c.txt`, `${folder}/mine/deep`],
-    ["isolated mine"],
-  ]);
-  expect((await list(`${folder}/`))[1]).toEqual(["isolated  all"]);
-});
-
-test("a folder of many files lists and deletes in one call each", async () => {
-  const disk = await workspaceNamespace(REF.accountId, REF.workspaceId);
-  fileSystem.disks.set(
-    disk,
-    new Map(
-      ["a/1.txt", "a/b/2.txt", "a/b/c/3.txt", "keep.txt"].map((path) => [
-        path,
-        new Uint8Array(1),
-      ]),
+    mockSend.mock.calls.some(
+      ([command]) => command instanceof GetObjectCommand,
     ),
-  );
-
-  expect((await listWorkspaceFiles(REF)).map((entry) => entry.path)).toEqual([
-    "a",
-    "a/1.txt",
-    "a/b",
-    "a/b/2.txt",
-    "a/b/c",
-    "a/b/c/3.txt",
-    "keep.txt",
-  ]);
-  fileSystem.requests.length = 0;
-  // Entries, as the file server counts them: three files and three folders, with no listing first.
-  expect(await deleteWorkspacePath(REF, "a")).toBe(6);
-  expect([...fileSystem.disks.get(disk)!.keys()]).toEqual(["keep.txt"]);
-  expect(fileSystem.requests).toHaveLength(1);
+  ).toBe(false);
 });
+
+test("a file is renamed and deleted where a missing key answers 403", async () => {
+  const namespace = await workspaceNamespace("account_a", "workspace_a");
+  bucket.set(`${namespace}/a.txt`, new TextEncoder().encode("a"));
+
+  await renameWorkspacePath(REF, "a.txt", "docs/b.txt");
+  expect(await readWorkspaceFile(REF, "docs/b.txt")).toBe("a");
+  await expect(readWorkspaceFile(REF, "a.txt")).rejects.toThrow("not found");
+
+  expect(await deleteWorkspacePath(REF, "docs")).toBe(2);
+});
+
+test("a folder move writes no marker for a folder that has one or just got one", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (const path of ["a/", "a/x/1", "a/x/2", "a/y/1", "a/z/1", "b/y/"])
+    bucket.set(`${root}${path}`, new Uint8Array());
+
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(
+    mockSend.mock.calls.flatMap(([command]) =>
+      command instanceof PutObjectCommand ? [command.input.Key] : [],
+    ),
+  ).toEqual([root, `${root}b/x/`, `${root}b/z/`]);
+});
+
+test("a move of a path with an empty folder name writes no marker over a file's name", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (const path of ["a//x/y.txt", "b/x"])
+    bucket.set(`${root}${path}`, new Uint8Array(1));
+
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect([...bucket.keys()].map((key) => key.slice(root.length))).toEqual([
+    "b/x",
+    "",
+    "b/",
+    "b//x/",
+    "b//x/y.txt",
+  ]);
+});
+
+test("a cut off move of a path with an empty folder name can be run again", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (const path of ["a//x.txt", "a//y.txt"])
+    bucket.set(`${root}${path}`, new Uint8Array(1));
+  mockSend.mockImplementation(async (command) => {
+    if (command instanceof DeleteObjectCommand) throw new Error("cut off");
+
+    return send(command);
+  });
+
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow("cut off");
+  mockSend.mockImplementation(send);
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(
+    [...bucket.keys()].map((key) => key.slice(root.length)).sort(),
+  ).toEqual(["", "b/", "b//x.txt", "b//y.txt"]);
+});
+
+test("a move into a folder leaves what is stored under its marker's name", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  const kept = [root, `${root}notes/`, `${root}notes/deep/`];
+  for (const key of kept) bucket.set(key, new TextEncoder().encode("content"));
+  bucket.set(`${root}x.txt`, new Uint8Array(1));
+
+  await renameWorkspacePath(REF, "x.txt", "notes/deep/y.txt");
+
+  expect(kept.map((key) => bucket.get(key)?.byteLength)).toEqual([7, 7, 7]);
+});
+
+/** Files `f0`, `f1`, ... in the folders `src/d0` and `src/d1`, each with its number as content. */
+async function fillFolder(files: number): Promise<string> {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (let index = 0; index < files; index += 1)
+    bucket.set(`${root}src/d${index % 2}/f${index}`, new Uint8Array([index]));
+
+  return root;
+}
+
+/** Lets each call take a moment, and refuses the copy to `refused`. */
+function slowLink(refused?: string): {
+  peak: () => number;
+  running: () => number;
+} {
+  let running = 0;
+  let peak = 0;
+  mockSend.mockImplementation(async (command: object): Promise<object> => {
+    running += 1;
+    peak = Math.max(peak, running);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    running -= 1;
+    if (command instanceof CopyObjectCommand && command.input.Key === refused)
+      throw new Error("AccessDenied");
+
+    return send(command);
+  });
+
+  return { peak: () => peak, running: () => running };
+}
