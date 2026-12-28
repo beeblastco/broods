@@ -270,6 +270,7 @@ describe("workdir S3 secrets", () => {
     new WorkdirSandboxExecutor(
       config({
         persistent: false,
+        network: { mode: "allow-all" },
         options: {
           workdirUrl: "https://workdir.test",
           apiKey: "k",

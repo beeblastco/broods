@@ -2,6 +2,7 @@ import {
   afterAll,
   afterEach,
   beforeEach,
+  describe,
   expect,
   jest,
   setSystemTime,
@@ -15,6 +16,7 @@ import {
 } from "../src/observability-cursor.ts";
 import { DeliverPolicy } from "nats.ws";
 import type { NatsConnection } from "../../core/src/shared/nats.ts";
+import type { ObservabilitySpanRow } from "../../../packages/broods/src/observability-contracts.ts";
 import type {
   QuestionAnswer,
   WebSocketClientExecuteMessage,
@@ -37,6 +39,7 @@ import {
   ALL_SANDBOXES,
   lokiBackfillQuery,
   lokiLogEntry,
+  notifyObservabilityDrain,
   sandboxLogEntry,
   type ObservabilityGatewayData,
   type ObservabilityScope,
@@ -88,6 +91,9 @@ import {
 } from "../../../packages/broods/src/observability-contracts.ts";
 
 const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+const cleanups: Array<() => void> = [];
+const hangingTempo = (() =>
+  new Promise<Response>(() => {})) as unknown as typeof fetch;
 
 // Trace lookups are shared process-wide, and tests reuse trace ids with different spans.
 beforeEach((): void => {
@@ -96,6 +102,8 @@ beforeEach((): void => {
 });
 afterEach((): void => {
   jest.useRealTimers();
+  // Backwards, so the first client's own `fetch` is the one put back last.
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 afterAll((): void => {
   if (originalEnvironment === undefined)
@@ -2893,49 +2901,33 @@ test("a traces backfill closes with the count of lookups Tempo could not serve",
 });
 
 test("an unsubscribe cancels the traces backfill still streaming for it", async () => {
-  const originalFetch = globalThis.fetch;
-  const originalTempoUrl = process.env.TEMPO_URL;
-  process.env.TEMPO_URL = "http://tempo.example";
-  const { socket, sent } = observabilitySocket();
-  const searchHits = tempoSearchHits(25);
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const answer = tempoFetch(tempoSearchHits(25));
   let lookups = 0;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = requestUrl(input);
-    if (url.includes("/api/search")) return json({ traces: searchHits });
-    lookups += 1;
-    await Bun.sleep(10);
+  const client = tracesClient({
+    tempo: (async (input: RequestInfo | URL): Promise<Response> => {
+      if (requestUrl(input).includes("/api/traces/")) {
+        lookups += 1;
+        reached.resolve();
+        await release.promise;
+      }
 
-    return json({
-      batches: [
-        tempoBatch({
-          traceId: url.slice(url.lastIndexOf("/") + 1),
-          spanId: "root",
-        }),
-      ],
-    });
-  }) as unknown as typeof fetch;
+      return answer(input);
+    }) as typeof fetch,
+  });
+  await client.subscribe(idleNats, { backfill: 100 });
+  await reached.promise;
+  await handleObservabilityMessage(
+    client.socket,
+    JSON.stringify({ type: "unsubscribe", stream: "traces" }),
+    idleNats,
+  );
+  release.resolve();
+  await settleMicrotasks();
 
-  openObservabilitySocket(socket);
-  try {
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 100 }),
-      idleNats,
-    );
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "unsubscribe", stream: "traces" }),
-      idleNats,
-    );
-    await Bun.sleep(150);
-
-    expect(lookups).toBe(12);
-    expect(sent.filter((message) => message.type === "backfill")).toEqual([]);
-  } finally {
-    cleanupObservabilitySocket(socket);
-    globalThis.fetch = originalFetch;
-    process.env.TEMPO_URL = originalTempoUrl;
-  }
+  expect(lookups).toBe(12);
+  expect(client.seen).toEqual([]);
 });
 test("a traces backfill that fails after an unsubscribe sends no error closer", async () => {
   const originalFetch = globalThis.fetch;
@@ -3012,6 +3004,688 @@ test("two traces subscribes in a row keep only the newer one", async () => {
     process.env.TEMPO_URL = originalTempoUrl;
   }
 });
+
+test.each([
+  {
+    name: "a live row waits for one trace at most",
+    traceKb: 40,
+    traces: 20,
+    waitMs: 420,
+  },
+  {
+    name: "live rows go between the traces of an older page",
+    older: true,
+    traceKb: 100,
+    traces: 6,
+    waitMs: 1_000,
+  },
+  // Never idle: a trace, like a row, waits 5 s, and then has up to 512 KiB (4.2 s) before it.
+  {
+    name: "an older page ends beside live rows that fill the link",
+    older: true,
+    liveKb: 62.5,
+    traceKb: 100,
+    traces: 6,
+    waitMs: 10_000,
+  },
+])(
+  "on a slow link $name",
+  async ({ older, liveKb = 0, traceKb, traces, waitMs }) => {
+    jest.useFakeTimers();
+    const live = liveTraceStream([], 0);
+    const published: number[] = [];
+    const waits: number[] = [];
+    const client = tracesClient({
+      tempo: tempoFetch(tempoSearchHits(traces), traceKb * 1_000),
+      bytesPerMs: 125,
+      took: (what): void => {
+        if (what !== "trace" && what !== "closer")
+          waits.push(client.fullUntil - published[waits.length]!);
+      },
+    });
+    if (older) await client.subscribe(live.nats, { backfill: undefined });
+    void client.subscribe(live.nats, {
+      ...(older
+        ? {
+            historyOnly: true,
+            range: { from: Date.now() - 60_000, to: Date.now() },
+          }
+        : {}),
+      backfill: 50,
+    });
+    const isOver = (): boolean => client.seen.includes("closer");
+    const isDone = (): boolean => isOver() && waits.length === published.length;
+    for (let step = 0; step < 3_000 && !isDone(); step += 1) {
+      if (step % 25 === 0 && !isOver()) {
+        published.push(Date.now());
+        live.publish({
+          traceId: `live${step}`,
+          name: "x".repeat(liveKb * 1_000),
+        });
+      }
+      await settleMicrotasks();
+      jest.advanceTimersByTime(20);
+    }
+
+    expect(client.seen.filter((what) => what === "trace")).toHaveLength(traces);
+    expect(isDone()).toBe(true);
+    expect(Math.max(...waits)).toBeLessThan(waitMs);
+  },
+);
+
+test.each(["hang", "throw", "end"] as const)(
+  "a replay that fails in its first rows does not hold up the history or lose a row (%s)",
+  async (failure) => {
+    const live = liveTraceStream(["r1", "r2", "r3"], 1_000, failure);
+    const client = tracesClient({});
+    const startedAt = Date.now();
+    await client.subscribe(live.nats);
+    // Only a replay that hangs is held, until the next subscribe replaces it.
+    if (failure === "hang") {
+      await Bun.sleep(50);
+      await client.subscribe(live.nats);
+    }
+    await waitForCondition(
+      () => client.seen.includes("closer") && client.seen.includes("r1"),
+    );
+
+    expect(client.seen.filter((what) => what === "trace")).toHaveLength(3);
+    expect(client.seen.filter((what) => what === "r1")).toHaveLength(1);
+    expect(Date.now() - startedAt).toBeLessThan(1_500);
+  },
+);
+
+test.each([
+  { name: "a whole list", traces: 6, tempoMs: 0, sent: 6 },
+  {
+    name: "a list that Tempo ends early",
+    traces: 13,
+    tempoMs: 13_000,
+    sent: 12,
+  },
+])(
+  "large traces do not pile up in front of a slow client, nor does the end of $name",
+  async ({ traces, tempoMs, sent }) => {
+    jest.useFakeTimers();
+    const answer = tempoFetch(tempoSearchHits(traces), 1_300_000);
+    let late = tempoMs;
+    let mostUnsent = 0;
+    let unsentAtCloser = Number.POSITIVE_INFINITY;
+    const client = tracesClient({
+      tempo: (async (input: RequestInfo | URL): Promise<Response> => {
+        if (!requestUrl(input).includes("/api/search")) {
+          jest.setSystemTime(Date.now() + late);
+          late = 0;
+        }
+
+        return answer(input);
+      }) as typeof fetch,
+      bytesPerMs: 125,
+      took: (what): void => {
+        const unsent = client.socket.getBufferedAmount();
+        mostUnsent = Math.max(mostUnsent, unsent);
+        if (what === "closer") unsentAtCloser = unsent;
+      },
+    });
+    await client.subscribe(liveTraceStream([], 0).nats, {
+      backfill: 50,
+      range: { from: Date.now() - 60_000, to: Date.now() },
+    });
+    for (let step = 0; step < 200; step += 1) {
+      await settleMicrotasks();
+      jest.advanceTimersByTime(1_000);
+    }
+
+    expect(client.seen.filter((what) => what === "trace")).toHaveLength(sent);
+    expect(mostUnsent).toBeLessThan(2_000_000);
+    expect(unsentAtCloser).toBeLessThan(600_000);
+  },
+);
+
+test("a replay that hangs holds up the history for 2 seconds", async () => {
+  jest.useFakeTimers();
+  const live = liveTraceStream(["r1", "r2", "r3"], 1_000, "hang");
+  const client = tracesClient({});
+  await client.subscribe(live.nats);
+  await settleMicrotasks();
+  jest.advanceTimersByTime(1_990);
+  await settleMicrotasks();
+  expect(client.seen).toEqual([]);
+
+  jest.advanceTimersByTime(10);
+  await settleMicrotasks();
+  expect(client.seen.map(String).toSorted()).toEqual([
+    "closer",
+    "r1",
+    "trace",
+    "trace",
+    "trace",
+  ]);
+});
+
+test("while Tempo hangs, a task still running goes first, without a cursor, then the replay, then new rows", async () => {
+  const live = liveTraceStream([
+    { traceId: "done", kind: "task", spanId: "done", status: "running" },
+    { traceId: "open", kind: "task", spanId: "open", status: "running" },
+    { traceId: "step", kind: "model.step", spanId: "step", status: "running" },
+    { traceId: "done", kind: "task", spanId: "done", status: "ok" },
+  ]);
+  const client = tracesClient({
+    key: cursorKey("secret", TEST_SCOPE),
+    tempo: hangingTempo,
+    took: (what): void => {
+      if (what === "step") live.publish("new");
+    },
+  });
+  await client.subscribe(live.nats);
+  await waitForCondition(() => client.seen.includes("new"));
+
+  expect(client.seen).toEqual(["open", "done", "open", "step", "done", "new"]);
+  // `ready` first: a client drops its own cursor for the one in it.
+  expect(client.sent.map(({ type, seq }) => [type, seq !== undefined])).toEqual(
+    [
+      ["ready", true],
+      ["span", false],
+      ["span", true],
+      ["span", true],
+      ["span", true],
+      ["span", true],
+      ["span", true],
+    ],
+  );
+});
+
+test.each([
+  { name: "ended before the replay starts", endedMinAgo: 31, first: "closer" },
+  { name: "ended inside the replay", endedMinAgo: 29, first: "open" },
+])(
+  'the list of a window that $name starts with "$first"',
+  async ({ endedMinAgo, first }) => {
+    const live = liveTraceStream([], 2);
+    const client = tracesClient({});
+    const to = Date.now() - endedMinAgo * 60_000;
+    await client.subscribe(live.nats, {
+      range: { from: to - 60_000, to: to },
+    });
+    await Bun.sleep(50);
+    expect(client.seen.includes("closer")).toBe(first === "closer");
+
+    live.publish({
+      traceId: "open",
+      kind: "task",
+      spanId: "open",
+      status: "running",
+    });
+    live.publish("r2");
+    await waitForCondition(() => client.seen.includes("r2"));
+    expect(client.seen[0]).toBe(first);
+  },
+);
+
+test("the running tasks that started last go first, up to about 1 MB", async () => {
+  // 7 has no factor in common with 30, so no two tasks start together.
+  const startedAt = (index: number): number => 1_000 + ((index * 7) % 30);
+  const tasks = Array.from({ length: 30 }, (_, index) => ({
+    traceId: `r${index}`,
+    kind: "task" as const,
+    spanId: `r${index}`,
+    status: "running" as const,
+    startTimeMs: startedAt(index),
+    name: "x".repeat(64_000),
+  }));
+  const client = tracesClient({});
+  await client.subscribe(liveTraceStream(tasks).nats);
+  const ids = tasks.map(({ traceId }) => traceId);
+  await waitForCondition(() => client.seen.lastIndexOf("r29") >= 17 + 29);
+
+  const lastStartedFirst = tasks
+    .toSorted((a, b) => b.startTimeMs - a.startTimeMs)
+    .map(({ traceId }) => traceId);
+  expect(client.seen.filter((what) => ids.includes(String(what)))).toEqual([
+    ...lastStartedFirst.slice(0, 17),
+    ...ids,
+  ]);
+});
+
+test("on a slow link no running task is sent ahead after 5 seconds", async () => {
+  jest.useFakeTimers();
+  const tasks = Array.from({ length: 40 }, (_, index) => ({
+    traceId: `task${index}`,
+    spanId: `task${index}`,
+    kind: "task" as const,
+    status: "running" as const,
+    startTimeMs: index,
+    name: "x".repeat(64_000),
+  }));
+  const client = tracesClient({
+    key: cursorKey("secret", TEST_SCOPE),
+    tempo: hangingTempo,
+    bytesPerMs: 32,
+  });
+  await client.subscribe(liveTraceStream(tasks).nats);
+  for (let step = 0; step < 100; step += 1) {
+    await settleMicrotasks();
+    jest.advanceTimersByTime(100);
+  }
+  const ahead = client.sent.filter(({ type, seq }) => type === "span" && !seq);
+
+  // About 9 fill the 512 KiB, and one more goes out every 2 seconds.
+  expect(ahead.length).toBeGreaterThan(8);
+  expect(ahead.length).toBeLessThan(14);
+});
+
+test("a list replaced while a running task waits for room does not hold up the next one", async () => {
+  jest.useFakeTimers();
+  const task = {
+    traceId: "open",
+    spanId: "open",
+    kind: "task" as const,
+    status: "running" as const,
+  };
+  const client = tracesClient({});
+  client.fullUntil = Date.now() + 1_000;
+  await client.subscribe(liveTraceStream([task]).nats);
+  await settleMicrotasks();
+  await client.subscribe(liveTraceStream([task]).nats);
+  for (let step = 0; step < 20; step += 1) {
+    await settleMicrotasks();
+    jest.advanceTimersByTime(100);
+  }
+
+  expect(client.seen.filter((what) => what === "closer")).toHaveLength(1);
+  expect(client.seen.filter((what) => what === "trace")).toHaveLength(3);
+});
+
+test("a running task stops waiting for room as soon as its list is replaced", async () => {
+  jest.useFakeTimers();
+  const client = tracesClient({});
+  client.fullUntil = Infinity;
+  let looks = 0;
+  Object.assign(client.socket, {
+    getBufferedAmount: (): number => {
+      looks += 1;
+
+      return Infinity;
+    },
+  });
+  const task = { traceId: "open", spanId: "open", kind: "task" as const };
+  await client.subscribe(
+    liveTraceStream([{ ...task, status: "running" }]).nats,
+  );
+  await settleMicrotasks();
+  await client.subscribe(liveTraceStream([]).nats, { backfill: 0 });
+  await settleMicrotasks();
+  jest.advanceTimersByTime(100);
+  await settleMicrotasks();
+  looks = 0;
+  for (let step = 0; step < 10; step += 1) {
+    await settleMicrotasks();
+    jest.advanceTimersByTime(100);
+  }
+
+  expect(looks).toBe(0);
+});
+
+test("a list closed after any frame goes on where it was, and gets each row of the replay once", async () => {
+  const key = cursorKey("secret", TEST_SCOPE);
+  const ids = ["r1", "r2", "r3", "r4"];
+  // The server counts only the rows a list does not have yet.
+  const stream = (waiting: number): (() => Promise<NatsConnection>) =>
+    liveTraceStream(
+      ids.map((id) => ({
+        traceId: id,
+        spanId: id,
+        kind: "task",
+        status: "running",
+      })),
+      waiting,
+    ).nats;
+  const replayed = ({ sent }: TracesClient): string[] =>
+    sent
+      .filter(({ type, seq }) => type === "span" && seq)
+      .map(({ entry }) => (entry as ObservabilitySpanRow).traceId);
+  // Four rows ahead, four of the replay, a trace and the closer.
+  for (let closeAfter = 1; closeAfter <= 10; closeAfter += 1) {
+    const first = tracesClient({
+      key: key,
+      took: (): void => {
+        if (first.seen.length === closeAfter) first.socket.close();
+      },
+    });
+    await first.subscribe(stream(ids.length), { backfill: 1 });
+    await waitForCondition(() => first.seen.length > closeAfter);
+    // The gateway's contract for any frame. The dashboard keeps rows in batches, not after each.
+    const cursor = first.sent.findLast(
+      ({ seq }) => typeof seq === "string",
+    )?.seq;
+    const left = ids.slice(replayed(first).length);
+    const next = tracesClient({ key: key });
+    await next.subscribe(stream(left.length), {
+      afterSeq: cursor,
+      backfill: 1,
+    });
+    // With nothing left, the closer alone.
+    await waitForCondition(
+      () =>
+        next.seen.includes("closer") && replayed(next).at(-1) === left.at(-1),
+    );
+
+    expect([...replayed(first), ...replayed(next)]).toEqual(ids);
+  }
+});
+
+test.each([
+  { during: "its search", found: 36, held: "/api/search", lookups: 0 },
+  { during: "a search to widen", found: 0, held: "/api/search", lookups: 0 },
+  {
+    during: "its first lookups",
+    found: 36,
+    held: "/api/traces/",
+    lookups: 12,
+  },
+])(
+  "a list replaced during $during asks Tempo for nothing more",
+  async ({ found, held, lookups }) => {
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const hits = tempoSearchHits(found);
+    let looked = 0;
+    let searched = 0;
+    const client = tracesClient({
+      tempo: (async (input: RequestInfo | URL): Promise<Response> => {
+        const url = requestUrl(input);
+        const isSearch = url.includes("/api/search");
+        if (isSearch) searched += 1;
+        else looked += 1;
+        if (url.includes(held)) {
+          reached.resolve();
+          await release.promise;
+        }
+        if (!isSearch) return new Response(null, { status: 503 });
+
+        // The next list finds nothing.
+        return json({ traces: hits.splice(0) });
+      }) as typeof fetch,
+    });
+    const { nats } = liveTraceStream([], 0);
+    await client.subscribe(nats, { backfill: 36 });
+    await reached.promise;
+    await client.subscribe(nats, { backfill: 1 });
+    release.resolve();
+    await waitForCondition(() => client.seen.includes("closer"));
+
+    expect(looked).toBe(lookups);
+    // One, and the next list's hour, day and week.
+    expect(searched).toBe(1 + 3);
+    expect(client.seen).toEqual(["closer"]);
+  },
+);
+
+test("a running task that finds no room ahead of the replay does not stop the cursors", async () => {
+  jest.useFakeTimers();
+  const rows = ["r1", "r2", "r3"].map((traceId) => ({
+    traceId: traceId,
+    spanId: traceId,
+    kind: "task" as const,
+    status: "running" as const,
+  }));
+  const client = tracesClient({
+    key: cursorKey("secret", TEST_SCOPE),
+    tempo: hangingTempo,
+  });
+  client.fullUntil = Date.now() + 5_050;
+  await client.subscribe(liveTraceStream(rows).nats);
+  for (let step = 0; step < 60; step += 1) {
+    await settleMicrotasks();
+    jest.advanceTimersByTime(100);
+  }
+  const spans = client.sent.filter(({ type }) => type === "span");
+
+  expect(
+    spans.map(({ entry }) => (entry as ObservabilitySpanRow).traceId),
+  ).toEqual(["r1", "r2", "r3"]);
+  expect(spans.every(({ seq }) => typeof seq === "string")).toBe(true);
+});
+
+test.each([3, 0])(
+  "a history of %d traces waits for the running tasks of a replay that is slower than Tempo",
+  async (traces) => {
+    const live = liveTraceStream([], 2);
+    const client = tracesClient({ tempo: tempoFetch(tempoSearchHits(traces)) });
+    await client.subscribe(live.nats);
+    await Bun.sleep(50);
+    expect(client.seen).toEqual([]);
+
+    live.publish({
+      traceId: "open",
+      kind: "task",
+      spanId: "open",
+      status: "running",
+    });
+    live.publish("r2");
+    await waitForCondition(() => client.seen.includes("closer"));
+    expect(client.seen[0]).toBe("open");
+    expect(client.seen.filter((what) => what === "trace")).toHaveLength(traces);
+  },
+);
+
+test("a queued replay that takes long to read is held for 2 seconds at most", async () => {
+  jest.useFakeTimers();
+  let read = 0;
+  const seenAtRead: number[] = [];
+  const client = tracesClient({});
+  const rows = Array.from({ length: 40 }, (_, index) => {
+    const row = {
+      traceId: `r${index}`,
+      kind: "task" as const,
+      spanId: `r${index}`,
+      status: index === 0 ? ("running" as const) : ("ok" as const),
+    };
+
+    return {
+      ...row,
+      // Reading a row takes 100 ms in which no timer gets a turn.
+      toJSON: (): object => {
+        seenAtRead[read++] = client.seen.length;
+        jest.setSystemTime(Date.now() + 100);
+
+        return row;
+      },
+    };
+  });
+  await client.subscribe(liveTraceStream(rows).nats);
+  await waitForCondition(() => client.seen.includes("r39"), 5_000);
+
+  expect(client.seen[0]).toBe("r0");
+  // 20 rows take the 2 seconds.
+  expect(seenAtRead.findIndex((seen) => seen > 0)).toBe(20);
+  expect(client.seen).toContain("trace");
+  expect(client.seen.indexOf("trace")).toBeLessThan(client.seen.indexOf("r39"));
+});
+
+test("a replay is held up to about 16 MB, and a task that starts after that waits its turn", async () => {
+  // The clock stands still while it reads: a busy machine would run into the 2 seconds.
+  jest.useFakeTimers();
+  const running = (
+    id: string,
+    startTimeMs: number,
+  ): Partial<ObservabilitySpanRow> => ({
+    traceId: id,
+    kind: "task",
+    spanId: id,
+    status: "running",
+    startTimeMs: startTimeMs,
+  });
+  const large = Array.from({ length: 4 }, (_, index) => ({
+    traceId: `large${index}`,
+    spanId: `large${index}`,
+    name: "x".repeat(4 * 1024 * 1024),
+  }));
+  const client = tracesClient({});
+  await client.subscribe(
+    liveTraceStream([
+      running("early", 1),
+      ...large.slice(0, 3),
+      running("below", 2),
+      large[3]!,
+      running("late", 3),
+    ]).nats,
+  );
+  await waitForCondition(() => client.seen.includes("late"));
+
+  expect(
+    client.seen.filter((what) => what !== "trace" && what !== "closer"),
+  ).toEqual([
+    "below",
+    "early",
+    "early",
+    "large0",
+    "large1",
+    "large2",
+    "below",
+    "large3",
+    "late",
+  ]);
+});
+
+describe("all tabs together hold about 64 MB", () => {
+  const open = {
+    traceId: "open",
+    kind: "task" as const,
+    spanId: "open",
+    status: "running" as const,
+  };
+
+  // A tab that holds 16 MB and has no room yet. It takes `rows` rows once it has.
+  async function holdingTab(rows: number): Promise<TracesClient> {
+    let read = 0;
+    const row = { traceId: "large", name: "x".repeat(4 * 1024 * 1024) };
+    const large = {
+      ...row,
+      toJSON: (): object => {
+        read += 1;
+
+        return row;
+      },
+    };
+    const tab = tracesClient({
+      tempo: hangingTempo,
+      took: (): void => {
+        if (tab.seen.length === rows) tab.fullUntil = Infinity;
+      },
+    });
+    tab.fullUntil = Infinity;
+    // Its task is found only when it may hold more than 12 MB.
+    await tab.subscribe(
+      liveTraceStream([large, large, large, open, large, "last"]).nats,
+    );
+    await waitForCondition(() => read === 4);
+    await settleMicrotasks();
+
+    return tab;
+  }
+
+  async function read(tab: TracesClient, rows: number): Promise<unknown[]> {
+    tab.fullUntil = 0;
+    await waitForCondition(() => tab.seen.length === rows);
+    await settleMicrotasks();
+
+    return tab.seen;
+  }
+
+  async function smallTab(): Promise<TracesClient> {
+    const tab = tracesClient({ tempo: hangingTempo });
+    await tab.subscribe(liveTraceStream(["old", open, "last"]).nats);
+
+    return tab;
+  }
+
+  const inFull = ["open", "large", "large", "large", "open", "large", "last"];
+
+  test.each<[string, number, (tab: TracesClient) => unknown]>([
+    ["closes before its first row", 0, (tab) => tab.socket.close()],
+    ["closes after half of its rows", 3, (tab) => tab.socket.close()],
+    [
+      "opens another list",
+      0,
+      (tab) => tab.subscribe(liveTraceStream([]).nats, { backfill: 0 }),
+    ],
+    ["reads all of its rows", inFull.length, (): void => {}],
+  ])(
+    "a tab that %s gives its part back",
+    async (_, rows, leave) => {
+      // The clock stands still while it reads: a busy machine would run into the 2 seconds.
+      jest.useFakeTimers();
+      const tabs: TracesClient[] = [];
+      while (tabs.length < 4) tabs.push(await holdingTab(rows));
+      // Nothing is left for it, so each row goes out once, in its turn.
+      expect(await read(await smallTab(), 3)).toEqual(["old", "open", "last"]);
+
+      if (rows > 0) {
+        for (const tab of tabs)
+          expect(await read(tab, rows)).toEqual(inFull.slice(0, rows));
+        expect((await read(await smallTab(), 4))[0]).toBe("open");
+      }
+      for (const tab of tabs) await leave(tab);
+      // The wait for room looks again every so often.
+      jest.advanceTimersByTime(100);
+      await settleMicrotasks();
+
+      const next: TracesClient[] = [];
+      while (next.length < 4) next.push(await holdingTab(1));
+      // What was given back twice would leave room for a fifth.
+      expect(await read(await smallTab(), 3)).toEqual(["old", "open", "last"]);
+      for (const tab of next) expect(await read(tab, 1)).toEqual(["open"]);
+    },
+    20_000,
+  );
+});
+
+test("a feed that breaks while the held replay goes out ends with the rows it had", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  const client = tracesClient({ tempo: hangingTempo });
+  client.fullUntil = Infinity;
+  try {
+    await client.subscribe(liveTraceStream(["r1", "r2"], 2, "throw", 2).nats);
+    await Bun.sleep(50);
+    expect(unhandled).toEqual([]);
+
+    client.fullUntil = 0;
+    await waitForCondition(() => client.seen.includes("r2"));
+    expect(client.seen).toEqual(["r1", "r2"]);
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("no two senders use the same room when large traces and rows wake together", async () => {
+  let taken = 0;
+  let sharedRoom = 0;
+  const client = tracesClient({
+    took: (): void => {
+      if (taken > 0) sharedRoom += 1;
+      taken += 1;
+      client.fullUntil = Infinity;
+    },
+  });
+  client.fullUntil = Infinity;
+  const drained = setInterval(() => {
+    taken = 0;
+    client.fullUntil = 0;
+    notifyObservabilityDrain(client.socket);
+  }, 10);
+  try {
+    await client.subscribe(liveTraceStream(["r1", "r2", "r3", "r4"]).nats);
+    await waitForCondition(() => client.seen.length === 8, 200);
+    expect(sharedRoom).toBe(0);
+  } finally {
+    clearInterval(drained);
+  }
+});
+
 test("two logs subscribes in a row keep only the newer one", async () => {
   const { socket, sent } = observabilitySocket();
   const { nats, opened, stopped } = countingNats();
@@ -4102,6 +4776,42 @@ test("a relay that waited for a slow socket sends nothing once its subscription 
   }
 });
 
+test("a replaced subscribe lets go of its replay while the socket is still full", async () => {
+  jest.useFakeTimers();
+  const { socket } = observabilitySocket();
+  socket.getBufferedAmount = (): number => 10 * 1024 * 1024;
+  let released = false;
+  const messages = async function* () {
+    try {
+      yield { data: new TextEncoder().encode("{}") };
+    } finally {
+      released = true;
+    }
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    void relayNatsMessages(socket, messages(), "traces", {
+      logsMinLevel: "INFO",
+    });
+    await settleMicrotasks();
+    jest.advanceTimersByTime(20);
+    await settleMicrotasks();
+    expect(released).toBe(false);
+
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces" }),
+      liveTraceStream(["r1"]).nats,
+    );
+    jest.advanceTimersByTime(20);
+    await settleMicrotasks();
+    expect(released).toBe(true);
+  } finally {
+    cleanupObservabilitySocket(socket);
+  }
+});
+
 function gatewaySocket(
   sent: Array<Record<string, unknown>>,
 ): Bun.ServerWebSocket<import("../src/agent.ts").AgentTestGatewayData> {
@@ -4480,7 +5190,9 @@ function tempoBatch({
 
 const idleNats = async (): Promise<NatsConnection> =>
   zeroBufferConnection(async () => ({
-    [Symbol.asyncIterator]: async function* () {},
+    [Symbol.asyncIterator]: async function* () {
+      await new Promise<never>(() => {});
+    },
     close: async () => {},
     stop: () => {},
   })) as unknown as NatsConnection;
@@ -4509,11 +5221,93 @@ function countingNats(): {
   return { nats: nats, opened: (): number => opened, stopped: stopped };
 }
 
+// A traces stream whose sequence 1 is the first trace id, open to rows published later. It reports
+// a busy stage's backlog unless told otherwise, and `failure` breaks its first read once, after
+// `failAfter` rows.
+function liveTraceStream(
+  published: Array<string | Partial<ObservabilitySpanRow>>,
+  backlog = 1_000,
+  failure?: "throw" | "end" | "hang",
+  failAfter = 1,
+): {
+  nats: () => Promise<NatsConnection>;
+  publish: (row: string | Partial<ObservabilitySpanRow>) => void;
+} {
+  const encoder = new TextEncoder();
+  const rows = [...published];
+  let pulls = 0;
+  const nats = async (): Promise<NatsConnection> => {
+    let start = 1;
+    const connection = zeroBufferConnection(
+      async () => {
+        let stopped = false;
+        const halted = Promise.withResolvers<void>();
+        pulls += 1;
+        const broken = pulls === 1 ? failure : undefined;
+
+        return {
+          [Symbol.asyncIterator]: async function* () {
+            for (let seq = start; !stopped;) {
+              if (broken && seq >= start + failAfter) {
+                if (broken === "throw") throw new Error("NATS is down");
+                if (broken === "hang") await halted.promise;
+
+                return;
+              }
+              if (seq > rows.length) {
+                await Promise.resolve();
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                continue;
+              }
+              const row = rows[seq - 1];
+              yield {
+                data: encoder.encode(
+                  JSON.stringify(
+                    typeof row === "string"
+                      ? { traceId: row, spanId: "root" }
+                      : row,
+                  ),
+                ),
+                info: { pending: rows.length - seq },
+                seq: seq,
+              };
+              seq += 1;
+            }
+          },
+          close: async () => {},
+          stop: () => {
+            stopped = true;
+            halted.resolve();
+          },
+        };
+      },
+      ({ opt_start_seq }) => {
+        start = opt_start_seq ?? 1;
+      },
+      { bufferedCount: backlog, firstSequence: 1, lastSequence: 20 },
+    );
+
+    return connection as unknown as NatsConnection;
+  };
+
+  return {
+    nats: nats,
+    publish: (row): void => void rows.push(row),
+  };
+}
+
+async function settleMicrotasks(): Promise<void> {
+  for (let hop = 0; hop < 200; hop += 1) await Promise.resolve();
+}
+
 function requestUrl(input: RequestInfo | URL): string {
   return input instanceof Request ? input.url : input.toString();
 }
 
-function tempoFetch(hits: ReturnType<typeof tempoSearchHits>): typeof fetch {
+function tempoFetch(
+  hits: ReturnType<typeof tempoSearchHits>,
+  traceBytes?: number,
+): typeof fetch {
   return (async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
     if (url.includes("/api/search")) return json({ traces: hits });
@@ -4523,25 +5317,117 @@ function tempoFetch(hits: ReturnType<typeof tempoSearchHits>): typeof fetch {
         tempoBatch({
           traceId: url.slice(url.lastIndexOf("/") + 1),
           spanId: "root",
+          ...(traceBytes ? { name: "x".repeat(traceBytes) } : {}),
         }),
       ],
     });
   }) as unknown as typeof fetch;
 }
 
-function observabilitySocket(): {
+interface TracesClient {
+  /** Until then the client still has something to read. */
+  fullUntil: number;
+  /** What it got, in order: a live row's trace id, "trace", "closer", or the code of a close. */
+  seen: unknown[];
+  sent: Array<Record<string, unknown>>;
+  socket: Bun.ServerWebSocket<ObservabilityGatewayData>;
+  subscribe: (
+    nats: () => Promise<NatsConnection>,
+    fields?: Record<string, unknown>,
+  ) => Promise<void>;
+}
+
+// An open traces socket in front of a stand-in Tempo, cleaned up after the test. `took` runs after
+// each row, trace or closer; `bytesPerMs` is how fast the client reads.
+function tracesClient({
+  bytesPerMs,
+  key,
+  tempo = tempoFetch(tempoSearchHits(3)),
+  took,
+}: {
+  bytesPerMs?: number;
+  key?: Buffer;
+  tempo?: typeof fetch;
+  took?: (what: unknown) => void;
+}): TracesClient {
+  const { socket, sent } = observabilitySocket(key);
+  const client: TracesClient = {
+    fullUntil: 0,
+    seen: [],
+    sent: sent,
+    socket: socket,
+    subscribe: (nats, fields) =>
+      handleObservabilityMessage(
+        socket,
+        JSON.stringify({
+          type: "subscribe",
+          stream: "traces",
+          backfill: 10,
+          ...fields,
+        }),
+        nats,
+      ),
+  };
+  const send = socket.send.bind(socket);
+  Object.assign(socket, {
+    close: (code?: number): void => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      client.seen.push(code);
+      Object.assign(socket, { readyState: WebSocket.CLOSED });
+      cleanupObservabilitySocket(socket);
+    },
+    getBufferedAmount: (): number =>
+      Math.max(0, client.fullUntil - Date.now()) * (bytesPerMs ?? 1024 * 1024),
+    send: (value: string): number => {
+      if (socket.readyState !== WebSocket.OPEN) return 0;
+      const count = send(value);
+      const { type, entry, more } = sent.at(-1)!;
+      if (type !== "span" && type !== "backfill") return count;
+      const what =
+        type === "span"
+          ? (entry as ObservabilitySpanRow).traceId
+          : more
+            ? "trace"
+            : "closer";
+      if (bytesPerMs)
+        client.fullUntil =
+          Math.max(client.fullUntil, Date.now()) + value.length / bytesPerMs;
+      client.seen.push(what);
+      took?.(what);
+
+      return count;
+    },
+  });
+  const { fetch: originalFetch } = globalThis;
+  const { TEMPO_URL: originalTempoUrl } = process.env;
+  globalThis.fetch = tempo;
+  process.env.TEMPO_URL = "http://tempo.example";
+  openObservabilitySocket(socket);
+  cleanups.push((): void => {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    if (originalTempoUrl === undefined) delete process.env.TEMPO_URL;
+    else process.env.TEMPO_URL = originalTempoUrl;
+  });
+
+  return client;
+}
+
+function observabilitySocket(key?: Buffer): {
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>;
   sent: Array<Record<string, unknown>>;
 } {
   const sent: Array<Record<string, unknown>> = [];
   const socket = {
     readyState: WebSocket.OPEN,
+    close: () => {},
     getBufferedAmount: () => 0,
     send: (value: string) =>
       sent.push(JSON.parse(value) as Record<string, unknown>),
     data: {
       kind: "observability",
       scope: TEST_SCOPE,
+      cursorKey: key,
     },
   } as unknown as Bun.ServerWebSocket<ObservabilityGatewayData>;
 
@@ -4750,8 +5636,12 @@ function zeroBufferConnection(
               ...(await consume()),
             }),
             delete: async (): Promise<boolean> => true,
-            info: async (): Promise<{ delivered: { stream_seq: number } }> => ({
+            info: async (): Promise<{
+              delivered: { stream_seq: number };
+              num_pending: number;
+            }> => ({
               delivered: { stream_seq: (options.opt_start_seq ?? 1) - 1 },
+              num_pending: snapshot.bufferedCount,
             }),
           };
         },
@@ -5268,6 +6158,78 @@ test("bounded trace chunks and their closer echo the requested range", async () 
     process.env.TEMPO_URL = originalTempoUrl;
   }
 });
+
+test.each([
+  {
+    name: "a slow reader gets the page, also when its last batch loses a trace",
+    readMs: 10_000,
+    lost: "t0",
+    rows: 49,
+  },
+  {
+    name: "a Tempo that is slow in every lookup ends the page with the batch that spends its 12 s",
+    lookupMs: 4_900,
+    rows: 24,
+    ends: true,
+  },
+  {
+    name: "the search spends the same 12 s",
+    searchMs: 11_500,
+    lookupMs: 300,
+    rows: 12,
+    ends: true,
+  },
+])(
+  "$name",
+  async ({ searchMs = 0, lookupMs = 0, readMs = 0, lost, rows, ends }) => {
+    jest.useFakeTimers();
+    const originalFetch = globalThis.fetch;
+    const tempo = tempoFetch(tempoSearchHits(50, 0));
+    const pass = (ms: number): Promise<void> =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+    globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+      const url = requestUrl(input);
+      await pass(url.includes("/api/search") ? searchMs : lookupMs);
+      if (url.endsWith(`/${lost}`)) throw new Error("Tempo lost it");
+
+      return await tempo(input);
+    }) as typeof fetch;
+    let seen = 0;
+    let failures = 0;
+    let outcome: unknown;
+    const read = async (): Promise<string> => {
+      for await (const chunk of fetchTempoBackfill(
+        "http://tempo.example",
+        TEST_SCOPE,
+        50,
+        undefined,
+        { from: 0, to: 60_000 },
+      )) {
+        seen += chunk.rows.length;
+        failures += chunk.failures;
+        await pass(readMs);
+      }
+
+      return "complete";
+    };
+    try {
+      void read().then(
+        (result): void => void (outcome = result),
+        (error: Error): void => void (outcome = error.name),
+      );
+      for (let step = 0; step < 1_000 && !outcome; step += 1) {
+        await settleMicrotasks();
+        jest.advanceTimersByTime(100);
+      }
+
+      expect(outcome).toBe(ends ? "TimeoutError" : "complete");
+      expect(seen).toBe(rows);
+      expect(failures).toBe(lost ? 1 : 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  },
+);
 
 test("overlapping older traces do not hide a complete page of starts inside the window", async () => {
   const originalFetch = globalThis.fetch;

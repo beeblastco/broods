@@ -89,6 +89,9 @@ private def createOptions (call request : Json) (isPersistent : Bool) : Prog Jso
   let opts := options call
   let mounts ← s3Mounts call request
   let network ← Prog.effect "workdirNetwork" [field (config call) "network"]
+  if mounts.isSome && same (field network "egress") (toJson "none") then
+    Prog.fail (← Prog.effect "new ClientError" [toJson ("This sandbox has no internet, so it cannot reach " ++
+      "its workspace's bucket: set network.mode to allow-all, or to restricted with the bucket's host in allowDomains")])
   let secrets : Option Json ← match mounts with
     | some _ => some <$> Prog.effect "s3SecretNames" [opts]
     | none => pure none
@@ -474,7 +477,7 @@ private def isUndefinedOutcome : Outcome → Bool
 
 /-- An ephemeral exec mount is resolved unawaited, so everything up to the create overlaps it and
 must be asked for at once. The create's options depend on those answers, so this covers a config
-with none of them set and checks the answers agree. -/
+with no image option and a closed network, the default, and checks the answers agree. -/
 private def mintAndCreate (call request : Json) : Prog (Outcome × Json) := do
   let cfg := config call
   let opts := options call
@@ -482,8 +485,10 @@ private def mintAndCreate (call request : Json) : Prog (Outcome × Json) := do
   let storage := field cfg "storage"
   let roleCheck : List (String × List Json) :=
     if same (field (field storage "auth") "type") (toJson "r2") then [] else [("mountRoleArn", [storage])]
+  let closed := Json.mkObj [("egress", toJson "none")]
   let createOpts := objWhen
-    [("docker", Json.mkObj [("enabled", toJson true)], isTrue (field opts "docker"))]
+    [("docker", Json.mkObj [("enabled", toJson true)], isTrue (field opts "docker")),
+     ("startup", Json.mkObj [("network", closed)], true)]
   let settled ← Prog.all ([("resolveS3Mount", [context])] ++ roleCheck ++
     [("workdirNetwork", [field cfg "network"]),
      ("configString", [field cfg "snapshot"]),
@@ -493,8 +498,11 @@ private def mintAndCreate (call request : Json) : Prog (Outcome × Json) := do
      ("this.#client.sandboxes.create", [createOpts])])
   match settled.head?, settled.getLast? with
   | some minted, some created =>
-    let unset := (settled.drop (1 + roleCheck.length)).dropLast.take 4
-    if !unset.all isUndefinedOutcome then
+    let answers := (settled.drop (1 + roleCheck.length)).dropLast.take 4
+    let isClosed := match answers.head? with
+      | some (.ok network) => same network closed
+      | _ => false
+    if !isClosed || !(answers.drop 1).all isUndefinedOutcome then
       Prog.unsupported "an ephemeral exec mount with image or network options"
     return (minted, ← createOutcome created)
   | _, _ => Prog.unsupported "no answers"
