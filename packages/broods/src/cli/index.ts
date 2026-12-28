@@ -3431,9 +3431,11 @@ async function runs(args: string[]): Promise<void> {
         ? JSON.stringify(stopped)
         : stopped.stopping
           ? "Stopping at the next model step."
-          : stopped.status === "queued"
-            ? "Not stopped: the run is still queued, and will run."
-            : `Not stopped: the run is ${stopped.status}.`,
+          : stopped.joinedRunId
+            ? `Not stopped: this message is part of ${stopped.joinedRunId}. Stop that run instead.`
+            : stopped.status === "queued"
+              ? "Not stopped: the run is still queued, and will run."
+              : `Not stopped: the run is ${stopped.status}.`,
     );
 
     return;

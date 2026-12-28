@@ -120,6 +120,7 @@ import {
   isRunId,
   normalizeDirectIdentifier,
   parseAccountAgentScopedKey,
+  subagentParentEventId,
   publicConversationKeyFromScoped,
   publicEventIdForScope,
   scopedDirectConversationKey,
@@ -2605,15 +2606,26 @@ async function runDenial(
       });
     }
     // It stops what runs in its stage, a chat channel's run too, whose answer it cannot read.
-    const deployment = await context.deploymentLoader(
-      run.accountId,
-      run.agentId,
-    );
-    if (deploymentScopeMatches(auth, deployment)) return null;
+    if (deploymentScopeMatches(auth, await runStage(run, context))) return null;
   }
   const denial = await statusAccessDenial(auth, run, context);
 
   return denial && errorResponse(403, denial.message, { code: denial.code });
+}
+
+// A subagent the parent made up is deployed nowhere itself: it runs in its parent's stage.
+async function runStage(
+  run: StatusInboundEvent,
+  context: HttpRoutingContext,
+): Promise<AgentDeploymentScope | null> {
+  const own = await context.deploymentLoader(run.accountId, run.agentId);
+  if (own) return own;
+  const parentEventId = subagentParentEventId(run.publicEventId);
+  const parent = parentEventId && parseAccountAgentScopedKey(parentEventId);
+
+  return parent
+    ? await context.deploymentLoader(run.accountId, parent.agentId)
+    : null;
 }
 
 async function roleReachesRun(

@@ -2,6 +2,7 @@ import { MCP_PROTOCOL_VERSION } from "../../../apps/core/src/shared/mcp-protocol
 import type { StageScope } from "./account.ts";
 import { BroodsApiError } from "./api-error.ts";
 import type { BroodsClientOptions } from "./client.ts";
+import type { StopRunResult, StopRunTarget } from "./types.ts";
 
 const STAGE_TICKET_PREFIX = "bdts_";
 
@@ -27,6 +28,30 @@ export async function askAgent(
     ...input,
     agent: await stageAgentId(session, scope, input.agent),
   });
+}
+
+/** What both `BroodsClient.stopRun` and the `agent-run` tool send. */
+export async function stopRun(
+  target: StopRunTarget,
+  options: {
+    baseUrl: string;
+    headers: Record<string, string>;
+    send: (url: string, init: RequestInit) => Promise<Response>;
+  },
+): Promise<StopRunResult> {
+  const response = await options.send(`${options.baseUrl}/v1/runs/stop`, {
+    method: "POST",
+    headers: options.headers,
+    body: JSON.stringify(target),
+  });
+  if (!response.ok)
+    throw new BroodsApiError(
+      `Stop failed: ${response.status}`,
+      response.status,
+      await response.text(),
+    );
+
+  return (await response.json()) as StopRunResult;
 }
 
 /** Waits up to 50 seconds more; `answers` maps the question ids the run asked to answers. */
@@ -93,15 +118,24 @@ async function callRunTool(
   return text;
 }
 
-// A name may be written as its slug, like everywhere else a project or stage is named.
-function sameName(left: string, right: string | undefined): boolean {
-  const slug = (name: string): string =>
-    name
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-");
+// The items with exactly this name, else those whose name has the same slug.
+function named<T>(
+  items: readonly T[],
+  wanted: string,
+  nameOf: (item: T) => string | undefined,
+): T[] {
+  const exact = items.filter((item): boolean => nameOf(item) === wanted);
+  const slug = slugOf(wanted);
+  if (exact.length > 0 || !slug) return exact;
 
-  return right !== undefined && slug(left) === slug(right);
+  return items.filter((item): boolean => slugOf(nameOf(item) ?? "") === slug);
+}
+
+function slugOf(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
 }
 
 // An id is taken as it is; a name only from the asked stage, never the same name elsewhere.
@@ -114,20 +148,24 @@ async function stageAgentId(
   // With no agent to list, core answers a sentence.
   if (!listed.startsWith("{")) throw new Error(listed);
   const { agents } = JSON.parse(listed) as { agents: ListedAgent[] };
+  if (agents.some(({ id }): boolean => id === wanted)) return wanted;
   // A ticket lists its own stage only, and an agent that several stages share has no stage there.
   const here = session.apiKey.startsWith(STAGE_TICKET_PREFIX)
     ? agents
-    : agents.filter(
-        ({ project, stage }): boolean =>
-          sameName(scope.project, project) && sameName(scope.stage, stage),
+    : named(
+        named(
+          agents,
+          scope.project,
+          ({ project }): string | undefined => project,
+        ),
+        scope.stage,
+        ({ stage }): string | undefined => stage,
       );
-  const found =
-    agents.find(({ id }): boolean => id === wanted) ??
-    here.find(({ name }): boolean => sameName(wanted, name));
-  if (!found)
-    throw new Error(
-      `No agent ${wanted} in project ${scope.project} (stage ${scope.stage}). This credential may run there: ${here.map(({ name }): string => name).join(", ") || "none"}.`,
-    );
+  const found = named(here, wanted, ({ name }): string => name);
+  if (found[0] && found.length === 1) return found[0].id;
+  const choices = found.length > 0 ? found : here;
 
-  return found.id;
+  throw new Error(
+    `${found.length > 0 ? "Several agents are" : "No agent is"} named ${wanted} in project ${scope.project} (stage ${scope.stage}). This credential may run there: ${choices.map(({ id, name }): string => `${name} (${id})`).join(", ") || "none"}.`,
+  );
 }

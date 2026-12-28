@@ -54,6 +54,8 @@ export interface StopRunResult {
   stopping: boolean;
   /** Where the run stood when the stop arrived. */
   status: Exclude<AsyncStatus["status"], "not_found">;
+  /** The busy run this one's message was handed to: stop that one instead. */
+  joinedRunId?: string;
 }
 
 export interface AsyncStatus {

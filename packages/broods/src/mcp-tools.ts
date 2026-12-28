@@ -22,7 +22,7 @@ import {
   type CreateAgentResult,
   type RotateSecretResult,
 } from "./account.ts";
-import { askAgent, continueRun } from "./agent-runs.ts";
+import { askAgent, continueRun, stopRun } from "./agent-runs.ts";
 import type { CreateCronInput } from "./contracts.ts";
 import type {
   BroodsSyncClient,
@@ -279,14 +279,8 @@ function requireScope(
   stage: string | undefined,
 ): StageScope | undefined {
   if (!RESOURCES[resource].scoped) return undefined;
-  const resolvedProject = project ?? defaults.project;
-  const resolvedStage = stage ?? defaults.stage;
-  if (!resolvedProject || !resolvedStage)
-    throw new Error(
-      `${resource} lives in one stage, so this call needs both 'project' and 'stage'`,
-    );
 
-  return { project: resolvedProject, stage: resolvedStage };
+  return stageScope(defaults, project, stage);
 }
 
 function stageScope(
@@ -783,10 +777,14 @@ function registerRuns(
     "agent-run",
     {
       description:
-        "Run a deployed agent. ask needs agent and prompt, and is a real run on the agent's own model key: it waits up to 50 seconds for the answer, then gives a runId. continue takes that runId and waits again, or answers what the run asked; an answer that names continue_run means this action. stop ends a run at its next model step: give the runId, or for any other run its agentId (as agent) and eventId from list-runs. stopping false means nothing was stopped, and status says why: a queued run will still run.",
+        "Run a deployed agent. ask needs agent and prompt, and is a real run on the agent's own model key: it waits up to 50 seconds for the answer, then gives a runId. continue takes that runId and waits again, or answers what the run asked; an answer that names continue_run means this action. stop ends a run at its next model step: give the runId, or for any other run its agentId (as agent) and eventId from list-runs. stopping false means nothing was stopped, and status says why: a queued run will still run, and one with a joinedRunId is part of that run.",
       inputSchema: {
         action: z.enum(["ask", "continue", "stop"]),
-        agent: z.string().min(1).optional().describe("Name or agentId."),
+        agent: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Name or agentId. stop takes only the agentId."),
         prompt: z
           .string()
           .min(1)
@@ -842,12 +840,20 @@ function registerRuns(
           : agent && eventId && { agentId: agent, eventId: eventId };
         if (!target)
           throw new Error("stop needs a runId, or agent and eventId");
-        // Lazy: it reaches Node-only config, and this entry also loads on edge runtimes.
-        const { BroodsClient } = await import("./client.ts");
+        const {
+          apiKey,
+          baseUrl,
+          fetch: send,
+        } = await client.openRunSession(scope);
 
-        return await new BroodsClient(
-          await client.openRunSession(scope),
-        ).stopRun(target);
+        return await stopRun(target, {
+          baseUrl: baseUrl,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          send: send,
+        });
       }),
   );
 }

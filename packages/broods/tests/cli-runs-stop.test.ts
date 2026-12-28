@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import type { StopRunResult } from "../src/types.ts";
 import { runCliProcess } from "./fixtures/run-cli.ts";
 
 let server: ReturnType<typeof Bun.serve> | undefined;
@@ -9,7 +10,11 @@ afterEach(async (): Promise<void> => {
 
 test("runs stop sends the run on a stage ticket and says whether anything stopped", async (): Promise<void> => {
   const stops: { body: unknown; token: string | null }[] = [];
-  let answer = { runId: "run_1", stopping: true, status: "processing" };
+  let answer: StopRunResult = {
+    runId: "run_1",
+    stopping: true,
+    status: "processing",
+  };
   server = Bun.serve({
     port: 0,
     fetch: async (request): Promise<Response> => {
@@ -51,11 +56,14 @@ test("runs stop sends the run on a stage ticket and says whether anything stoppe
   expect(await stop("slack:evt-1", "--agent", "support")).toContain(
     "Not stopped: the run is still queued",
   );
+  answer = { ...answer, status: "processing", joinedRunId: "run_2" };
+  expect(await stop("run_1")).toContain("Stop that run instead");
   expect(JSON.parse(await stop("run_1", "--json"))).toEqual(answer);
   expect(stops).toEqual(
     [
       { runId: "run_1" },
       { agentId: "agent_1", eventId: "slack:evt-1" },
+      { runId: "run_1" },
       { runId: "run_1" },
     ].map((body): object => ({ body: body, token: "Bearer bdts_ticket" })),
   );

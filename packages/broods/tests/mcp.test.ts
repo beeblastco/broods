@@ -182,8 +182,44 @@ test("a key runs the named agent of the asked stage, never the same name elsewhe
     agent: "agent_development",
     prompt: "Hi",
   });
-  expect(await ask("helper", "staging")).toContain("No agent helper");
+  expect(await ask("helper", "staging")).toContain("No agent is named helper");
   expect(asked.at(-1)?.name).toBe("list_agents");
+});
+
+test("asking by name never picks a different agent whose name only looks the same", async (): Promise<void> => {
+  const names = ["my-bot", "My Bot", "MY BOT", "支持", "助手"];
+  const { asked, baseUrl } = runPlane(
+    names.map((name): Record<string, string> => ({
+      id: `id of ${name}`,
+      name: name,
+      project: "My App!",
+      stage: "development",
+    })),
+  );
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: baseUrl,
+      sessionToken: "bsts_role",
+    }),
+    scope: { project: "my-app", stage: "development" },
+  });
+  const ask = async (agent: string): Promise<string> =>
+    resultText(
+      await client.callTool({
+        name: "agent-run",
+        arguments: { action: "ask", agent: agent, prompt: "Hi" },
+      }),
+    );
+
+  for (const name of names) {
+    expect(await ask(name)).toBe("Hello");
+    expect(asked.at(-1)?.args).toEqual({
+      agent: `id of ${name}`,
+      prompt: "Hi",
+    });
+  }
+  expect(await ask("my bot")).toContain("Several agents are named my bot");
+  expect(await ask("客服")).toContain("No agent is named 客服");
 });
 
 test("agent-run says which argument an action misses, before it opens a session", async (): Promise<void> => {
@@ -366,19 +402,20 @@ async function connect(
 }
 
 /** A Broods server with one agent named helper in two stages; records what `/mcp` was asked. */
-function runPlane(): {
-  asked: Array<{ name?: string; args?: unknown; token: string }>;
-  baseUrl: string;
-} {
-  const asked: ReturnType<typeof runPlane>["asked"] = [];
-  const agents = ["production", "development"].map(
+function runPlane(
+  agents = ["production", "development"].map(
     (stage): Record<string, string> => ({
       id: `agent_${stage}`,
       name: "helper",
       project: "My App",
       stage: stage,
     }),
-  );
+  ),
+): {
+  asked: Array<{ name?: string; args?: unknown; token: string }>;
+  baseUrl: string;
+} {
+  const asked: ReturnType<typeof runPlane>["asked"] = [];
   openPlane = Bun.serve({
     port: 0,
     fetch: async (request): Promise<Response> => {

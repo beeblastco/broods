@@ -228,38 +228,108 @@ private def returned (label : String) (args : List Json) : Prog Json := do
   | .threw error false => Prog.fail error
   | .pending => Prog.fail (obj [("pending", .bool true)])
 
-private def statusRoute (request handlers context : Json) : Prog Json := do
+private def isResponse (value : Json) : Bool := !isUndef (get value "$response")
+
+/-- `GET /v1/runs/{id}` and `POST /v1/runs/stop`: the run `loadRun` lets through, or its refusal. -/
+private def runRoute (stopping : Bool) (request handlers context : Json) : Prog Json := do
   let auth ← Prog.effect "context.authResolver" [get request "headers"]
-  let kind := text (get auth "kind")
-  if kind != "account" && kind != "deployment" && kind != "agent" && kind != "role" ||
-      !live (get auth "account") then
+  if !live auth || get auth "kind" == .str "admin" then
     return ← Prog.effect "unauthorizedResponse"
   orBadRequest do
-    if isUndef (get handlers "handleStatusRequest") then
-      return ← Prog.effect "notFoundResponse"
-    let target ← Prog.effect "parseStatusPath" [get request "path", get auth "account"]
-    let ingress ← Prog.effect "context.ingressStatusLoader" [target]
-    if !live ingress then
+    let run ← Prog.effect "loadRun" [request, auth, .bool stopping, context]
+    if isResponse run then return run
+    let handler := if stopping then "handleStopRequest" else "handleStatusRequest"
+    let answer ←
+      if isUndef (get handlers handler) then pure undef
+      else Prog.effect s!"handlers.{handler}" [run]
+    if live answer then return answer
+    Prog.effect "notFoundResponse"
+
+/-- `loadRun`: a role that does not reach the run hears what a missing run answers. -/
+private def loadRun (c : Json) : Prog Json := do
+  let request := a c 0
+  let auth := a c 1
+  let stopping := a c 2
+  let context := a c 3
+  let kind := text (get auth "kind")
+  let target ←
+    if stopping == .bool true then Prog.effect "parseStopBody" [get request "body"]
+    else do
+      let runId ← Prog.effect "runIdFromPath" [get request "path"]
+      pure (obj [("runId", runId)])
+  let byEvent := !isUndef (get target "eventId")
+  if byEvent && kind == "deployment" && !live (get auth "stageTicket") then
+    return ← Prog.throwError "Error" "A runtime key stops a run by its runId"
+  let run ← Prog.effect "findRun" [target, get (get auth "account") "accountId", context]
+  let reaches ←
+    if live run && kind == "role" then Prog.effect "roleReachesRun" [get auth "role", run]
+    else pure (.bool (live run))
+  if reaches != .bool true then
+    let named := if isUndef (get target "runId") then get target "eventId" else get target "runId"
+    return ← Prog.effect "errorResponse"
+      [num 404, .str s!"No run {text named}", obj [("code", .str "run_not_found")]]
+  let denial ← Prog.effect "runDenial" [auth, run, stopping, context]
+  return if live denial then denial else run
+
+private def findRun (c : Json) : Prog Json := do
+  let target := a c 0
+  let accountId := a c 1
+  let named := get target "runId"
+  let ingress ←
+    if isUndef named then
+      Prog.effect "context.ingressStatusByEventIdLoader" [obj
+        [("accountId", accountId), ("agentId", get target "agentId"), ("eventId", get target "eventId")]]
+    else do
+      let runId ← Prog.effect "assertRunId" [named]
+      Prog.effect "context.ingressStatusLoader" [obj [("accountId", accountId), ("runId", runId)]]
+  let runId := if isUndef named then get ingress "runId" else named
+  if !live ingress || !live runId then return .null
+  let publicEventId ← Prog.effect "publicEventIdForScope"
+    [get ingress "eventId", accountId, get ingress "agentId", get ingress "eventId"]
+  return obj
+    [("accountId", accountId), ("runId", runId), ("agentId", get ingress "agentId"),
+     ("eventId", get ingress "eventId"), ("publicEventId", publicEventId), ("ingress", ingress)]
+
+/-- `runStage`: where the run's agent is deployed, else where its parent is. -/
+private def runStage (c : Json) : Prog Json := do
+  let run := a c 0
+  let own ← Prog.effect "context.deploymentLoader" [get run "accountId", get run "agentId"]
+  if live own then return own
+  let parentEventId ← Prog.effect "subagentParentEventId" [get run "publicEventId"]
+  if !live parentEventId then return .null
+  let parent ← Prog.effect "parseAccountAgentScopedKey" [parentEventId]
+  if !live parent then return .null
+  Prog.effect "context.deploymentLoader" [get run "accountId", get parent "agentId"]
+
+/-- `runDenial`: a stage ticket stops any run of its own stage; reading keeps the status rules. -/
+private def runDenial (c : Json) : Prog Json := do
+  let auth := a c 0
+  let run := a c 1
+  let stopping := a c 2 == .bool true
+  let context := a c 3
+  let kind := text (get auth "kind")
+  if kind == "agent" && (stopping || get run "agentId" != get auth "agentId") then
+    return ← Prog.effect "runTokenScopeResponse" [get auth "agentId"]
+  if kind == "role" && stopping then
+    let may ← Prog.effect "roleMayRun"
+      [get auth "role", get run "agentId", .arr #[.str "runs:write"]]
+    if may != .bool true then
       return ← Prog.effect "errorResponse"
-        [num 404, .str s!"No run {text (get target "runId")}", obj [("code", .str "run_not_found")]]
-    let publicEventId ← Prog.effect "publicEventIdForScope"
-      [get ingress "eventId", get target "accountId", get ingress "agentId", get ingress "eventId"]
-    let parsed := obj (entries target ++
-      [("agentId", get ingress "agentId"), ("eventId", get ingress "eventId"),
-       ("publicEventId", publicEventId), ("ingress", ingress)])
-    if kind == "deployment" then
-      let denial ← Prog.effect "statusAccessDenial" [auth, parsed, context]
-      if live denial then
-        return ← Prog.effect "errorResponse"
-          [num 403, get denial "message", obj [("code", get denial "code")]]
-    if kind == "agent" && get ingress "agentId" != get auth "agentId" then
-      return ← Prog.effect "runTokenScopeResponse" [get auth "agentId"]
-    if kind == "role" then
-      let reaches ← Prog.effect "roleReachesRun" [get auth "role", parsed]
-      if reaches != .bool true then
-        return ← Prog.effect "errorResponse"
-          [num 404, .str s!"No run {text (get target "runId")}", obj [("code", .str "run_not_found")]]
-    returned "handlers.handleStatusRequest" [parsed]
+        [num 403, .str "This credential may read runs, not stop them"]
+  if kind != "deployment" then return .null
+  let ticket := get auth "stageTicket"
+  if stopping && live ticket then
+    if get ticket "readOnly" == .bool true then
+      return ← Prog.effect "errorResponse"
+        [num 403, .str "This stage session can only read: your role does not allow runs:write",
+         obj [("code", .str "read_only_session")]]
+    let stage ← Prog.effect "runStage" [run, context]
+    let matched ← Prog.effect "deploymentScopeMatches" [auth, stage]
+    if matched == .bool true then return .null
+  let denial ← Prog.effect "statusAccessDenial" [auth, run, context]
+  if !live denial then return denial
+  Prog.effect "errorResponse"
+    [num 403, get denial "message", obj [("code", get denial "code")]]
 
 private def sandboxJobPath : Re :=
   seqs [.bol, lit "/v1/sandbox-jobs/", .group 1 (plus (noneOf "/")), lit "/complete", .eol]
@@ -371,8 +441,10 @@ private def handleHttpRequest (c : Json) : Prog Json := do
     let endpoint ← Prog.effect "parsePublicEndpointPath" [.str trimmed]
     if live endpoint then
       return ← Prog.effect "handleConversationFilesRequest" [request, endpoint, context]
+  if method == .str "POST" && path == "/v1/runs/stop" then
+    return ← runRoute true request handlers context
   if method == .str "GET" && isPrefix path "/v1/runs/" then
-    return ← statusRoute request handlers context
+    return ← runRoute false request handlers context
   if method == .str "GET" then
     let withQuery ←
       if live search then Prog.effect "matchWebhookPath" [.str path] else pure undef
@@ -702,6 +774,10 @@ def twins : List Spec.Twin :=
    Twin.traced (source "shared/slack-channel" "fetchSlackFile") fetchSlackFile,
    Twin.traced "apps/discord-forwarder/src/forward.ts#forwardMessageCreate" forwardMessageCreate,
    Twin.traced (source "harness/integrations" "handleHttpRequest") handleHttpRequest,
+   Twin.traced (source "harness/integrations" "loadRun") loadRun,
+   Twin.traced (source "harness/integrations" "findRun") findRun,
+   Twin.traced (source "harness/integrations" "runDenial") runDenial,
+   Twin.traced (source "harness/integrations" "runStage") runStage,
    Twin.traced (source "harness/integrations" "observabilityTicketScope") observabilityTicketScope,
    Twin.traced (source "harness/integrations" "receiveChannelWebhook") receiveChannelWebhook,
    Twin.traced (source "harness/integrations" "handleChannelWebhook") handleChannelWebhook,

@@ -408,7 +408,7 @@ const client = new BroodsClient(await account.openRunSession(scope));
 const { stopping, status } = await client.stopRun({ agentId, eventId });
 ```
 
-`stopping: false` means nothing was stopped: `status` says the run had finished, waits on input, or is still queued and will run.
+`stopping: false` means nothing was stopped: `status` says the run had finished, waits on input, or is still queued and will run. A `joinedRunId` names the busy run that took the message in: stop that one instead.
 
 `level` defaults to `INFO`. `limit` defaults to 50 log lines or 20 runs. `reveal: true` opens the content of [sensitive tools](../guides/observability.md#sensitive-tools) when the login may see it, and writes an audit row per step.
 

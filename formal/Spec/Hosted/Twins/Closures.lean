@@ -143,6 +143,7 @@ def findAgent (call : Json) : Prog Json := do
   let picked := byId.orElse fun _ => match named with | [only] => some only | _ => none
   if let some agent := picked then return agent
   if named.isEmpty then
+    if agents.isEmpty then return toJson "This credential may run no agents here."
     return toJson s!"No agent named {wanted}. Call list_agents to see the agents you can ask."
   let _ ← Prog.effect "getStorage" []
   let scopes ← Prog.effect "getStorage().agents.scopes" [toJson named]

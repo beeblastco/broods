@@ -1,5 +1,6 @@
 import type { ModelMessage } from "ai";
 import { loadBroodsRuntimeConfig } from "./runtime-config.ts";
+import { stopRun } from "./agent-runs.ts";
 import { BroodsApiError } from "./api-error.ts";
 import { stripTrailingSlash } from "./config.ts";
 import {
@@ -469,22 +470,14 @@ export class BroodsClient {
 
   /**
    * Stops a run at its next model step. `stopping` is false when it held no live turn: it had
-   * finished, waits on input, or is still queued and will run.
+   * finished, waits on input, is still queued and will run, or joined the run `joinedRunId` names.
    */
   async stopRun(target: StopRunTarget): Promise<StopRunResult> {
-    const response = await this.fetchJson(`${this.baseUrl}/v1/runs/stop`, {
-      method: "POST",
+    return await stopRun(target, {
+      baseUrl: this.baseUrl,
       headers: await this.apiKeyHeaders(),
-      body: JSON.stringify(target),
+      send: (url, init): Promise<Response> => this.fetchJson(url, init),
     });
-    if (!response.ok)
-      throw new BroodsApiError(
-        `Stop failed: ${response.status}`,
-        response.status,
-        await response.text(),
-      );
-
-    return (await response.json()) as StopRunResult;
   }
 
   // The dashboard's URL for the agent, so core can check the runtime key against the path.

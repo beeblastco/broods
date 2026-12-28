@@ -3106,6 +3106,48 @@ describe("POST /v1/runs/stop", () => {
     });
   });
 
+  it("lets a stage ticket stop a subagent whose parent a chat channel started", async () => {
+    const childEvent = scopedDirectEventId(
+      TEST_ACCOUNT.accountId,
+      "virtual_subagent_1",
+      createSubagentTaskId(
+        CHANNEL_EVENT,
+        "019833ce-7f5d-7000-8000-000000000001",
+      ),
+    );
+    const handled: StatusInboundEvent[] = [];
+    const response = await routeIncomingEvent(
+      createEvent(
+        byRun,
+        { authorization: "Bearer any" },
+        { rawPath: "/v1/runs/stop", addDefaultAgentId: false },
+      ),
+      createHandlers({ handleStopRequest: capture(handled, 200, "{}") }),
+      {
+        authResolver: async (): Promise<AuthContext> => ({
+          ...DEPLOYMENT,
+          stageTicket: STAGE_TICKET,
+        }),
+        ingressStatusLoader: async ({ runId }) => ({
+          ...ingressStatus(childEvent, "child", "virtual_subagent_1", runId),
+          publicDeploymentIngress: undefined,
+        }),
+        deploymentLoader: async (accountId, agentId) =>
+          agentId === TEST_AGENT.agentId
+            ? {
+                accountId: accountId,
+                endpointId: "env-endpoint",
+                projectSlug: "demo",
+                stageSlug: "development",
+              }
+            : null,
+      },
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(handled.map(({ eventId }): string => eventId)).toEqual([childEvent]);
+  });
+
   it("refuses a body that names no run, and a run that does not exist", async () => {
     const account: AuthContext = { kind: "account", account: TEST_ACCOUNT };
 
