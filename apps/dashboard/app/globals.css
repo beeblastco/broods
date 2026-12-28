@@ -465,6 +465,20 @@ body {
   animation: trace-flash 1.5s ease-out;
 }
 
+/* Markdown lists hang their marker, so a wrapped line stays in the text column. */
+@utility markdown-lists {
+  & :is(ul, ol) {
+    list-style-position: outside;
+    padding-inline-start: calc(var(--spacing) * 5);
+  }
+  & ul {
+    list-style-type: disc;
+  }
+  & ol {
+    list-style-type: decimal;
+  }
+}
+
 /* A row of a long list skips layout and paint off screen; `auto` keeps its measured height. */
 @utility render-lazy {
   content-visibility: auto;
