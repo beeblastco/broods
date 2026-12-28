@@ -580,6 +580,27 @@ test("after an upgrade only use made on Pro is billed, however far over the Hobb
   expect((await charges(t)).map(centsOf)).toEqual([150]);
 });
 
+test("Pro, then Hobby, then Pro again in one month bills each Pro stretch and nothing of the Hobby one", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_2, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+
+  vi.useFakeTimers({ now: FEB_10 });
+  await t.run(async (ctx) => await syncUserPlan(ctx, PAYER));
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
+  expect((await charges(t)).map(centsOf)).toEqual([150]);
+
+  await recordAt(t, FEB_10, accountId, { egressGb: 100 });
+  await filePlan(t, "sub_again", "cus_again", "active");
+  await t.run(async (ctx) => await syncUserPlan(ctx, PAYER));
+  await t.run(async (ctx) => await syncUserPlan(ctx, PAYER));
+  await recordAt(t, FEB_20, accountId, { egressGb: 20 });
+  await sweepAt(t, MAR_2);
+
+  expect((await charges(t)).map(centsOf)).toEqual([150, 200]);
+});
+
 test("deleting the owner opens the charge for unbilled extra before the totals are deleted", async () => {
   const t = await billingTest();
   stubCoreAccountDelete(t);

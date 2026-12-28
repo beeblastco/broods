@@ -1581,17 +1581,6 @@ export const usageMetersFields = {
   updatedAt: v.number(),
 };
 
-export const usagePoolsFields = {
-  ownerAuthId: v.string(),
-  month: v.string(),
-  ...usageQuantityFields,
-  // The part of the month's usage made while the owner was on Pro: only that can be billed.
-  proUsage: v.optional(usageQuantitiesValidator),
-  storageGb: v.optional(v.number()),
-  warnedAt: v.optional(v.number()),
-  updatedAt: v.number(),
-};
-
 const resourceAmountsValidator = v.object({
   sandboxHours: v.number(),
   hostedMcpHours: v.number(),
@@ -1599,6 +1588,17 @@ const resourceAmountsValidator = v.object({
   egressGb: v.number(),
 });
 
+export const usagePoolsFields = {
+  ownerAuthId: v.string(),
+  month: v.string(),
+  ...usageQuantityFields,
+  // Hours and GB past what Pro includes, counted only on writes made while the owner was on
+  // Pro: use made on Hobby is never billed, also after an upgrade.
+  proExtra: v.optional(resourceAmountsValidator),
+  storageGb: v.optional(v.number()),
+  warnedAt: v.optional(v.number()),
+  updatedAt: v.number(),
+};
 // One Stripe invoice for part of an owner's month. Written before Stripe is called, and every
 // row counts as billed whatever became of its invoice, so nothing is charged twice.
 export const extraUsageChargesFields = {

@@ -3,7 +3,11 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { type ExtraUsageState, extraUsageState } from "./extraUsage";
+import {
+  type ExtraUsageState,
+  extraUsageState,
+  overIncluded,
+} from "./extraUsage";
 import {
   accountOrg,
   BUDGET_WARNING_RATIO,
@@ -610,10 +614,11 @@ async function addPoolUsage(
               (await sumOwnedMeters(ctx, org.ownerAuthId, month)).storageGb ??
               0,
           };
+    const after = withUsage(pool, usage);
     await ctx.db.patch(pool._id, {
-      ...withUsage(pool, usage),
+      ...after,
       ...storage,
-      ...proUsageOf(org, pool.proUsage, usage),
+      ...proExtraOf(org, month, pool.proExtra, pickUsage(pool), after),
       updatedAt: now,
     });
 
@@ -626,7 +631,14 @@ async function addPoolUsage(
     month: month,
     ...owned.usage,
     ...(owned.storageGb === null ? {} : { storageGb: owned.storageGb }),
-    ...proUsageOf(org, undefined, usage),
+    // The owned meters already hold this write.
+    ...proExtraOf(
+      org,
+      month,
+      undefined,
+      addQuantities({ ...owned.usage }, usage, -1),
+      owned.usage,
+    ),
     updatedAt: now,
   });
 }
@@ -809,15 +821,29 @@ function toPercent(part: number, base: number): number {
   return base > 0 ? Math.round((part / base) * 1000) / 10 : 0;
 }
 
-// Usage written while the owner is on Pro also counts in the pool's Pro-time total.
-function proUsageOf(
+// What a write made on Pro adds past Pro's included amounts. A write made on Hobby adds
+// nothing, so its use is never billed, whatever the owner's plan is later.
+function proExtraOf(
   org: Doc<"orgs">,
-  before: UsageQuantities | undefined,
-  usage: Partial<UsageQuantities>,
-): { proUsage?: UsageQuantities } {
-  return org.plan === "pro"
-    ? { proUsage: addQuantities({ ...EMPTY_USAGE, ...before }, usage) }
-    : {};
+  month: string,
+  soFar: ResourceCaps | undefined,
+  before: UsageQuantities,
+  after: UsageQuantities,
+): { proExtra?: ResourceCaps } {
+  if (org.plan !== "pro") return {};
+  const was = overIncluded(before, month);
+  const is = overIncluded(after, month);
+  const add = (key: keyof ResourceCaps): number =>
+    (soFar?.[key] ?? 0) + Math.max(0, is[key] - was[key]);
+
+  return {
+    proExtra: {
+      sandboxHours: add("sandboxHours"),
+      hostedMcpHours: add("hostedMcpHours"),
+      storageGb: add("storageGb"),
+      egressGb: add("egressGb"),
+    },
+  };
 }
 
 function withUsage(
@@ -830,9 +856,10 @@ function withUsage(
 function addQuantities(
   totals: UsageQuantities,
   usage: Partial<UsageQuantities>,
+  sign = 1,
 ): UsageQuantities {
   for (const key of Object.keys(usage) as (keyof UsageQuantities)[]) {
-    totals[key] += usage[key] ?? 0;
+    totals[key] += sign * (usage[key] ?? 0);
   }
 
   return totals;

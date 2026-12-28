@@ -3,9 +3,9 @@
 
 import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
-import { limitsApply, type ResourceCaps } from "./planLimits";
+import { limitsApply, PLAN_LIMITS, type ResourceCaps } from "./planLimits";
 import { EXTRA_USAGE_RATES_EUR } from "./extraUsageRates";
-import { DAYS_PER_MONTH } from "./pricing";
+import { DAYS_PER_MONTH, meterHours, type UsageQuantities } from "./pricing";
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -39,6 +39,22 @@ export function chargesExtraUsage(month: string): boolean {
   const first = firstChargedMonth();
 
   return first !== null && month >= first;
+}
+
+/** Hours and GB of a month's usage past what Pro includes. */
+export function overIncluded(
+  usage: UsageQuantities,
+  month: string,
+): ResourceCaps {
+  return extraQuantities(
+    {
+      ...meterHours(usage),
+      egressGb: usage.egressGb,
+      storageGbMonths: usage.storageGbMonths,
+    },
+    PLAN_LIMITS.pro.caps,
+    month,
+  );
 }
 
 /** The UTC day the month's unbilled extra is charged. */

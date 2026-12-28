@@ -7,8 +7,6 @@ import {
   EXTRA_USAGE_EARLY_CHARGE_CENTS,
   EXTRA_USAGE_MIN_CHARGE_CENTS,
   extraCents,
-  extraQuantities,
-  type MonthUsage,
   type ExtraUsageState,
   extraUsageState,
   firstChargedMonth,
@@ -17,13 +15,8 @@ import {
   unbilledCents,
 } from "./extraUsage";
 import { EXTRA_USAGE_RATES_EUR } from "./extraUsageRates";
-import { limitsApply, PLAN_LIMITS, type ResourceCaps } from "./planLimits";
-import {
-  EMPTY_USAGE,
-  meterHours,
-  meterMonth,
-  type UsageQuantities,
-} from "./pricing";
+import { limitsApply, type ResourceCaps } from "./planLimits";
+import { meterMonth } from "./pricing";
 
 export interface DueCharge {
   cents: ResourceCaps;
@@ -169,7 +162,7 @@ export function previousMonth(month: string): string {
     .slice(0, 7);
 }
 
-// Against Pro's included amounts, whether or not the month is charged.
+// What was used past Pro's included amounts while on Pro, whether or not the month is charged.
 async function monthExtra(
   ctx: QueryCtx,
   ownerAuthId: string,
@@ -181,16 +174,7 @@ async function monthExtra(
       q.eq("ownerAuthId", ownerAuthId).eq("month", month),
     )
     .unique();
-  const quantities = pool
-    ? onlyProUse(
-        extraQuantities(monthUsage(pool), PLAN_LIMITS.pro.caps, month),
-        extraQuantities(
-          monthUsage({ ...EMPTY_USAGE, ...pool.proUsage }),
-          NO_EXTRA_USAGE,
-          month,
-        ),
-      )
-    : NO_EXTRA_USAGE;
+  const quantities = pool?.proExtra ?? NO_EXTRA_USAGE;
   const charges = await ctx.db
     .query("extraUsageCharges")
     .withIndex("by_ownerAuthId_and_month", (q) =>
@@ -211,23 +195,5 @@ async function monthExtra(
     charges: charges,
     quantities: quantities,
     total: extraCents(quantities),
-  };
-}
-
-function monthUsage(usage: UsageQuantities): MonthUsage {
-  return {
-    ...meterHours(usage),
-    egressGb: usage.egressGb,
-    storageGbMonths: usage.storageGbMonths,
-  };
-}
-
-// Use made on Hobby is never billed: the extra is capped at what was used while on Pro.
-function onlyProUse(over: ResourceCaps, onPro: ResourceCaps): ResourceCaps {
-  return {
-    sandboxHours: Math.min(over.sandboxHours, onPro.sandboxHours),
-    hostedMcpHours: Math.min(over.hostedMcpHours, onPro.hostedMcpHours),
-    storageGb: Math.min(over.storageGb, onPro.storageGb),
-    egressGb: Math.min(over.egressGb, onPro.egressGb),
   };
 }
