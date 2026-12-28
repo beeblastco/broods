@@ -53,8 +53,16 @@ const LEFT_OVER_BRIDGE_FIX: [string, string][] = [
 `,
   ],
 ];
+// The bridge exits without its engine, which holds about 400 MB of the machine's memory.
+const OPENCODE_ENGINE_FIX: [string, string][] = [
+  [
+    "\tonStop: () => runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {}\n",
+    "\tonDestroy: closeRuntime,\n\tonStop: () => {\n\t\tcloseRuntime();\n\t\treturn runtime.sessionId ? { openCodeSessionId: runtime.sessionId } : {};\n\t}\n",
+  ],
+];
 const BRIDGE_FIXES: Record<string, [string, string][]> = {
   "@ai-sdk/harness-deepagents": DEEPAGENTS_MEMORY_FIX,
+  "@ai-sdk/harness-opencode": OPENCODE_ENGINE_FIX,
 };
 const BRIDGE_ASSET = /new URL\("\.\/bridge\/([^"]+)", import\.meta\.url\)/g;
 
