@@ -146,7 +146,7 @@ export function MonitoringPanel({
       }),
     );
 
-  // The stream's level follows each keystroke; the 2,000-line filter trails it.
+  // The stream's level follows each keystroke; the filter over the lines trails it.
   const wantsDebug = useMemo(
     () =>
       parseQuery(filter, LOG_QUERY_FIELDS).fields.some(

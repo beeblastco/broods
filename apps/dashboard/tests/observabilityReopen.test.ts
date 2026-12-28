@@ -39,6 +39,8 @@ interface Published {
 }
 interface View {
   agentId?: string;
+  /** Another one is a renewed ticket. */
+  apiKey?: string;
   backfill?: number;
   rangeMs?: number;
   window?: { from: number; to: number };
@@ -623,6 +625,37 @@ test("a reopened long list makes room and still pages back through every row", (
   expect(subscribes).toHaveLength(asked);
 });
 
+test("a ticket that renews while an older page comes in asks for that page again", () => {
+  startStage(0);
+  publishApart(200);
+  later(40 * MINUTE);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  act(() => loadOlder());
+  // Half of the page.
+  act(() =>
+    sockets.at(-1)!.emit({
+      type: "backfill",
+      stream: "traces",
+      range: subscribes.at(-1)!.range,
+      entries: published.slice(125, 150).map(({ row }) => row),
+      more: true,
+    }),
+  );
+  expect(historyStatus).toBe("loading");
+  expect(held).toHaveLength(75);
+
+  const renewed = { rangeMs: HOUR, apiKey: "renewed-ticket" };
+  switchTo(renewed);
+  advance(100);
+  expect(historyStatus).toBe("loaded");
+  pageBack(renewed);
+  expectEveryRow();
+  expect(held).toHaveLength(200);
+  // Four pages of 50, and the lost one a second time.
+  expect(subscribes.filter(({ backfill }) => backfill)).toHaveLength(5);
+});
+
 test("no older page is asked for between a cut and its render", () => {
   startStage(0);
   publishApart(200);
@@ -686,6 +719,7 @@ function fakeNode(nodeType: number, ownerDocument?: Document): object {
 
 function List({
   agentId,
+  apiKey = "stage-ticket",
   backfill = 50,
   endInView,
   open = NOTHING_OPEN,
@@ -697,7 +731,7 @@ function List({
     stream: "traces",
     projectSlug: "demo",
     stageSlug: "dev",
-    apiKey: "stage-ticket",
+    apiKey: apiKey,
     backfill: backfill,
     rangeMs: rangeMs,
     window: timeWindow,

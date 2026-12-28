@@ -400,6 +400,8 @@ export function useObservabilityStream(
     const keepsHistory =
       resumeSeq !== undefined && cursorRef.current?.historyLoaded === true;
     if (!keepsHistory) setHistory(backfill > 0 ? "loading" : "none");
+    // An older page on its way is lost with its socket: the end of the list asks for it again.
+    else setHistory((current) => (current === "loading" ? "loaded" : current));
     setError(null);
     setLookup(null);
     historyBusyRef.current = !keepsHistory && backfill > 0;
