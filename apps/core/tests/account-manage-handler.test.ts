@@ -610,6 +610,85 @@ describe("account management HTTP handler", () => {
     expect(dev.status).toBe(400);
   });
 
+  it("lets an owner's login suspend, resume, terminate and snapshot, and names them in the audit", async () => {
+    const audit = spyOn(
+      sandboxAudit,
+      "recordSandboxAuditEvent",
+    ).mockResolvedValue();
+    const release = mock(async () => {});
+    useLogin({ release: release });
+
+    for (const action of ["suspend", "resume", "snapshot"]) {
+      const response = await handler(loginAction(action, {}));
+      expect(response.status).toBe(400);
+      expect(await responseJson(response)).toMatchObject({
+        error: { message: "reservationKey is required" },
+      });
+    }
+
+    const terminated = await handler(
+      loginAction("terminate", { reservationKey: "res_1" }),
+    );
+    expect(terminated.status).toBe(200);
+    expect(release).toHaveBeenCalledWith({ reservationKey: "res_1" });
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "terminate",
+        actor: { source: "service", id: "user_owner" },
+      }),
+    );
+  });
+
+  it("refuses a login below admin, one that read logs, and one that would run code", async () => {
+    const release = mock(async () => {});
+    const refusal = async (
+      action: string,
+      login: Record<string, unknown> | null,
+    ): Promise<unknown> => {
+      useLogin({ login: login, release: release });
+      const response = await handler(
+        loginAction(action, { reservationKey: "res_1" }),
+      );
+      const { error } = (await responseJson(response)) as {
+        error: { message: string };
+      };
+
+      return [response.status, error.message];
+    };
+
+    expect(await refusal("terminate", { admin: false })).toEqual([
+      403,
+      expect.stringContaining("owner or admin"),
+    ]);
+    expect(await refusal("terminate", { readOnly: true })).toEqual([
+      403,
+      expect.stringContaining("read logs"),
+    ]);
+    for (const action of ["exec", "terminal", "refresh"]) {
+      expect(await refusal(action, {})).toEqual([
+        403,
+        `A broods login cannot use ${action} on a sandbox. Use the dashboard, the account key, or a role session with sandboxes:write.`,
+      ]);
+    }
+    expect(await refusal("terminate", null)).toEqual([401, "Unauthorized"]);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it("takes a login on no other core route", async () => {
+    useLogin({});
+
+    for (const [method, path] of [
+      ["DELETE", "/v1/account"],
+      ["POST", "/v1/accounts"],
+      ["POST", "/v1/sandboxes/sbx_1/machine/recheck"],
+    ] as const) {
+      const response = await handler(
+        createEvent(method, path, { authorization: "Bearer bcli_owner" }),
+      );
+      expect(response.status).toBe(401);
+    }
+  });
+
   it("refuses a lifecycle verb on a stored config with a removed image option", async () => {
     process.env.SERVICE_AUTH_SECRET = "service-secret";
     setStorageForTests(
@@ -645,6 +724,56 @@ describe("account management HTTP handler", () => {
     });
   });
 });
+
+function loginAction(action: string, body: unknown): CoreRequest {
+  return createEvent(
+    "POST",
+    `/v1/sandboxes/sbx_1/${action}`,
+    { authorization: "Bearer bcli_owner" },
+    body,
+  );
+}
+
+// An account whose `bcli_owner` login is an owner's, unless `login` says otherwise.
+function useLogin(options: {
+  login?: Record<string, unknown> | null;
+  release?: () => Promise<void>;
+}): void {
+  setStorageForTests(
+    createFakeStorage({
+      accounts: {
+        getByLogin: async function (tokenHash: string) {
+          return options.login === null ||
+            tokenHash !== hashAccountSecret("bcli_owner")
+            ? null
+            : {
+                account: fakeAccount(),
+                admin: true,
+                authId: "user_owner",
+                readOnly: false,
+                ...options.login,
+              };
+        },
+      },
+      sandboxConfigs: {
+        getById: async function () {
+          return {
+            accountId: "acct_test",
+            sandboxId: "sbx_1",
+            config: { provider: "daytona" },
+          };
+        },
+      },
+    }),
+  );
+  spyOn(sandboxInstances, "sandboxInstanceIsControllable").mockResolvedValue(
+    true,
+  );
+  spyOn(sandboxIndex, "createSandboxExecutor").mockReturnValue({
+    release: options.release,
+  } as never);
+  runtime.mutate = mock(async () => true) as never;
+}
 
 async function responseJson(response: Response): Promise<unknown> {
   expect(response.headers.get("content-type")).toBe("application/json");

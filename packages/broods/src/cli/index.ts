@@ -640,8 +640,9 @@ Auth comes from the environment, same as the SDK. Prefer a role session
 (BROODS_SESSION_TOKEN) so the role's policy bounds what the agent can reach;
 BROODS_ACCOUNT_SECRET (the account key) is the full-tenant fallback. Mint a
 session with the assume-role tool, or with the account key from another
-client. With only a stored \`broods login\`, the org, project and stage tools
-and the run, log, trace, usage, bill and audit reads still register.
+client. With neither set, the stored \`broods login\` is used: the agent can do
+what your org role allows, except rotate the account key, run code in a sandbox
+or open its terminal.
 
 rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
@@ -4224,9 +4225,18 @@ async function mcp(): Promise<void> {
   const runtime = loadBroodsRuntimeConfig();
   const auth = readStoredAuth();
   // The org, project and stage tools need a stored login: the CLI router refuses other keys.
-  const { createBroodsMcpServer, serveBroodsMcp } = await import("../mcp.ts");
+  const { createBroodsMcpServer, oneOrgFetch, serveBroodsMcp } =
+    await import("../mcp.ts");
+  // BROODS_TOKEN may hold a key instead, and a key never changes organization.
+  const loginFetch = auth?.token.startsWith("bcli_")
+    ? oneOrgFetch(auth)
+    : undefined;
   const cli = auth
-    ? new BroodsSyncClient({ baseUrl: auth.baseUrl, token: auth.token })
+    ? new BroodsSyncClient({
+        baseUrl: auth.baseUrl,
+        fetch: loginFetch,
+        token: auth.token,
+      })
     : null;
   // Shell-owned only: `.env.local` is writable by the very agent this gate fences.
   const server = createBroodsMcpServer({
@@ -4237,6 +4247,7 @@ async function mcp(): Promise<void> {
     login: auth
       ? new BroodsAccountClient({
           baseUrl: auth.baseUrl,
+          fetch: loginFetch,
           sessionToken: auth.token,
         })
       : null,

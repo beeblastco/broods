@@ -11,10 +11,11 @@ import {
   type ConsumerConfig,
   type ConsumerMessages,
   type JetStreamManager,
+  type JsMsg,
   type NatsConnection,
 } from "nats.ws";
 
-export type { NatsConnection };
+export type { JsMsg, NatsConnection };
 
 export interface NatsPublisher {
   publish(data: Record<string, unknown>): Promise<void>;
@@ -237,7 +238,7 @@ export async function readObservabilityStream(options: {
   stage: string;
   startTime?: string;
   afterSequence?: number;
-}): Promise<{ messages: ConsumerMessages; cursor: number }> {
+}): Promise<{ messages: ConsumerMessages; cursor: number; pending: number }> {
   await ensureObservabilityStream(options.connection);
   const js = options.connection.jetstream();
   const wildcard =
@@ -263,9 +264,13 @@ export async function readObservabilityStream(options: {
   });
   const messages = await consumer.consume();
   // The sequence before the first delivery: every later message on the subject is delivered.
-  const { delivered } = await consumer.info(true);
+  const { delivered, num_pending } = await consumer.info(true);
 
-  return { messages: messages, cursor: delivered.stream_seq };
+  return {
+    messages: messages,
+    cursor: delivered.stream_seq,
+    pending: num_pending,
+  };
 }
 
 export async function flushObservabilityNats(): Promise<void> {

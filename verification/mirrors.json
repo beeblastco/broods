@@ -171,6 +171,9 @@
     "apps/core/src/harness/integrations.ts": {
       "observabilityTicketScope": "3eac80fc162f9f97"
     },
+    "apps/core/src/accounts/handler.ts": {
+      "loginSandboxAuth": "80d1b645431dda2b"
+    },
     "packages/convex/config/http.ts": {
       "handleConfigRequest": "eb6051543b50405b"
     },

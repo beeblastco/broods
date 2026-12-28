@@ -1,8 +1,10 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 
+import { BroodsAccountClient } from "../../../packages/broods/src/account.ts";
 import {
   assertStep,
   cliLogin,
@@ -10,6 +12,7 @@ import {
   SELF_HOST_IDENTITY,
   type VerifyContext,
 } from "../harness.ts";
+import { importRow } from "./trace-reveal.ts";
 
 const CLI = join(
   import.meta.dir,
@@ -23,12 +26,14 @@ const CLI = join(
   "index.ts",
 );
 
+const MCP_PROTOCOL_VERSION = "2026-07-28";
+
 type SandboxAnswer = {
   name?: string;
   config?: { envVars?: Record<string, unknown>; timeout?: number };
 };
 
-/** `broods sandbox add` through the edge: one lands, a repeat and a bad agent are refused. */
+/** `broods sandbox add`, `terminate` and `broods mcp` through the edge, on a `broods login`. */
 export async function sandboxAdd(context: VerifyContext): Promise<void> {
   const asAdmin = (fn: string, args: Record<string, unknown>): unknown =>
     convexResult(
@@ -45,6 +50,9 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
   const orgId = String(
     asAdmin("org/orgs:create", { name: `sandbox-add-${context.runId}` }),
   );
+  const otherOrgId = String(
+    asAdmin("org/orgs:create", { name: `sandbox-other-${context.runId}` }),
+  );
   const cwd = mkdtempSync(join(tmpdir(), "broods-sandbox-add-"));
   try {
     asAdmin("org/orgs:setActive", { orgId: orgId });
@@ -59,8 +67,8 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
         ([name]) => !name.startsWith("BROODS_"),
       ),
     );
-    const add = (...args: string[]): { ok: boolean; output: string } => {
-      const result = spawnSync("bun", [CLI, "sandbox", "add", ...args], {
+    const sandboxCli = (...args: string[]): { ok: boolean; output: string } => {
+      const result = spawnSync("bun", [CLI, "sandbox", ...args], {
         cwd: cwd,
         encoding: "utf8",
         env: {
@@ -77,6 +85,8 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
         output: `${result.stdout}${result.stderr}`.slice(-600),
       };
     };
+    const add = (...args: string[]): ReturnType<typeof sandboxCli> =>
+      sandboxCli("add", ...args);
 
     const added = await context.measure(
       "broods sandbox add",
@@ -143,9 +153,189 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
       !unknownAgent.ok && unknownAgent.output.includes("not found"),
       unknownAgent.output,
     );
+
+    const { accountId } = await new BroodsAccountClient({
+      baseUrl: context.edgeUrl,
+      sessionToken: token,
+    }).getAccount();
+    const sandboxId = String(card.data.resourceId);
+    const reservationKey = `login-${context.runId}`;
+    importRow(context, cwd, "sandboxInstances", "reservationKey", {
+      accountId: accountId,
+      ...scope,
+      provider: "lambda",
+      reservationKey: reservationKey,
+      sandboxConfigId: sandboxId,
+      externalId: `gone-${context.runId}`,
+      name: "renamed",
+      status: "suspended",
+      specs: { vcpu: 1, memoryMb: 2048 },
+      createdAt: Date.now(),
+      lastUsedAt: Date.now(),
+    });
+    const held = (): number =>
+      (
+        convexResult(
+          context,
+          "sandbox/instances:listForAccount",
+          { accountId: accountId },
+          "read the account's machines",
+        ) as unknown[]
+      ).length;
+    const exec = await fetch(
+      `${context.edgeUrl}/v1/sandboxes/${sandboxId}/exec`,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ reservationKey: reservationKey, code: "id" }),
+      },
+    );
+    const execAnswer = await exec.text();
+    assertStep(
+      "a broods login cannot run code in a sandbox",
+      exec.status === 403 &&
+        execAnswer.includes("A broods login cannot use exec") &&
+        held() === 1,
+      `${exec.status} ${execAnswer}`,
+    );
+    const terminated = sandboxCli(
+      "terminate",
+      "renamed",
+      "--key",
+      reservationKey,
+      "--yes",
+    );
+    assertStep(
+      "broods sandbox terminate works on an owner's login",
+      terminated.ok && terminated.output.includes("terminated") && held() === 0,
+      terminated.output,
+    );
+    asAdmin("org/lifecycle:provision", { orgId: otherOrgId });
+    await mcpOnLogin(
+      cwd,
+      { ...env, BROODS_BASE_URL: context.edgeUrl, BROODS_TOKEN: token },
+      async (): Promise<void> => {
+        const moved = await fetch(`${context.edgeUrl}/v1/account/onboarding`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ orgId: otherOrgId }),
+        });
+        assertStep(
+          "another terminal moves the login to a second org",
+          moved.ok,
+          `${moved.status}`,
+        );
+      },
+    );
   } finally {
     rmSync(cwd, { recursive: true, force: true });
+    asAdmin("org/orgs:remove", { orgId: otherOrgId });
     if (previous) asAdmin("org/orgs:setActive", { orgId: previous._id });
     asAdmin("org/orgs:remove", { orgId: orgId });
+  }
+}
+
+/** `broods mcp` with only a login makes and deletes a sandbox, until the login changes org. */
+async function mcpOnLogin(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  moveLogin: () => Promise<void>,
+): Promise<void> {
+  const server = spawn("bun", [CLI, "mcp"], {
+    cwd: cwd,
+    env: env,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const lines = createInterface({ input: server.stdout })[
+    Symbol.asyncIterator
+  ]();
+  const call = async (
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<{ ok: boolean; text: string }> => {
+    const request = {
+      jsonrpc: "2.0",
+      id: name,
+      method: "tools/call",
+      params: {
+        name: name,
+        arguments: args,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+          "io.modelcontextprotocol/clientInfo": {
+            name: "local-verify",
+            version: "1",
+          },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    };
+    server.stdin.write(`${JSON.stringify(request)}\n`);
+    const line = await lines.next();
+    if (line.done) throw new Error(`broods mcp closed before ${name} answered`);
+    const { result } = JSON.parse(line.value) as {
+      result?: { content: Array<{ text: string }>; isError?: boolean };
+    };
+
+    return {
+      ok: result !== undefined && result.isError !== true,
+      text: result?.content[0]?.text ?? line.value,
+    };
+  };
+  const timer = setTimeout((): void => {
+    server.kill();
+  }, 30_000);
+  try {
+    const made = await call("create-resource", {
+      resource: "sandbox",
+      body: { name: "from-mcp", config: { provider: "lambda" } },
+    });
+    assertStep("broods mcp on a login creates a sandbox", made.ok, made.text);
+    const { sandboxId } = JSON.parse(made.text) as { sandboxId: string };
+    const terminal = await call("sandbox-action", {
+      action: "open-terminal",
+      sandboxId: sandboxId,
+      reservationKey: "none",
+    });
+    assertStep(
+      "broods mcp on a login cannot open a terminal",
+      !terminal.ok &&
+        terminal.text.includes("A broods login cannot use terminal"),
+      terminal.text,
+    );
+    const deleted = await call("delete-resource", {
+      resource: "sandbox",
+      id: sandboxId,
+      confirm: true,
+    });
+    assertStep(
+      "broods mcp on a login deletes a sandbox",
+      deleted.ok,
+      deleted.text,
+    );
+    await moveLogin();
+    for (const [tool, args] of [
+      [
+        "create-resource",
+        {
+          resource: "sandbox",
+          body: { name: "astray", config: { provider: "lambda" } },
+        },
+      ],
+      ["create-project", { name: "astray" }],
+    ] as const) {
+      const astray = await call(tool, args);
+      assertStep(
+        `broods mcp refuses ${tool} once its login changed org`,
+        !astray.ok && astray.text.includes("switched to another organization"),
+        astray.text,
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+    server.kill();
   }
 }
