@@ -886,6 +886,20 @@ describe("WorkdirSandboxExecutor.run", () => {
     });
   });
 
+  it("has no internet without a network setting, as on every other provider", async () => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
+    });
+    await executor.run({
+      code: "echo ok",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(createBody().startup).toEqual({ network: { egress: "none" } });
+  });
+
   it("declares a top-level S3 mount and references AWS secret env names (not inline creds)", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
