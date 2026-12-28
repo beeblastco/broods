@@ -339,7 +339,7 @@ The entry point has no dependencies and uses plain `fetch`, so it runs in Convex
 | Resource      | Methods                                                                                                                                                                           |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Account       | `getAccount`, `updateAccount`, `rotateSecret`, `deleteAccount`, `assumeRole`, `createStageKey`, `getStorageTrust`, `webhookUrl`                                                   |
-| Agents        | `listAgents`, `createAgent`, `getAgent`, `updateAgent`, `deleteAgent`                                                                                                             |
+| Agents        | `listAgents`, `createAgent`, `getAgent`, `updateAgent`, `deleteAgent`, `listDreams`, `startDream`, `undoDream`                                                                    |
 | Env           | `listEnvVars`, `setEnvVar`, `deleteEnvVar`                                                                                                                                        |
 | Connections   | `listConnections`, `getConnection`, `startConnection`, `connect`, `disconnect`                                                                                                    |
 | Crons         | `listCrons`, `createCron`, `getCron`, `updateCron`, `deleteCron`, `runCron`, `listCronRuns`                                                                                       |

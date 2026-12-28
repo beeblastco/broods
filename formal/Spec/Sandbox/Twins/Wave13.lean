@@ -497,8 +497,10 @@ inductive Warm where
 
 /-- `#post`. `parse` runs on the body text and the response headers. -/
 private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs : Int) (abort : Json)
-    (warming : Bool) (parse : Json → Json → M Json) : M Warm := do
+    (warming : Bool) (parse : Json → Json → M Json) (sendSignal : Json := undef) : M Warm := do
   let token ← authToken id proxyPort
+  if truthy sendSignal then
+    let _ ← effect "request.sendSignal?.throwIfAborted"
   let deadline ← effect "AbortSignal.timeout" [toJson (timeoutMs + execGraceMs)]
   let signal ←
     if truthy abort then effect "AbortSignal.any" [Json.arr #[deadline, abort]] else pure deadline
@@ -515,7 +517,9 @@ private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs :
   | .pending => unsupported "fetch never settled"
   | .ok response =>
     let status := intOf (field (field response "$response") "status")
-    if warming && (status == 502 || status == 503) then return .retry (toJson status)
+    if status == 429 || (warming && (status == 502 || status == 503)) then
+      let _ ← effect "res.body?.cancel"
+      return .retry (toJson status)
     let text ← effect "boundedText" [response, toJson path]
     if status < 200 || status > 299 then
       if str text == "" then return ← unsupported "an error answer with an empty body"
@@ -530,7 +534,7 @@ private def whileWarming (id : Json) (budgetMs : Int) (attempt : M Warm) : M Jso
     match ← attempt with
     | .done response => return response
     | .retry status =>
-      if (← nowMs) ≥ deadline then
+      if (← nowMs) + wait ≥ deadline then
         let error ← effect "new MicrovmNotReadyError"
           [toJson s!"MicroVM {jsText id} did not become ready within {budgetMs}ms (last status {jsText status})"]
         return ← raise error
@@ -567,24 +571,25 @@ private def reportBurst (cfg id burst : Json) : M Unit := do
   drain 4
 
 /-- `#exec`. -/
-private def exec (cfg id endpoint payload : Json) (budgetMs : Int := warmupBudgetMs) : M Json := do
+private def exec (cfg id endpoint payload : Json) (budgetMs : Int := warmupBudgetMs)
+    (sendSignal : Json := undef) : M Json := do
   let timeoutMs := intOf (field payload "timeout_ms")
   let response ← whileWarming id budgetMs
-    (post id endpoint "/exec" payload timeoutMs undef true fun text _ =>
-      effect "parseExecResponse" [text, toJson "MicroVM exec"])
+    (post id endpoint "/exec" payload timeoutMs undef true (fun text _ =>
+      effect "parseExecResponse" [text, toJson "MicroVM exec"]) sendSignal)
   reportBurst cfg id (field response "burst")
   return response
 
 /-- `#shell`: a bash script on the VM, as stdout, stderr and the exit code. -/
 private def shell (cfg id endpoint : Json) (script : String) (timeoutSeconds : Int := 60)
-    (budgetMs : Int := warmupBudgetMs) (extraEnv : Json := undef) (home : Json := undef) :
-    M (Json × Json × Json) := do
+    (budgetMs : Int := warmupBudgetMs) (extraEnv : Json := undef) (home : Json := undef)
+    (sendSignal : Json := undef) : M (Json × Json × Json) := do
   let merged ← sandboxEnv cfg undef
   let homeVars ← effect "homeEnv" [home]
   let payload := ordered
     [("runtime", toJson "bash"), ("code", toJson script), ("timeout_ms", toJson (timeoutSeconds * 1000)),
      ("env", ordered (spreadAll [merged, extraEnv, homeVars]))]
-  let response ← exec cfg id endpoint payload budgetMs
+  let response ← exec cfg id endpoint payload budgetMs sendSignal
   let code := field response "exit_code"
   return (field response "stdout", field response "stderr", if isUndef code then Json.null else code)
 
@@ -652,13 +657,14 @@ private def refreshMountCredentials (cfg request id endpoint : Json) : M Unit :=
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg id endpoint : Json) (workDir : String)
-    (budgetMs : Int := warmupBudgetMs) : M Unit := do
+    (budgetMs : Int := warmupBudgetMs) (sendSignal : Json := undef) : M Unit := do
   let script ← effect "lifecycleScript" [toJson workDir, field cfg "onCreate", field cfg "onResume"]
   if isUndef script then return
   let seconds := match field cfg "timeout" with
     | .num _ => intOf (field cfg "timeout")
     | _ => 120
-  let (stdout, stderr, code) ← shell cfg id endpoint (str script) seconds budgetMs undef (toJson workDir)
+  let (stdout, stderr, code) ← shell cfg id endpoint (str script) seconds budgetMs undef
+    (toJson workDir) sendSignal
   if code != Json.null && code != toJson (0 : Nat) then
     let message := if truthy stderr then stderr else if truthy stdout then stdout
       else toJson "MicroVM lifecycle hook failed"
@@ -950,7 +956,8 @@ def acquireHarnessReservation (call : Json) : Prog Json :=
     let reservation ← acquire call cfg (harnessRequest cfg key (field request "metadata"))
     let outcome ← attemptM (do
       let workDir ← workDirOf cfg (str key)
-      runLifecycle cfg reservation.id reservation.endpoint workDir
+      runLifecycle cfg reservation.id reservation.endpoint workDir warmupBudgetMs
+        (field request "abortSignal")
       abortCheck request
       return reservationJson reservation.id reservation.endpoint (some reservation.first))
     match outcome with
@@ -979,7 +986,8 @@ def resumeHarnessReservation (call : Json) : Prog Json :=
         let message ← effect "toErrorMessage" [error]
         let gone ← effect "new MicrovmGoneError" [message, Json.mkObj [("cause", error)]]
         return ← raise gone
-    runLifecycle cfg id endpoint (← workDirOf cfg (str key))
+    runLifecycle cfg id endpoint (← workDirOf cfg (str key)) warmupBudgetMs
+      (field request "abortSignal")
     let _ ← outcomeOf "saveSandboxInstance"
       [provider, key, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds"]
     queueUpsert cfg key id (field request "metadata") []
@@ -999,7 +1007,8 @@ def runHarnessCommand (call : Json) : Prog Json :=
     let payload := ordered
       [("runtime", toJson "bash"), ("code", field request "code"), ("timeout_ms", toJson (seconds * 1000)),
        ("env", ordered (spreadAll [merged, homeVars]))]
-    let response ← exec cfg (field request "microvmId") (field request "endpoint") payload
+    let response ← exec cfg (field request "microvmId") (field request "endpoint") payload warmupBudgetMs
+      (orElse (field request "sendSignal") (field request "abortSignal"))
     abortCheck request
     if field response "truncated" == toJson true then
       return ← fail "MicroVM harness command output passed the exec cap"
