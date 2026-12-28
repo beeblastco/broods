@@ -647,6 +647,33 @@ describe("prepareHarnessTurn", () => {
     },
   );
 
+  it("replaces the row of a released machine when an answer finds nothing waiting", async () => {
+    const { machine, native, options, save } = storedTurn(
+      "opencode",
+      waitingState,
+    );
+    // The open found the machine gone and started this session on a new one, under the same key.
+    native.sessionId = "fresh-session";
+    native.hasUnfinishedTurn = (): boolean => false;
+    native.stop = async () => RESUME_STATE;
+    options.turnContext.messages = [request, answer];
+
+    await expect(prepareHarnessTurn(options)).rejects.toThrow(
+      "Nothing is waiting for an answer any more.",
+    );
+    expect(save.mock.calls).toMatchObject([
+      [
+        {
+          sessionId: "fresh-session",
+          machine: "lambda:machine-key",
+          resumeState: RESUME_STATE,
+        },
+      ],
+    ]);
+    expect(machine.stop).toHaveBeenCalledTimes(1);
+    expect(machine.destroy).not.toHaveBeenCalled();
+  });
+
   it("leaves the row of another machine alone when an answer finds nothing waiting", async () => {
     const { machine, native, options, save } = storedTurn(
       "opencode",
