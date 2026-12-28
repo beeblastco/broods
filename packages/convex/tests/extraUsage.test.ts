@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import {
   chargesExtraUsage,
+  EXTRA_USAGE_EARLY_CHARGE_CENTS,
   extraCents,
   extraQuantities,
   sumCents,
@@ -57,6 +58,7 @@ test("the included amounts and the prices past them are the ones the owner set",
     storageGb: 0.05,
     egressGb: 0.06,
   });
+  expect(EXTRA_USAGE_EARLY_CHARGE_CENTS).toBe(2_500);
 });
 
 test("usage inside the included amounts is never extra", () => {
