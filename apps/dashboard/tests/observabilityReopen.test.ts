@@ -352,10 +352,63 @@ test("a live step of a listed run is taken, also when it started before the rang
   openList({ rangeMs: HOUR });
   advance(1_000);
   const { traceId } = published[0].row;
-  const step = { ...spanRow("late", 2 * HOUR), traceId: traceId };
+  const step = {
+    ...spanRow("late", 2 * HOUR),
+    traceId: traceId,
+    kind: "model",
+  };
   sockets.at(-1)!.emit({ type: "span", entry: step, seq: "2" });
   advance(100);
   expect(held.map(({ spanId }) => spanId)).toContain(step.spanId);
+});
+
+test("a step from after a chosen range is taken together with its run", () => {
+  startStage(0);
+  publishRun(2);
+  const [{ row: root }, step] = published;
+  later(MINUTE);
+  const window = { from: NOW - MINUTE, to: Date.now() };
+  step.at = window.to + 1;
+  step.row.startTimeMs = window.to + 1;
+  later(MINUTE);
+  openList({ rangeMs: HOUR, window: window });
+  advance(1_000);
+  expect(held.map(({ spanId }) => spanId)).toContain(root.spanId);
+  expect(held.map(({ spanId }) => spanId)).toContain(step.row.spanId);
+  unmount();
+  openList({ rangeMs: HOUR, window: window });
+  advance(1_000);
+  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "2");
+});
+
+test("a newest page that lost a trace can be asked for again and still pages back", () => {
+  startStage(0);
+  publishApart(120);
+  later(40 * MINUTE);
+  const [lost] = published.splice(-10, 1);
+  const view = { rangeMs: HOUR } as const;
+  openList(view);
+  const socket = sockets.at(-1)!;
+  const { onmessage } = socket;
+  socket.onmessage = ({ data }): void => {
+    const frame = JSON.parse(data) as { type: string; more?: boolean };
+    const isEnd = frame.type === "backfill" && !frame.more;
+    if (isEnd) socket.onmessage = onmessage;
+    const error = "1 trace could not be loaded from Tempo";
+    onmessage?.({
+      data: JSON.stringify(isEnd ? { ...frame, error: error } : frame),
+    });
+  };
+  advance(1_000);
+  expect(historyStatus).toBe("failed");
+  expect(hasOlder).toBe(true);
+  published.splice(-9, 0, lost);
+  act(() => loadOlder());
+  advance(2 * PAGE_MS);
+  expect(historyStatus).toBe("loaded");
+  expect(held).toContainEqual(lost.row);
+  pageBack(view);
+  expectEveryRow();
 });
 
 test("visits to a busy stage ask only for new rows and do not grow the list", () => {
