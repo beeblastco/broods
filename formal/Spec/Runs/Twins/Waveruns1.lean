@@ -574,7 +574,8 @@ private def readObservabilityStream (call : Json) : Prog Json := do
     spread (obj [("filterSubjects", subject)]) (Access.Js.entries policy)]
   let messages ← Prog.effect "consumer.consume"
   let info ← Prog.effect "consumer.info" [.bool true]
-  return obj [("messages", messages), ("cursor", field (field info "delivered") "stream_seq")]
+  return obj [("messages", messages), ("cursor", field (field info "delivered") "stream_seq"),
+    ("pending", field info "num_pending")]
 
 private def conversationReplaySnapshot (call : Json) : Prog Json := do
   let o := Twin.callArg call 0

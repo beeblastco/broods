@@ -1,4 +1,5 @@
 import { describe, expect, it, jest, mock, spyOn } from "bun:test";
+import type { ModelMessage } from "ai";
 import type { AiSdkHarnessRuntime } from "../src/harness/ai-sdk-harness/runtime.ts";
 import {
   harnessReservationKey,
@@ -13,7 +14,12 @@ import {
 import type { HarnessCheckpoint } from "../src/harness/harness-checkpoint.ts";
 import { sandboxNeighbours } from "../src/harness/sandbox/live-status.ts";
 import { SandboxGoneError } from "../src/harness/sandbox/utils.ts";
-import type { StoredHarnessSession } from "../src/harness/session.ts";
+import {
+  Session,
+  type StoredHarnessSession,
+  type TurnContextSnapshot,
+} from "../src/harness/session.ts";
+import { runtime } from "../src/shared/convex/runtime.ts";
 
 const RESUME_STATE = {
   type: "resume-session",
@@ -59,6 +65,27 @@ describe("openAiSdkHarnessSession", () => {
     });
     expect(opened.sandboxSession).toBe(machine as never);
     expect(opened.openApprovals).toEqual(["approval-1"]);
+    expect(machine.stop).not.toHaveBeenCalled();
+  });
+
+  it("touches neither the machine nor its bridge once another run owns the conversation", async () => {
+    const machine = { stop: mock(async (): Promise<void> => {}) };
+    const createSession = mock(async () => ({}));
+
+    const opened = openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
+      agent: { createSession: createSession } as never,
+      sandbox: { createSession: async () => machine } as never,
+      stored: null,
+      throwIfLost: (): never => {
+        throw new Error("lost");
+      },
+      type: "opencode",
+    });
+
+    await expect(opened).rejects.toThrow("lost");
+    expect(createSession).not.toHaveBeenCalled();
     expect(machine.stop).not.toHaveBeenCalled();
   });
 
@@ -230,6 +257,7 @@ describe("openAiSdkHarnessSession", () => {
               return {
                 sessionId: start.sessionId,
                 ...(v2 ? { runId: "run-1" } : {}),
+                hasUnfinishedTurn: (): boolean => false,
                 stop: async () => RESUME_STATE,
               };
             },
@@ -396,12 +424,12 @@ describe("harnessReservationKey", () => {
 });
 
 describe("prepareHarnessTurn", () => {
-  it("stores the input, applies steering, then loads the stored session", async () => {
+  it("stores the input, loads the stored session, then applies steering", async () => {
     const calls: string[] = [];
     const turn = await prepareHarnessTurn(turnOptions({ calls: calls }));
     await turn.dispose();
 
-    expect(calls).toEqual(["flush", "steering", "load", "createAgent"]);
+    expect(calls).toEqual(["flush", "load", "steering", "createAgent"]);
     expect(turn.machine).toBe("lambda:machine-key");
   });
 
@@ -430,6 +458,282 @@ describe("prepareHarnessTurn", () => {
       setTimer.mockRestore();
       clearTimer.mockRestore();
     }
+  });
+
+  it.each(["opencode", "codex"] as const)(
+    "keeps the machine of a stored %s conversation when the turn does not start",
+    async (type) => {
+      const { machine, options, save } = storedTurn(type);
+      const turn = await prepareHarnessTurn(options);
+      const log = spyOn(process.stdout, "write").mockReturnValue(true);
+      await turn.dispose();
+      const logged = log.mock.calls.length;
+      log.mockRestore();
+
+      expect(logged).toBe(0);
+      expect(machine.destroy).not.toHaveBeenCalled();
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+      expect(save.mock.calls.map(([row]) => row)).toMatchObject(
+        type === "opencode" ? [{ resumeState: RESUME_STATE }] : [],
+      );
+    },
+  );
+
+  it("hides no failure of the turn when the stored session cannot be parked", async () => {
+    const { machine, options } = storedTurn("opencode");
+    options.session.saveHarnessSession = async (): Promise<never> => {
+      throw new Error("stale owner");
+    };
+    const turn = await prepareHarnessTurn(options);
+    await turn.dispose();
+
+    expect(machine.destroy).not.toHaveBeenCalled();
+  });
+
+  const request = {
+    role: "assistant" as const,
+    content: [
+      {
+        type: "tool-approval-request" as const,
+        approvalId: "approval-1",
+        toolCallId: "call-1",
+      },
+    ],
+  };
+  const answer = {
+    role: "tool" as const,
+    content: [
+      {
+        type: "tool-approval-response" as const,
+        approvalId: "approval-1",
+        approved: true,
+      },
+    ],
+  };
+
+  const message = { role: "user" as const, content: "and?" };
+
+  const waitingState = {
+    ...RESUME_STATE,
+    data: { ...RESUME_STATE.data, bridge: { port: 4321 } },
+    continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
+  } as never;
+
+  it("refuses a new message while a harness-v1 approval can be answered, and still takes the answer", async () => {
+    const { native, open, options, save } = storedTurn(
+      "opencode",
+      waitingState,
+    );
+    options.turnContext.openApprovalIds = ["approval-1"];
+    options.turnContext.messages = [message];
+    await expect(prepareHarnessTurn(options)).rejects.toThrow(
+      "An approval is still waiting.",
+    );
+    expect(open).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+
+    options.turnContext.messages = [request, message, answer];
+    const turn = await prepareHarnessTurn(options);
+    turn.stopLeaseMonitor();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(native.destroy).not.toHaveBeenCalled();
+  });
+
+  it("takes a new message on another machine, where no approval waits", async () => {
+    const { native, open, options } = storedTurn("opencode", waitingState);
+    options.turnContext.openApprovalIds = ["approval-1"];
+    options.turnContext.messages = [message];
+    options.createAgent = () =>
+      ({ agent: {}, reservationKey: "other-key" }) as never;
+    native.hasUnfinishedTurn = (): boolean => false;
+
+    const turn = await prepareHarnessTurn(options);
+    turn.stopLeaseMonitor();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a cut off turn", RESUME_STATE, undefined],
+    ["an approval answered or gone from the history", waitingState, []],
+    ["an approval while another is open", waitingState, ["approval-2"]],
+  ])(
+    "ends %s at the next harness-v1 message and keeps the files",
+    async (_name, resumeState, openApprovalIds) => {
+      const { machine, native, options, save } = storedTurn(
+        "opencode",
+        resumeState,
+      );
+      options.turnContext.messages = [{ role: "user", content: "go on" }];
+      options.turnContext.openApprovalIds = openApprovalIds;
+
+      await expect(prepareHarnessTurn(options)).rejects.toThrow(
+        "The last turn was ended and cannot go on.",
+      );
+      expect(native.destroy).not.toHaveBeenCalled();
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+      expect(machine.destroy).not.toHaveBeenCalled();
+      expect(save.mock.calls.map(([row]) => row.resumeState)).toEqual([
+        RESUME_STATE,
+      ]);
+    },
+  );
+
+  it.each([
+    ["an answer starts a waiting", waitingState, [request, answer], "started"],
+    [
+      "a message meets a waiting",
+      waitingState,
+      [message],
+      "An approval is still waiting.",
+    ],
+    [
+      "a message follows an ended",
+      { ...RESUME_STATE, continueFrom: undefined },
+      [message],
+      "started",
+    ],
+  ])(
+    "takes steering in only when nothing waits: %s harness-v1 turn",
+    async (_what, resumeState, messages, outcome) => {
+      const { native, options } = storedTurn("opencode", resumeState);
+      native.hasUnfinishedTurn = (): boolean => resumeState === waitingState;
+      const steering = mock(async (): Promise<void> => {});
+      options.applySteering = steering;
+      options.turnContext.messages = messages;
+      options.turnContext.openApprovalIds = ["approval-1"];
+
+      const ended = await prepareHarnessTurn(options).then((turn): string => {
+        turn.stopLeaseMonitor();
+
+        return "started";
+      }, String);
+      expect(ended).toContain(outcome);
+      expect(steering).toHaveBeenCalledTimes(
+        resumeState === waitingState ? 0 : 1,
+      );
+    },
+  );
+
+  it.each([
+    ["the session has no unfinished turn", false, [request, answer]],
+    ["the history no longer asks for it", true, [answer]],
+  ])(
+    "says that nothing waits for a harness-v1 answer when %s",
+    async (_why, unfinished, messages) => {
+      const { machine, native, options } = storedTurn("opencode", waitingState);
+      native.hasUnfinishedTurn = (): boolean => unfinished;
+      options.turnContext.messages = messages;
+
+      await expect(prepareHarnessTurn(options)).rejects.toThrow(
+        "Nothing is waiting for an answer any more.",
+      );
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+      expect(machine.destroy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["no id", []],
+    ["an unknown id", ["unknown"]],
+    ["an unknown id beside the right one", ["approval-1", "unknown"]],
+    ["an older, answered id", ["approval-0"]],
+    [
+      "an older, answered id beside the right one",
+      ["approval-1", "approval-0"],
+    ],
+  ])(
+    "refuses an answer with %s, and still takes the right one after it",
+    async (_what, ids) => {
+      const history: ModelMessage[] = [
+        message,
+        asks("0"),
+        answers(["approval-0"]),
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "call-0",
+              toolName: "bash",
+              output: { type: "text", value: "done" },
+            },
+          ],
+        },
+        asks("1"),
+      ];
+      const { native, options } = storedTurn("opencode", waitingState);
+
+      history.push(answers(ids));
+      options.turnContext = await turnContextOf(history);
+      await expect(prepareHarnessTurn(options)).rejects.toThrow(
+        "Your answer does not match the approval that is waiting.",
+      );
+      expect(native.destroy).not.toHaveBeenCalled();
+
+      history.push(answers(["approval-1"]));
+      options.turnContext = await turnContextOf(history);
+      const turn = await prepareHarnessTurn(options);
+      turn.stopLeaseMonitor();
+    },
+  );
+
+  it("replaces the row of a released machine when an answer finds nothing waiting", async () => {
+    const { machine, native, options, save } = storedTurn(
+      "opencode",
+      waitingState,
+    );
+    // The open found the machine gone and started this session on a new one, under the same key.
+    native.sessionId = "fresh-session";
+    native.hasUnfinishedTurn = (): boolean => false;
+    native.stop = mock(async () => RESUME_STATE);
+    options.turnContext.messages = [request, answer];
+
+    await expect(prepareHarnessTurn(options)).rejects.toThrow(
+      "Nothing is waiting for an answer any more.",
+    );
+    expect(save.mock.calls).toMatchObject([
+      [
+        {
+          sessionId: "fresh-session",
+          machine: "lambda:machine-key",
+          resumeState: RESUME_STATE,
+        },
+      ],
+    ]);
+    expect(machine.stop).toHaveBeenCalledTimes(1);
+    expect(machine.destroy).not.toHaveBeenCalled();
+  });
+
+  it("leaves the row of another machine alone when an answer finds nothing waiting", async () => {
+    const { machine, native, options, save } = storedTurn(
+      "opencode",
+      waitingState,
+    );
+    options.createAgent = () =>
+      ({ agent: {}, reservationKey: "other-key" }) as never;
+    native.hasUnfinishedTurn = (): boolean => false;
+    options.turnContext.messages = [request, answer];
+
+    await expect(prepareHarnessTurn(options)).rejects.toThrow(
+      "Nothing is waiting for an answer any more.",
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(native.destroy).toHaveBeenCalledTimes(1);
+    expect(machine.stop).toHaveBeenCalledTimes(1);
+    expect(machine.destroy).not.toHaveBeenCalled();
+  });
+
+  it("leaves a cut off turn alone when the run no longer owns the conversation", async () => {
+    const { machine, native, options } = storedTurn("opencode");
+    options.turnContext.messages = [{ role: "user", content: "go on" }];
+    options.session.saveHarnessSession = async (): Promise<never> => {
+      throw new Error("stale owner");
+    };
+
+    await expect(prepareHarnessTurn(options)).rejects.toThrow("stale owner");
+    expect(native.detach).toHaveBeenCalledTimes(1);
+    expect(native.destroy).not.toHaveBeenCalled();
+    expect(machine.stop).not.toHaveBeenCalled();
   });
 
   it("renews the lease while the session is still opening", async () => {
@@ -464,10 +768,15 @@ describe("prepareHarnessTurn", () => {
       const turn = await prepareHarnessTurn(
         turnOptions({
           abortController: abortController,
-          openSession: async (): Promise<OpenedHarnessSession> => {
+          openSession: async ({
+            throwIfLost,
+          }): Promise<OpenedHarnessSession> => {
+            expect(throwIfLost).not.toThrow();
             jest.advanceTimersByTime(1_500);
             await Promise.resolve();
             abortedDuringOpen = abortController.signal.aborted;
+            // A stop is no other run: the machine still has to be opened and stopped.
+            expect(throwIfLost).not.toThrow();
 
             return openedSession();
           },
@@ -482,6 +791,27 @@ describe("prepareHarnessTurn", () => {
         "message",
         "stopped",
       );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("tells the open that another run took the conversation", async () => {
+    jest.useFakeTimers();
+    try {
+      const turn = prepareHarnessTurn(
+        turnOptions({
+          openSession: async ({ throwIfLost }): Promise<never> => {
+            jest.advanceTimersByTime(1_500);
+            await Promise.resolve();
+            throwIfLost?.();
+            throw new Error("went on");
+          },
+          renew: async (): Promise<"stale"> => "stale",
+        }),
+      );
+
+      await expect(turn).rejects.toThrow("Conversation ownership changed");
     } finally {
       jest.useRealTimers();
     }
@@ -554,6 +884,114 @@ describe("prepareHarnessTurn", () => {
     } as never;
   }
 
+  function asks(id: string): ModelMessage {
+    return {
+      role: "assistant",
+      content: [
+        {
+          type: "tool-call",
+          toolCallId: `call-${id}`,
+          toolName: "bash",
+          input: {},
+        },
+        {
+          type: "tool-approval-request",
+          approvalId: `approval-${id}`,
+          toolCallId: `call-${id}`,
+        },
+      ],
+    };
+  }
+
+  function answers(ids: string[]): ModelMessage {
+    return {
+      role: "tool",
+      content: ids.map((id) => ({
+        type: "tool-approval-response",
+        approvalId: id,
+        approved: true,
+      })),
+    };
+  }
+
+  // What core itself makes of a stored history.
+  async function turnContextOf(
+    history: ModelMessage[],
+  ): Promise<TurnContextSnapshot> {
+    const page = history.map((row, index) => ({
+      cursor: new Date(Date.now() - 60_000 + index).toISOString(),
+      event: { version: 1, sourceEventId: "event", message: row },
+    }));
+    const query = spyOn(runtime, "query").mockImplementation((async (
+      name: string,
+    ) =>
+      name === "listConversationEvents"
+        ? { page: page, isDone: true, continueCursor: null }
+        : null) as typeof runtime.query);
+    try {
+      return await new Session({
+        eventId: "event",
+        conversationKey: "conversation",
+        accountId: "acct",
+        agentId: "agent",
+        agentConfig: {
+          harness: { type: "opencode" },
+          skills: { enabled: false },
+        },
+        delivery: { kind: "async" },
+      }).createTurnContext();
+    } finally {
+      query.mockRestore();
+    }
+  }
+
+  // A turn of a conversation whose stored session has an unfinished turn.
+  function storedTurn(
+    type: "codex" | "deepagents" | "opencode",
+    resumeState: StoredHarnessSession["resumeState"] = RESUME_STATE,
+  ) {
+    const native = {
+      sessionId: "native-session",
+      ...(type === "codex" ? { runId: "run-1" } : {}),
+      destroy: mock(async (): Promise<void> => {}),
+      detach: mock(async () => resumeState),
+      hasUnfinishedTurn: (): boolean => true,
+      stop: mock(async () => resumeState),
+    };
+    const machine = {
+      destroy: mock(async (): Promise<void> => {}),
+      stop: mock(async (): Promise<void> => {}),
+    };
+    const open = mock(
+      async (): Promise<OpenedHarnessSession> =>
+        ({
+          nativeSession: native,
+          openApprovals: [],
+          sandboxSession: machine,
+        }) as never,
+    );
+    const save = mock(async (_row: StoredHarnessSession): Promise<void> => {});
+    const options = turnOptions({
+      agentConfig: { harness: { type: type } } as never,
+      openSession: open,
+    });
+    options.session.loadHarnessSession = async () => ({
+      harnessType: type,
+      sessionId: "native-session",
+      resumeState: resumeState,
+      machine: "lambda:machine-key",
+    });
+    options.session.saveHarnessSession = save;
+
+    return {
+      machine: machine,
+      native: native,
+      open: open,
+      options: options,
+      save: save,
+    };
+  }
+
   function turnOptions(
     overrides: Partial<PrepareHarnessTurnOptions> & {
       calls?: string[];
@@ -609,7 +1047,7 @@ describe("prepareHarnessTurn", () => {
       } as never,
       stopMessage: "stopped",
       tools: {},
-      turnContext: { system: [] } as never,
+      turnContext: { messages: [], system: [] } as never,
       ...options,
     };
   }
@@ -624,6 +1062,7 @@ describe("parkAiSdkHarnessSession", () => {
     const native = {
       sessionId: "native-session",
       destroy: mock(async (): Promise<void> => {}),
+      hasUnfinishedTurn: (): boolean => false,
       stop: mock(overrides.stop ?? (async () => RESUME_STATE)),
     };
     const machine = {
@@ -688,27 +1127,36 @@ describe("parkAiSdkHarnessSession", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("drops the answered approval from the row when the save fails, so the next message is taken", async () => {
-    const row = {
-      harnessType: "deepagents",
-      sessionId: "native-session",
-      machine: "workdir:machine",
-    };
-    const { save, park } = parked({
-      load: async () => ({
-        ...row,
-        resumeState: {
-          ...RESUME_STATE,
-          continueFrom: { ...RESUME_STATE, type: "continue-turn" },
-        },
-      }),
+  const ended = {
+    harnessType: "deepagents",
+    sessionId: "native-session",
+    machine: "workdir:machine",
+    resumeState: {
+      ...RESUME_STATE,
+      data: { ...RESUME_STATE.data, bridge: { port: 4321 } },
+      continueFrom: { ...RESUME_STATE, type: "continue-turn" },
+    },
+  };
+
+  it.each([
+    ["drops the ended turn from the row", ended, false, true],
+    ["keeps a turn that still waits", ended, true, false],
+    ["leaves another session", { ...ended, sessionId: "other" }, false, false],
+    ["leaves another machine", { ...ended, machine: "other" }, false, false],
+  ])("%s when the save fails", async (_what, row, unfinished, dropped) => {
+    const { native, save, park } = parked({
+      load: async () => row,
       stop: async (): Promise<never> => {
+        native.hasUnfinishedTurn = (): boolean => true;
         throw new Error("not saved");
       },
     });
+    native.hasUnfinishedTurn = (): boolean => unfinished;
 
     await expect(park({ type: "deepagents" })).rejects.toThrow("not saved");
-    expect(save.mock.calls).toEqual([[{ ...row, resumeState: RESUME_STATE }]]);
+    expect(save.mock.calls).toEqual(
+      dropped ? [[{ ...ended, resumeState: RESUME_STATE }]] : [],
+    );
   });
 
   it("keeps a parked machine when the owner-fenced save is refused", async () => {
@@ -757,6 +1205,31 @@ describe("parkAiSdkHarnessSession on harness-v2", () => {
       expect(stop).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe("streamHarnessTurn on harness-v1", () => {
+  it.each([
+    [
+      "HarnessAgent cannot continue turn because tool 'crm__find' is no longer available.",
+      "A tool this conversation was using is not available.",
+    ],
+    ["bridge down", "bridge down"],
+  ])("names a way out only for a missing tool: %s", async (thrown, shown) => {
+    const streamed = streamHarnessTurn({
+      abortSignal: new AbortController().signal,
+      agent: {
+        stream: async (): Promise<never> => {
+          throw new Error(thrown);
+        },
+      } as never,
+      approvalAnswers: [],
+      messages: [],
+      nativeSession: {} as never,
+      openApprovals: [],
+    });
+
+    await expect(streamed).rejects.toThrow(shown);
+  });
 });
 
 describe("streamHarnessTurn on harness-v2", () => {

@@ -360,6 +360,8 @@ private def startHarnessSession (call : Json) : Prog Json := do
   let start := Twin.callArg call 2
   let sandbox ← Prog.effect "openSandbox" [obj [("sessionId", field start "sessionId"),
     ("abortSignal", field options "abortSignal")]]
+  if truth (field options "throwIfLost") then
+    let _ ← Prog.effect "options.throwIfLost"
   let outcome ← Prog.attempt "options.agent.createSession"
     [merge start (obj [("sandboxSession", sandbox), ("abortSignal", field options "abortSignal")])]
   match outcome with
@@ -462,7 +464,8 @@ private def assertSafeGitHubSegment (call : Json) : Prog Json := do
 private def destroyHarnessSession (call : Json) : Prog Json := do
   if undef (field (field (Twin.callArg call 0) "nativeSession") "runId") then
     let _ ← Prog.attempt "session.nativeSession.destroy"
-  let _ ← Prog.attempt "session.sandboxSession.destroy"
+  let _ ← Prog.attempt
+    (if truth (Twin.callArg call 1) then "sandboxSession.stop" else "sandboxSession.destroy")
   pure Twin.undefinedJson
 
 private def requireHarnessSandbox (call : Json) : Prog Json := do
@@ -1346,12 +1349,13 @@ private def listSkillSourceFiles (call : Json) : Prog Json := do
   return .arr (← sortBundleFiles files).toArray
 
 private def forgetEndedTurn (call : Json) : Prog Json := do
+  let ended := Twin.callArg call 1
   let stored ← Prog.effect "session.loadHarnessSession"
-  let resumeState := field stored "resumeState"
-  if !truth (field resumeState "continueFrom") then return Twin.undefinedJson
-  let ended := Json.mkObj ((fields resumeState).filter (·.1 != "continueFrom"))
-  let _ ← Prog.effect "session.saveHarnessSession"
-    [merge stored (Json.mkObj [("resumeState", ended)])]
+  if truth (field (field stored "resumeState") "continueFrom") &&
+      field stored "sessionId" == field ended "sessionId" &&
+      field stored "machine" == field ended "machine" then
+    let kept ← Prog.effect "withoutTurn" [stored]
+    let _ ← Prog.effect "session.saveHarnessSession" [kept]
   return Twin.undefinedJson
 
 private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
@@ -1369,9 +1373,11 @@ private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
       [obj (bound ++ [("checkpoint",
         obj [("openApprovals", field opts "openApprovals"), ("state", state)])])]
     return Twin.undefinedJson
+  let unfinished ← Prog.effect "nativeSession.hasUnfinishedTurn"
   let stopped ← Prog.attempt "nativeSession .stop"
   if let .threw _ _ := stopped then
-    let _ ← Prog.attempt "forgetEndedTurn" [field opts "broodsSession"]
+    if !truth unfinished then
+      let _ ← Prog.attempt "forgetEndedTurn" [field opts "broodsSession", obj bound]
   match ← Prog.attempt "sandboxSession.stop" with
   | .threw error true => (.fail error : Prog Unit)
   | _ => pure ()
@@ -1533,11 +1539,12 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
     Prog.throwError "Error" s!"Conversation is already bound to the {str (field stored "harnessType")} harness; clear it before switching to {str kind}"
   let sandbox := field opts "sandbox"
   let create := field sandbox "createSession"
-  let id ← Prog.effect "crypto.randomUUID"
-  let fresh := Prog.effect "startHarnessSession" [opts, create, obj [("sessionId", id)]]
   let parking ← Prog.effect "harnessSessionParking" [kind]
   let resumeFrom := if parking == toJson "checkpoint"
     then field (field stored "checkpoint") "state" else field stored "resumeState"
+  let id ← if hasStored && resumeFrom == Json.null
+    then pure (field stored "sessionId") else Prog.effect "crypto.randomUUID"
+  let fresh := Prog.effect "startHarnessSession" [opts, create, obj [("sessionId", id)]]
   if !hasStored || !truth resumeFrom then
     return ← fresh
   let resume := field sandbox "resumeSession"

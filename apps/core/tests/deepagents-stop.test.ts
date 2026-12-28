@@ -76,6 +76,33 @@ describe("a Deep Agents bridge it started", () => {
     expect(got).toEqual(["start", "abort", "stop"]);
   });
 
+  it.each([
+    [0, undefined],
+    [1, "was not saved: the bridge ended with 1"],
+  ])(
+    "tells by its exit with %p whether it saved when the connection drops first",
+    async (exitCode, message) => {
+      await using bridge = standInBridge((socket, type, server) => {
+        if (type !== "stop") return;
+        void server.stop(true);
+        socket.terminate();
+        process.exit(exitCode);
+      });
+      const process = bridgeProcess(() => {});
+      const session = await startSession(
+        {},
+        { spawn: process.spawn, getPortEndpoint: endpointOf(bridge.port) },
+      );
+      const failure = await session.doStop().then(
+        () => undefined,
+        (error: Error) => error.message,
+      );
+
+      if (message) expect(failure).toContain(message);
+      else expect(failure).toBeUndefined();
+    },
+  );
+
   it("counts as saved when the look at its exit fails after that", async () => {
     await using bridge = standInBridge((socket, type) => {
       if (type === "stop")
@@ -117,7 +144,7 @@ describe("a Deep Agents bridge it started", () => {
           spawn: async () => {
             const process = await HarnessShellProcess.start({
               executor: { exec: shell },
-              command: `(sleep 1; touch finished) & echo '{"type":"bridge-ready","port":4321}'; until [ -e saved ]; do sleep 0.01; done`,
+              command: `until_there() { for i in $(seq 500); do [ -e $1 ] && return; sleep 0.01; done; false; }; (until_there stopped && touch finished) & echo '{"type":"bridge-ready","port":4321}'; until_there saved`,
               workingDirectory: dir,
             });
             const kill = process.kill.bind(process);
@@ -140,7 +167,8 @@ describe("a Deep Agents bridge it started", () => {
       if (isStopped) run.abort(new Error("stopped by the user"));
       await Promise.allSettled([turn.done]);
       await session.doStop();
-      await Bun.sleep(1_200);
+      await Bun.write(`${dir}/stopped`, "");
+      await Bun.sleep(300);
 
       expect(await Bun.file(`${dir}/finished`).exists()).toBe(!isStopped);
       expect(savedAtKill).toBe(true);
@@ -179,7 +207,7 @@ type DeepAgents = ReturnType<typeof createDeepAgents>;
 
 // A bridge's process: ready at once, and killed when its launch signal fires, as a driver does it.
 function bridgeProcess(onKill: () => void): {
-  exit: () => void;
+  exit: (exitCode?: number) => void;
   spawn: (options: { abortSignal?: AbortSignal }) => Promise<object>;
 } {
   const ended = Promise.withResolvers<{ exitCode: number }>();
@@ -189,7 +217,7 @@ function bridgeProcess(onKill: () => void): {
   };
 
   return {
-    exit: (): void => ended.resolve({ exitCode: 0 }),
+    exit: (exitCode = 0): void => ended.resolve({ exitCode: exitCode }),
     spawn: async ({ abortSignal }) => {
       abortSignal?.addEventListener("abort", kill);
 
