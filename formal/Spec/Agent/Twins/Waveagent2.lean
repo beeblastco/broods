@@ -545,7 +545,8 @@ private def float (value : Json) : Float :=
   (value.getNum?.toOption.map (·.toFloat)).getD 0
 
 private def budgetExhausted (status : Json) : Bool :=
-  truthy (field status "enforced") && float (field status "usedPercent") >= 100
+  truthy (field status "enforced") && float (field status "usedPercent") >= 100 &&
+    field status "extraUsage" != toJson "on"
 
 private def admitRun (call : Json) : Prog Json := do
   let account := Twin.callArg call 0
@@ -605,10 +606,14 @@ private def claimWarning (call : Json) : Prog Json := do
   if !claimed then return Json.null
   let reached ← Prog.effect "capsReached" [field status "shares", toJson (80 : Nat)]
   let plan := str (field status "plan")
+  let runsOn : Option String :=
+    if field status "extraUsage" == toJson "on"
+    then some "Agents keep running past it, and Billing shows what extra usage costs."
+    else none
   if truthy (field reached "storage") then
     let limit ← Prog.effect "storageLimit" [marked]
-    return toJson s!"This account has used 80% of its storage limit of {str limit} on the {plan} plan. Runs stop when it is full."
-  return toJson s!"This account has used 80% of one of its monthly resource caps on the {plan} plan. Runs stop when a cap is reached."
+    return toJson s!"This account has used 80% of its storage limit of {str limit} on the {plan} plan. {runsOn.getD "Runs stop when it is full."}"
+  return toJson s!"This account has used 80% of one of its monthly resource caps on the {plan} plan. {runsOn.getD "Runs stop when a cap is reached."}"
 
 private def usageMapEntries (map : Json) : List (Json × Json) :=
   (items (field map "$map")).map fun pair => (Twin.arg pair 0, Twin.arg pair 1)

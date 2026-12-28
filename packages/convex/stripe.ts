@@ -136,6 +136,26 @@ export const addSeat = action({
   },
 });
 
+// Stripe's own page for the owner's oldest unpaid extra usage invoice, where any card pays it.
+export const extraUsageInvoiceUrl = action({
+  args: {},
+  returns: v.object({ url: v.string() }),
+  handler: async (ctx): Promise<{ url: string }> => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) throw new Error("Not authenticated");
+    const invoiceId: string | null = await ctx.runQuery(
+      internal.extraUsageBilling.oldestUnpaid,
+      { ownerAuthId: authUser.id },
+    );
+    if (!invoiceId) throw new Error("No extra usage invoice is unpaid");
+    const { hosted_invoice_url: url } =
+      await stripeApi().invoices.retrieve(invoiceId);
+    if (!url) throw new Error("Stripe has no page for this invoice");
+
+    return { url: url };
+  },
+});
+
 export const createPortalSession = action({
   args: { returnUrl: v.string() },
   returns: v.object({ url: v.string() }),

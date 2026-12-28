@@ -3,12 +3,13 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { type ExtraUsageState, extraUsageState } from "./extraUsage";
 import {
   accountOrg,
   BUDGET_WARNING_RATIO,
   type BudgetLevel,
   budgetLevel,
-  isManagedService,
+  limitsApply,
   PLAN_LIMITS,
   type Plan,
   type ResourceCaps,
@@ -16,22 +17,15 @@ import {
 import {
   DAYS_PER_MONTH,
   EMPTY_USAGE,
-  HOSTED_MCP_MEMORY_GB,
   meterCostByCategoryEur,
+  meterDay,
+  meterHours,
+  meterMonth,
   MICROVM_BASELINE,
-  UNIT_RATES_EUR,
   type UsageQuantities,
 } from "./pricing";
 import { sandboxIdleMs } from "./sandboxIdle";
 import { workspaceSandboxLimits } from "./sandboxRules";
-
-// Hours are cost over one default-size hour: a bigger sandbox, a resume or a snapshot use more.
-const SANDBOX_HOUR_EUR =
-  3600 *
-  (MICROVM_BASELINE.vcpu * UNIT_RATES_EUR.sandboxVcpuSeconds +
-    MICROVM_BASELINE.memoryGb * UNIT_RATES_EUR.sandboxGbSeconds);
-const HOSTED_MCP_HOUR_EUR =
-  3600 * HOSTED_MCP_MEMORY_GB * UNIT_RATES_EUR.hostedMcpGbSeconds;
 
 const MONTH_SECONDS = DAYS_PER_MONTH * 24 * 60 * 60;
 // core's MAX_MICROVM_DURATION_SECONDS: gone 8 h after last use, whatever its row says.
@@ -53,6 +47,7 @@ const BILLED_STATUSES: ReadonlySet<Doc<"sandboxInstances">["status"]> = new Set(
 
 export interface BudgetStatus {
   enforced: boolean;
+  extraUsage: ExtraUsageState;
   plan: Plan;
   month: string;
   usedPercent: number;
@@ -363,7 +358,7 @@ export async function budgetUsage(
       ? await latestStorageGb(ctx, accountId, month, meter)
       : (meter?.storageGb ?? null),
   );
-  const enforced = limitsApply(org);
+  const enforced = limitsApply(org?.ownerAuthId);
   const caps = PLAN_LIMITS[plan].caps;
   const orgShares = enforced ? capShares(totals, caps) : costShares(usage);
   // An account no org owns is its own pool.
@@ -437,14 +432,6 @@ export async function claimBudgetWarning(
   await ctx.db.patch(rowId, { warnedAt: now });
 
   return true;
-}
-
-export function meterDay(now: number): string {
-  return new Date(now).toISOString().slice(0, 10);
-}
-
-export function meterMonth(now: number): string {
-  return new Date(now).toISOString().slice(0, 7);
 }
 
 export function ephemeralSandboxMaxMs(
@@ -626,6 +613,7 @@ async function addPoolUsage(
     await ctx.db.patch(pool._id, {
       ...withUsage(pool, usage),
       ...storage,
+      ...proUsageOf(org, pool.proUsage, usage),
       updatedAt: now,
     });
 
@@ -638,16 +626,9 @@ async function addPoolUsage(
     month: month,
     ...owned.usage,
     ...(owned.storageGb === null ? {} : { storageGb: owned.storageGb }),
+    ...proUsageOf(org, undefined, usage),
     updatedAt: now,
   });
-}
-
-// `BROODS_UNLIMITED_OWNERS` lists owner auth ids, comma separated: our own developers.
-function limitsApply(org: Doc<"orgs"> | null): boolean {
-  if (!isManagedService()) return false;
-  const unlimited = process.env.BROODS_UNLIMITED_OWNERS?.split(",") ?? [];
-
-  return !unlimited.some((owner) => owner.trim() === org?.ownerAuthId);
 }
 
 async function readBudget(
@@ -666,7 +647,8 @@ async function readBudget(
 
   return {
     status: {
-      enforced: limitsApply(org),
+      enforced: limitsApply(org?.ownerAuthId),
+      extraUsage: await extraUsageState(ctx, org),
       plan: plan,
       month: month,
       usedPercent: closestShare(shares),
@@ -786,11 +768,8 @@ export function toAmounts(
   usage: UsageQuantities,
   storageGb: number | null,
 ): UsageAmounts {
-  const costs = meterCostByCategoryEur(usage);
-
   return {
-    sandboxHours: costs.sandboxes / SANDBOX_HOUR_EUR,
-    hostedMcpHours: costs.hostedMcp / HOSTED_MCP_HOUR_EUR,
+    ...meterHours(usage),
     storageGb: storageGb,
     egressGb: usage.egressGb,
     ingressGb: usage.ingressGb,
@@ -830,11 +809,29 @@ function toPercent(part: number, base: number): number {
   return base > 0 ? Math.round((part / base) * 1000) / 10 : 0;
 }
 
+// A write made while the owner is on Pro, and not listed as unlimited, also counts in the
+// pool's Pro-time usage. Only that usage can be billed.
+function proUsageOf(
+  org: Doc<"orgs">,
+  before: UsageQuantities | undefined,
+  usage: Partial<UsageQuantities>,
+): { proUsage?: UsageQuantities } {
+  return org.plan === "pro" && limitsApply(org.ownerAuthId)
+    ? { proUsage: addQuantities({ ...EMPTY_USAGE, ...before }, usage) }
+    : {};
+}
+
 function withUsage(
   row: MeterRow | null,
   usage: Partial<UsageQuantities>,
 ): UsageQuantities {
-  const totals = pickUsage(row);
+  return addQuantities(pickUsage(row), usage);
+}
+
+function addQuantities(
+  totals: UsageQuantities,
+  usage: Partial<UsageQuantities>,
+): UsageQuantities {
   for (const key of Object.keys(usage) as (keyof UsageQuantities)[]) {
     totals[key] += usage[key] ?? 0;
   }

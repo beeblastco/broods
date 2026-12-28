@@ -89,3 +89,11 @@ export async function accountOrg(
 export function isManagedService(): boolean {
   return process.env.BROODS_MANAGED_SERVICE === "true";
 }
+
+// `BROODS_UNLIMITED_OWNERS` lists owner auth ids, comma separated: our own developers.
+export function limitsApply(ownerAuthId: string | undefined): boolean {
+  if (!isManagedService()) return false;
+  const unlimited = process.env.BROODS_UNLIMITED_OWNERS?.split(",") ?? [];
+
+  return !unlimited.some((owner) => owner.trim() === ownerAuthId);
+}

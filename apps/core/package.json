@@ -64,6 +64,7 @@
     "@chat-adapter/discord": "^4.44.0",
     "@chat-adapter/gchat": "^4.44.0",
     "@chat-adapter/github": "^4.44.0",
+    "@chat-adapter/gmail": "4.44.0",
     "@chat-adapter/instagram": "4.44.0",
     "@chat-adapter/linear": "4.44.0",
     "@chat-adapter/messenger": "4.44.0",

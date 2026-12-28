@@ -3,6 +3,7 @@ import { components, internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { ClientError } from "./clientError";
+import { openLastCharges } from "./extraUsageCharges";
 import { syncInvited, userByAuthId } from "./ownership/org";
 import { isManagedService, PLAN_LIMITS, type Plan } from "./planLimits";
 
@@ -207,7 +208,10 @@ export async function syncUserPlan(
   );
   const plan = planOf(subs);
   const user = await userByAuthId(ctx, authId);
-  if (user && user.plan !== plan) await ctx.db.patch(user._id, { plan: plan });
+  if (user && user.plan !== plan) {
+    await ctx.db.patch(user._id, { plan: plan });
+    if (plan === "free") await openLastCharges(ctx, authId, Date.now());
+  }
   const owned = await ctx.db
     .query("orgs")
     .withIndex("by_ownerAuthId", (q) => q.eq("ownerAuthId", authId))

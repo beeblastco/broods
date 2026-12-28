@@ -282,7 +282,7 @@ These rules are checked when you save and again whenever the storage is used, so
 
 ## Files and sharing
 
-The dashboard Files tab lists, previews, uploads, renames and deletes the same files the agent mounts. Selecting a file previews it below the tree, and Enter keeps it open as a tab so several files can be reviewed side by side. Uploads and previews are capped at 512 KiB per file; agents can write larger files through the mount, and those offer Download instead of a preview.
+The dashboard Files tab lists, previews, uploads, renames and deletes the same files the agent mounts. Selecting a file previews it below the tree, and Enter keeps it open as a tab so several files can be reviewed side by side. Uploads and previews are capped at 512 KiB per file; agents can write larger files through the mount, and those offer Download instead of a preview. A rename is refused when the new name is taken, and the message names what is in the way. If the file there is an exact copy (same content, type, encoding and mode), the rename keeps that one and deletes the original, unless the storage sends no ETags.
 
 To hand a file to a person, mint a download link:
 

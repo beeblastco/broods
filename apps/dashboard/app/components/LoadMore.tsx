@@ -15,6 +15,7 @@ export function LoadMore({
   failed = false,
   loading = false,
   label,
+  note,
   onLoad,
 }: {
   more: boolean;
@@ -22,6 +23,8 @@ export function LoadMore({
   failed?: boolean;
   loading?: boolean;
   label: string;
+  /** Why the list ends here, in place of the label. */
+  note?: string;
   onLoad: () => void;
 }): React.JSX.Element | null {
   const watchEnd = useCallback(
@@ -61,7 +64,7 @@ export function LoadMore({
           Retry
         </Button>
       ) : (
-        <output>{(canLoad || loading) && label}</output>
+        <output>{note ?? ((canLoad || loading) && label)}</output>
       )}
     </div>
   );

@@ -19,6 +19,7 @@ import {
   sessionHttpHandle as cliStageSessionHttp,
 } from "./cli/stages";
 import { handle as configHttp } from "./config/http";
+import { applyInvoiceEvent } from "./extraUsageBilling";
 import { cli as githubCli, webhook as githubWebhook } from "./github";
 import { methodNotAllowed } from "./model/httpJson";
 import { resolveRequestId, withRequestId } from "./model/requestId";
@@ -168,6 +169,7 @@ async function handleStripeWebhook(
 
   // Every branch is idempotent, so redeliveries need no record of handled event ids.
   try {
+    await applyInvoiceEvent(ctx, event);
     // A checkout also sends customer.subscription.created, so it needs no case of its own.
     if (
       event.type === "customer.subscription.created" ||

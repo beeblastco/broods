@@ -134,8 +134,13 @@ export default {
           await readBounded(request.body, { remaining: MAX_REQUEST_BYTES }),
         ),
       );
-    } catch {
-      return new Response("invalid or oversized MCP batch", { status: 400 });
+    } catch (error) {
+      // A JSON parse error quotes the body, which can hold a tenant's token.
+      const why = error instanceof SyntaxError ? "not valid JSON" : error;
+
+      return new Response(boundedMessage("invalid MCP batch", why), {
+        status: 400,
+      });
     }
     const bundleOrigin = new URL(env.BUNDLE_ORIGIN);
     if (new URL(batch.bundleUrl).origin !== bundleOrigin.origin) {

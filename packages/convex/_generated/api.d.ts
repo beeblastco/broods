@@ -206,6 +206,42 @@ export declare const api: {
   };
   account: {
     budget: {
+      extraUsageForActiveOrg: FunctionReference<
+        "query",
+        "public",
+        { month?: string },
+        {
+          cents: {
+            egressGb: number;
+            hostedMcpHours: number;
+            sandboxHours: number;
+            storageGb: number;
+          };
+          charged: boolean;
+          charges: Array<{
+            cents: number;
+            day: string;
+            status: "pending" | "invoiced" | "paid" | "failed" | "void";
+          }>;
+          closesOn: string;
+          earlyChargeCents: number;
+          firstMonth: string | null;
+          quantities: {
+            egressGb: number;
+            hostedMcpHours: number;
+            sandboxHours: number;
+            storageGb: number;
+          };
+          ratesEur: {
+            egressGb: number;
+            hostedMcpHours: number;
+            sandboxHours: number;
+            storageGb: number;
+          };
+          state: "off" | "on" | "paused";
+          unpaid: Array<{ cents: number; month: string }>;
+        } | null
+      >;
       getForActiveOrg: FunctionReference<
         "query",
         "public",
@@ -2524,6 +2560,12 @@ export declare const api: {
       { returnUrl: string },
       { url: string }
     >;
+    extraUsageInvoiceUrl: FunctionReference<
+      "action",
+      "public",
+      {},
+      { url: string }
+    >;
     getBillingInfo: FunctionReference<
       "query",
       "public",
@@ -2987,8 +3029,15 @@ export declare const internal: {
         { accountId: Id<"accounts">; project: string; stage: string },
         {
           enforced: boolean;
+          extraUsage: {
+            billedEur: number;
+            soFarEur: number;
+            state: "off" | "on" | "paused";
+          };
           limits: Array<{
             cap: number | null;
+            extraEur: number;
+            extraRateEur: number | null;
             forecast: number | null;
             resource:
               "sandboxHours" | "hostedMcpHours" | "storageGb" | "egressGb";
@@ -3019,6 +3068,7 @@ export declare const internal: {
         { accountId: string },
         {
           enforced: boolean;
+          extraUsage: "off" | "on" | "paused";
           month: string;
           plan: "free" | "pro";
           runsPerMinute: number;
@@ -6347,6 +6397,39 @@ export declare const internal: {
         null
       >;
     };
+    gmail: {
+      renewAll: FunctionReference<"action", "internal", {}, null>;
+      target: FunctionReference<
+        "query",
+        "internal",
+        { rowId: Id<"channelEndpoints"> },
+        {
+          clientId: string;
+          clientSecret: string;
+          mailbox: string;
+          refreshToken: string;
+          topicName: string;
+        } | null
+      >;
+      targets: FunctionReference<
+        "query",
+        "internal",
+        {},
+        Array<{
+          clientId: string;
+          clientSecret: string;
+          mailbox: string;
+          refreshToken: string;
+          topicName: string;
+        }>
+      >;
+      watch: FunctionReference<
+        "action",
+        "internal",
+        { attempt?: number; rowId: Id<"channelEndpoints"> },
+        null
+      >;
+    };
     records: {
       create: FunctionReference<
         "mutation",
@@ -7318,6 +7401,78 @@ export declare const internal: {
       { keyId: Id<"deployKeys">; usedAt: number },
       null
     >;
+  };
+  extraUsageBilling: {
+    applyInvoice: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        chargeId: string;
+        outcome: "paid" | "failed" | "void";
+        stripeInvoiceId: string;
+      },
+      null
+    >;
+    claimCharge: FunctionReference<
+      "mutation",
+      "internal",
+      { chargeId: Id<"extraUsageCharges"> },
+      null | {
+        cents: {
+          egressGb: number;
+          hostedMcpHours: number;
+          sandboxHours: number;
+          storageGb: number;
+        };
+        createdAt: number;
+        month: string;
+        stripeCustomerId: string | null;
+        stripeSubscriptionId: string | null;
+      }
+    >;
+    dueOwners: FunctionReference<
+      "query",
+      "internal",
+      { cursor: string | null; minimumCents: number; month: string },
+      { cursor: string; done: boolean; owners: Array<string> }
+    >;
+    markInvoiced: FunctionReference<
+      "mutation",
+      "internal",
+      { chargeId: Id<"extraUsageCharges">; stripeInvoiceId: string },
+      null
+    >;
+    markVoid: FunctionReference<
+      "mutation",
+      "internal",
+      { chargeId: Id<"extraUsageCharges"> },
+      null
+    >;
+    oldestUnpaid: FunctionReference<
+      "query",
+      "internal",
+      { ownerAuthId: string },
+      null | string
+    >;
+    open: FunctionReference<
+      "mutation",
+      "internal",
+      { minimumCents: number; month: string; ownerAuthId: string },
+      null | Id<"extraUsageCharges">
+    >;
+    send: FunctionReference<
+      "action",
+      "internal",
+      { chargeId: Id<"extraUsageCharges"> },
+      null
+    >;
+    stalePending: FunctionReference<
+      "query",
+      "internal",
+      { before: number },
+      Array<Id<"extraUsageCharges">>
+    >;
+    sweep: FunctionReference<"action", "internal", {}, null>;
   };
   github: {
     beginFor: FunctionReference<

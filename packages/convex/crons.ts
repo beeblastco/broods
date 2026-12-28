@@ -142,5 +142,20 @@ crons.interval(
   internal.modelPrices.crawl.run,
   {},
 );
+// Hourly, so unbilled extra usage is collected soon after it reaches the early charge amount.
+crons.interval(
+  "bill extra usage",
+  { hours: 1 },
+  internal.extraUsageBilling.sweep,
+  {},
+);
+
+// A Gmail watch lapses after seven days; renewing daily leaves room for misses.
+crons.interval(
+  "renew gmail watches",
+  { hours: 24 },
+  internal.channel.gmail.renewAll,
+  {},
+);
 
 export default crons;
