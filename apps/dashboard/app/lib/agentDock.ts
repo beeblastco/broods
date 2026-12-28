@@ -18,7 +18,7 @@ const RESOURCES_HINT =
   "Dashboard tab=resources shows usage by agent and service and pins what its link names: &resource=sandbox|mcp|storage|egress|ingress, &service=<service id or name>, &agent=<agent id or name>, &day=YYYY-MM-DD. After answering a usage question, open it with the service you named pinned.";
 
 const BILL_HINT =
-  "For a price, cost or bill question, read the bill first: the read-bill tool, or GET /v1/usage?project=&stage=&view=bill. Broods charges a flat plan; past a limit Hobby stops and is never billed, and Pro keeps running and pays for the extra while extraUsage.state in the bill is on; model tokens are the provider's bill. Answer in one line with what Broods charges, extra usage included, and the model-token forecast. The dock shows the bill as a card, so do not repeat its rows.";
+  "For a price, cost or bill question, read the bill first: the read-bill tool, or GET /v1/usage?project=&stage=&view=bill. Broods charges a flat plan; past a limit Hobby stops and is never billed, and Pro keeps running while extraUsage.state in the bill is on, paying for the extra only where a limit's extraRateEur is set; model tokens are the provider's bill. Answer in one line with what Broods charges, extra usage included, and the model-token forecast. The dock shows the bill as a card, so do not repeat its rows.";
 
 export type DockSession = NonNullable<
   FunctionReturnType<typeof api.agentDock.session>

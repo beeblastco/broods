@@ -3508,7 +3508,9 @@ async function bill(args: string[]): Promise<void> {
   const charged = result.limits.some((limit): boolean =>
     Boolean(limit.extraRateEur),
   );
-  if (!charged && extraUsage.soFarEur === 0) return;
+  if (!charged && extraUsage.soFarEur === 0 && extraUsage.billedEur === 0) {
+    return;
+  }
   const paused =
     extraUsage.state === "paused"
       ? ", paused until the failed payment is paid"

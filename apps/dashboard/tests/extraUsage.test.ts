@@ -150,6 +150,33 @@ test("early charges are named with their own amount and day", () => {
   );
 });
 
+test("after an early charge the row promises another charge only when one will come", () => {
+  const charged: ExtraUsage = {
+    ...ON,
+    cents: { ...NONE, egressGb: 5_030 },
+    charges: [{ cents: 5_000, day: "2027-01-19", status: "paid" }],
+  };
+
+  expect(extraUsageRows(charged, "2027-01")).toEqual([
+    {
+      label:
+        "Extra usage so far in January · €50.00 charged Jan 19, the rest under €0.50 is not charged",
+      amount: "€50.30",
+    },
+  ]);
+  expect(
+    extraUsageRows(
+      { ...charged, cents: { ...NONE, egressGb: 5_000 } },
+      "2027-01",
+    ),
+  ).toEqual([
+    {
+      label: "Extra usage so far in January · €50.00 charged Jan 19",
+      amount: "€50.00",
+    },
+  ]);
+});
+
 test("a failed payment names the oldest unpaid month, and only the owner can pay", () => {
   const paused: ExtraUsage = {
     ...ON,

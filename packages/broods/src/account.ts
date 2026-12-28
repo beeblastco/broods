@@ -508,9 +508,9 @@ export interface StageBill {
     unpricedModels: string[];
   };
   /**
-   * Use past the caps. `on` keeps running and is billed afterwards, `paused` stops at the caps
-   * until a failed payment for extra usage is paid, `off` stops at the caps. This and the two
-   * `extra` fields of a limit are absent on a backend older than this SDK.
+   * Use past the caps. `on` keeps running, and is billed where a limit's `extraRateEur` is
+   * set; `paused` stops at the caps until a failed payment for extra usage is paid; `off`
+   * stops at the caps. This and a limit's two `extra` fields are absent on an older backend.
    */
   extraUsage?: {
     state: "off" | "on" | "paused";

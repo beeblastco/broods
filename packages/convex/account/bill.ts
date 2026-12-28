@@ -11,6 +11,9 @@ import { activeDeployment } from "../model/usageEndpoints";
 import { budgetUsage } from "../model/usageMeter";
 import { planValidator } from "../schema";
 
+// A pending charge has no invoice yet, and a void one never got or lost its invoice.
+const INVOICED: ReadonlySet<string> = new Set(["invoiced", "paid", "failed"]);
+
 const billValidator = v.object({
   month: v.string(),
   enforced: v.boolean(),
@@ -89,7 +92,9 @@ export const forStage = internalQuery({
         state: extra.state,
         soFarEur: sumCents(extra.cents) / 100,
         billedEur:
-          extra.charges.reduce((sum, charge) => sum + charge.cents, 0) / 100,
+          extra.charges
+            .filter((charge): boolean => INVOICED.has(charge.status))
+            .reduce((sum, charge) => sum + charge.cents, 0) / 100,
       },
       limits: (
         ["sandboxHours", "hostedMcpHours", "storageGb", "egressGb"] as const

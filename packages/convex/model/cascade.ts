@@ -439,7 +439,10 @@ export async function purgeUser(
     .withIndex("by_ownerAuthId", (q) => q.eq("ownerAuthId", user.authId))
     .collect();
   if (isManagedService()) {
-    await openLastCharges(ctx, user.authId, Date.now());
+    // A Hobby owner's meter can pass what Pro includes, and Hobby is never charged.
+    if (user.plan === "pro") {
+      await openLastCharges(ctx, user.authId, Date.now());
+    }
     await ctx.scheduler.runAfter(
       0,
       internal.stripe.cancelUserSubscriptionsInternal,

@@ -155,10 +155,17 @@ export function extraUsageRows(extra: ExtraUsage, month: string): ExtraRow[] {
       ? `${euros(first.cents)} charged ${day(first.day)}`
       : `${euros(sum(charged))} charged`;
 
+  const rest =
+    unbilled === 0
+      ? ""
+      : unbilled >= EXTRA_USAGE_MIN_CHARGE_CENTS
+        ? `, the rest on ${day(extra.closesOn)}`
+        : `, the rest ${restNote(extra, unbilled)}`;
+
   return [
     ...failed,
     {
-      label: `${label} · ${paid}, the rest on ${day(extra.closesOn)}`,
+      label: `${label} · ${paid}${rest}`,
       amount: euros(sum(charged) + unbilled),
     },
   ];

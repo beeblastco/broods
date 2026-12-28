@@ -556,6 +556,40 @@ test("deleting the owner opens the charge for unbilled extra before the totals a
   ]);
 });
 
+test("deleting a Hobby owner charges nothing, even with downloads past what Pro includes", async () => {
+  const t = await billingTest();
+  stubCoreAccountDelete(t);
+  const { accountId } = await seedOrg(t, PAYER, "free", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+
+  vi.useFakeTimers({ now: FEB_20 });
+  await t.run(async (ctx) => await purgeUser(ctx, await ownerRow(ctx)));
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
+
+  expect(await charges(t)).toEqual([]);
+  expect(stripe.created).toEqual([]);
+});
+
+test("the bill counts as invoiced only what Stripe has an invoice for", async () => {
+  const t = await billingTest();
+  const org = await seedOrg(t, PAYER, "pro", "A");
+  await seedStage(t, org);
+  await recordAt(t, FEB_10, org.accountId, { egressGb: INCLUDED_EGRESS + 600 });
+  stripe.failNext = "finalize";
+  await sweepAt(t, FEB_10);
+  expect((await charges(t)).map((charge) => charge.status)).toEqual([
+    "pending",
+  ]);
+
+  const pending = await billAt(t, org.accountId, FEB_20);
+  await sweepAt(t, FEB_20);
+  const invoiced = await billAt(t, org.accountId, FEB_20);
+
+  expect(pending?.extraUsage).toMatchObject({ soFarEur: 60, billedEur: 0 });
+  expect(invoiced?.extraUsage).toMatchObject({ soFarEur: 60, billedEur: 60 });
+});
+
 test("a declined card pauses extra usage until the invoice is paid, and a late failure does not pause it again", async () => {
   const t = await billingTest();
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");
