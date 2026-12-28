@@ -425,7 +425,7 @@ test("Account settings lists every org you own on your plan", async ({
     await page.waitForURL(/\/settings\/org\?tab=billing$/);
     await expect(page.getByRole("button", { name: LAB })).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "Pro", exact: true }),
+      page.getByRole("heading", { name: "Your plan" }),
     ).toBeVisible();
   } finally {
     run(STACK_ADMIN, "org/orgs:setActive", { orgId: adminOrg._id });
