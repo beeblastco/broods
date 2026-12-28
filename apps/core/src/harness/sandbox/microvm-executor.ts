@@ -8,6 +8,7 @@ import {
   GetMicrovmImageCommand,
   GetMicrovmImageVersionCommand,
   LambdaMicrovms,
+  type LambdaMicrovmsServiceException,
   type MicrovmState,
   ResumeMicrovmCommand,
   RunMicrovmCommand,
@@ -327,7 +328,14 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         "no reserved MicroVM for this Harness session",
       );
     }
-    const reservation = await this.#reconnect(reserved, request.reservationKey);
+    const reservation = await this.#reconnect(
+      reserved,
+      request.reservationKey,
+    ).catch((error: unknown): never => {
+      throw isSandboxGoneError(error)
+        ? new MicrovmGoneError(toErrorMessage(error), { cause: error })
+        : error;
+    });
     await this.#runLifecycle(reservation, request);
     await saveSandboxInstance(
       PROVIDER,
@@ -516,13 +524,15 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       // the upsert and burst writes so a slow upsert cannot recreate it.
       if (!persistent) {
         waitUntil(
-          this.#terminate(microvmId).then(
-            async (gone: boolean): Promise<void> => {
-              if (gone) await this.#unmirror(microvmId);
+          this.#terminate(microvmId)
+            .then(
+              (): Promise<void> => this.#unmirror(microvmId),
+              (): void => {},
+            )
+            .then(async (): Promise<void> => {
               if (acquired.mountSub)
                 await revokeSandboxTokens(request.namespace, acquired.mountSub);
-            },
-          ),
+            }),
         );
       }
     }
@@ -824,10 +834,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       microvmId,
       this.#config.controlPlane?.accountId,
       (start) => this.#runningSessions(microvmId, mounts, start),
-      async (): Promise<void> => {
-        if (!(await this.#terminate(microvmId)))
-          throw new Error(`failed to terminate MicroVM ${microvmId}`);
-      },
+      (): Promise<void> => this.#terminate(microvmId),
     );
     // Last: the image's /terminate hook may still ship for longer than the file server then allows.
     if (mountSub)
@@ -1079,6 +1086,19 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       assertNamesWorkspace(request, key);
     }
     const created = await this.#runMicrovm(request);
+    const mirrorCreated = (): void => {
+      void queueMirrorUpsert({
+        controlPlane: this.#config.controlPlane,
+        provider: PROVIDER,
+        reservationKey: key,
+        externalId: created.microvmId,
+        metadata: request.metadata,
+        options: {
+          logStream: created.logStream,
+          specs: configuredSandboxSpecs(this.#config),
+        },
+      });
+    };
     try {
       if (
         await claimSandboxInstance(
@@ -1090,17 +1110,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
           { mountRoot: created.mountRoot, mountSub: created.mountSub },
         )
       ) {
-        void queueMirrorUpsert({
-          controlPlane: this.#config.controlPlane,
-          provider: PROVIDER,
-          reservationKey: key,
-          externalId: created.microvmId,
-          metadata: request.metadata,
-          options: {
-            logStream: created.logStream,
-            specs: configuredSandboxSpecs(this.#config),
-          },
-        });
+        mirrorCreated();
 
         return {
           ...this.#cacheTarget(key, created),
@@ -1108,30 +1118,31 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         };
       }
     } catch (error) {
-      // The claim may have committed despite the rejection, so undo both sides conditionally.
+      // The claim may have committed despite the rejection. Its record goes only after the VM:
+      // its owner needs the row to stop it, and Convex refuses one that has no reservation.
       await Promise.allSettled([
-        this.#terminate(created.microvmId),
-        deleteSandboxInstance(
-          PROVIDER,
-          key,
-          this.#config.controlPlane?.accountId,
-          created.microvmId,
+        this.#terminate(created.microvmId).then(
+          (): Promise<boolean> =>
+            deleteSandboxInstance(
+              PROVIDER,
+              key,
+              this.#config.controlPlane?.accountId,
+              created.microvmId,
+            ),
+          mirrorCreated,
         ),
         this.#revokeMount(request, created.mountSub),
       ]);
       throw error;
     }
-    const winner = await getSandboxReservationRecord(PROVIDER, key);
-    await this.#terminate(created.microvmId);
+    await this.#terminate(created.microvmId).catch((): void => {});
     await this.#revokeMount(request, created.mountSub);
-    const reconnected = winner
-      ? await this.#reconnect(winner, key).catch(() => null)
-      : null;
-    if (!reconnected)
+    const winner = await getSandboxReservationRecord(PROVIDER, key);
+    if (!winner)
       throw new Error("failed to reserve MicroVM (lost create race)");
 
     return {
-      ...this.#cacheTarget(key, reconnected),
+      ...this.#cacheTarget(key, await this.#reconnect(winner, key)),
       isFirstCreate: false,
     };
   }
@@ -2044,17 +2055,30 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     }
   }
 
-  async #terminate(microvmId: string): Promise<boolean> {
+  /** Resolves once the VM is gone or ending; a refusal is logged and throws AWS's error name. */
+  async #terminate(microvmId: string): Promise<void> {
     for (const key of authTokens.keys()) {
       if (key.startsWith(`${microvmId}:`)) authTokens.delete(key);
     }
 
-    return this.#client
-      .send(new TerminateMicrovmCommand({ microvmIdentifier: microvmId }))
-      .then(
-        (): boolean => true,
-        (error: unknown): boolean => isSandboxGoneError(error),
+    try {
+      await this.#client.send(
+        new TerminateMicrovmCommand({ microvmIdentifier: microvmId }),
       );
+    } catch (error) {
+      if (isSandboxGoneError(error)) return;
+      // AWS's text can name our role and account, and the user sees a run's warnings too.
+      const { $metadata, name } =
+        error as Partial<LambdaMicrovmsServiceException>;
+      logWarn("failed to terminate MicroVM", {
+        microvmId: microvmId,
+        error: name,
+        awsRequestId: $metadata?.requestId,
+      });
+      throw new Error(`failed to terminate MicroVM ${microvmId} (${name})`, {
+        cause: error,
+      });
+    }
   }
 
   async #unmirror(microvmId: string): Promise<void> {

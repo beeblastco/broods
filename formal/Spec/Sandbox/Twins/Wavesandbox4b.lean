@@ -56,11 +56,11 @@ private def ignoring (fn : String) (args : List Json) : Prog Unit := do
   let _ ← Prog.attempt fn args
   pure ()
 
-/-- The `try`/`catch` of a provider's release: only a gone sandbox is forgotten. -/
-private def goneOr (body : Prog Unit) : Prog Unit :=
+/-- The `try`/`catch` of a provider's release: only a sandbox `check` calls gone is forgotten. -/
+private def goneOr (body : Prog Unit) (check : String := "isSandboxGoneError") : Prog Unit :=
   Prog.catchFail body fun error => do
     if !undef (field error "$unsupported") then return ← Prog.fail error
-    let gone ← Prog.effect "isSandboxGoneError" [error]
+    let gone ← Prog.effect check [error]
     if truthy gone then pure () else Prog.fail error
 
 /-- `request.expectedExternalId ?? await getSandboxExternalId(provider, key)`. -/
@@ -123,7 +123,11 @@ private def workdirResume (call : Json) : Prog Json := do
       [jsStr "no reserved workdir sandbox for this Harness session"]
     return ← Prog.fail error
   let externalId := field row "externalId"
-  let sandbox ← Wavesandbox8a.reconnect call externalId
+  let sandbox ← Prog.catchFail (Wavesandbox8a.reconnect call externalId) fun error => do
+    if !undef (field error "$unsupported") then return ← Prog.fail error
+    Wavesandbox8a.retireGone call key externalId error nothing
+    let message ← Prog.effect "toErrorMessage" [error]
+    Prog.fail (← Prog.effect "new SandboxGoneError" [message, Json.mkObj [("cause", error)]])
   Wavesandbox8a.runLifecycle call key (field row "mountRoot")
   let plane := field cfg "controlPlane"
   ignoring "saveSandboxInstance"
@@ -143,8 +147,8 @@ private def workdirRelease (call : Json) : Prog Json := do
   let target ← Prog.effect "releaseTarget" [jsStr "sandbox", key, request]
   if !truthy target then return nothing
   let externalId := field target "externalId"
-  goneOr do
-    let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
+  goneOr (check := "hostAnswersGone") do
+    let sandbox ← Wavesandbox8a.lookUp externalId
     let _ ← Wavesandbox4a.deletesSaved
       [Wavesandbox4a.withKeyAndRoot request key (field target "mountRoot"), jsStr "sandbox", externalId,
         accountOf cfg] sandbox
@@ -157,9 +161,7 @@ private def workdirRelease (call : Json) : Prog Json := do
         let _ ← Prog.effect "workdirSessions"
           [fresh, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
         return fresh)
-      fun last => do
-        if (← Prog.effect "mapWorkdirState" [workdirState last]) != jsStr "terminating" then
-          let _ ← Prog.effect "sandbox.delete"
+      fun last => Wavesandbox8a.deleteFromHost last
   let _ ← Prog.effect "revokeSandboxTokens" [← Wavesandbox4a.namespaceOr request key, externalId]
   ignoring "deleteSandboxInstance" [jsStr "sandbox", key, accountOf cfg, externalId]
   return nothing

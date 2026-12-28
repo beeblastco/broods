@@ -421,13 +421,15 @@ private def authToken (id : Json) (port : Nat) : M Json := do
     (Json.mkObj [("token", token), ("expiresAt", toJson (now + authTtlMs))])
   return token
 
-/-- `#terminate`: true when the VM is gone, including one that was already gone. -/
-private def terminate (id : Json) : M Bool := do
+/-- `#terminate`: returns once the VM is gone or ending, and raises with AWS's error name otherwise. -/
+private def terminate (id : Json) : M Unit := do
   cacheDelete .tokens fun key => !key.startsWith s!"{jsText id}:"
   let command ← effect "new TerminateMicrovmCommand" [commandInput id]
-  match ← outcomeOf "this.#client .send" [command] with
-  | .ok _ => return true
-  | .threw error _ => return truthy (← effect "isSandboxGoneError" [error])
+  match ← outcomeOf "this.#client.send" [command] with
+  | .ok _ => pure ()
+  | .threw error _ =>
+    if !truthy (← effect "isSandboxGoneError" [error]) then
+      fail s!"failed to terminate MicroVM {jsText id} ({str (field (field error "$error") "name")})"
   | .pending => unsupported "terminate never settled"
 
 private def delayMs (ms : Int) : M Unit := do
@@ -621,7 +623,7 @@ private def replaced (cfg row key : Json) : M Bool := do
   let now ← effect "Date.now"
   match ← attemptM (deleteSaved cfg
       (Json.mkObj (mountsOf row ++ [("reservationKey", key), ("unsavedSince", now)])) id
-      (runningSessions cfg id row) (do let _ ← terminate id) [toJson true]) with
+      (runningSessions cfg id row) (terminate id) [toJson true]) with
   | .ok _ => return true
   | .error error =>
     if !["ClientError", "WorkspaceUnsavedError"].contains (errorClass error) then
@@ -841,30 +843,24 @@ private def acquire (call cfg request : Json) : M Acquired := do
   let claimed ← attemptM (effect "claimSandboxInstance"
     [provider, keyJson, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds", mounts])
   match claimed with
-  | .error _ => return ← unsupported "the claim was rejected and both sides are undone together"
+  | .error _ => return ← unsupported "a rejected claim and its rollback are not modelled"
   | .ok won =>
     if truthy won then
       queueUpsert cfg keyJson id (field request "metadata") [("logStream", stream)]
       cacheTarget cfg key id endpoint root sub
       return { id := id, endpoint := endpoint, first := true, mountRoot := root, mountSub := sub }
-  let winner ← effect "getSandboxReservationRecord" [provider, keyJson]
-  let _ ← terminate id
+  match ← attemptM (terminate id) with
+  | .ok _ => pure ()
+  | .error error =>
+    if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
   if truthy sub then
     let _ ← effect "revokeSandboxTokens" [field request "namespace", sub]
-  let reconnected ←
-    if truthy winner then
-      match ← attemptM (reconnect cfg winner keyJson) with
-      | .ok target => pure (some target)
-      | .error error =>
-        if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
-        pure none
-    else pure none
-  match reconnected with
-  | none => fail "failed to reserve MicroVM (lost create race)"
-  | some (id, endpoint, root) =>
-    let winnerSub := field winner "mountSub"
-    cacheTarget cfg key id endpoint root winnerSub
-    return { id := id, endpoint := endpoint, first := false, mountRoot := root, mountSub := winnerSub }
+  let winner ← effect "getSandboxReservationRecord" [provider, keyJson]
+  if !truthy winner then return ← fail "failed to reserve MicroVM (lost create race)"
+  let (id, endpoint, root) ← reconnect cfg winner keyJson
+  let winnerSub := field winner "mountSub"
+  cacheTarget cfg key id endpoint root winnerSub
+  return { id := id, endpoint := endpoint, first := false, mountRoot := root, mountSub := winnerSub }
 
 /-! ## run -/
 
@@ -927,7 +923,14 @@ def resumeHarnessReservation (call : Json) : Prog Json :=
     if !truthy row then
       let gone ← effect "new SandboxGoneError" [toJson "no reserved MicroVM for this Harness session"]
       return ← raise gone
-    let (id, endpoint, root) ← reconnect cfg row key
+    let (id, endpoint, root) ← match ← attemptM (reconnect cfg row key) with
+      | .ok target => pure target
+      | .error error =>
+        if !isUndef (field error "$unsupported") then return ← raise error
+        if !truthy (← effect "isSandboxGoneError" [error]) then return ← raise error
+        let message ← effect "toErrorMessage" [error]
+        let gone ← effect "new MicrovmGoneError" [message, Json.mkObj [("cause", error)]]
+        return ← raise gone
     runLifecycle cfg id endpoint root request
     let _ ← outcomeOf "saveSandboxInstance"
       [provider, key, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds"]
@@ -1202,9 +1205,7 @@ def release (call : Json) : Prog Json :=
     let mountSub := field target "mountSub"
     let passed := (entriesOf request).filter fun entry =>
       entry.1 != "mountRoot" && entry.1 != "mountSub" && entry.1 != "reservationKey"
-    let _ ← deleteSaved cfg (Json.mkObj (passed ++ mountsOf target ++ [("reservationKey", key)])) id (runningSessions cfg id target) (do
-        if !(← terminate id) then
-          fail s!"failed to terminate MicroVM {jsText id}")
+    let _ ← deleteSaved cfg (Json.mkObj (passed ++ mountsOf target ++ [("reservationKey", key)])) id (runningSessions cfg id target) (terminate id)
     if truthy mountSub then
       let ns := field request "namespace"
       let ns ← if nullish ns then effect "keyNamespace" [key] else pure ns
