@@ -3346,7 +3346,7 @@ test("a list closed after any frame goes on where it was, and gets each row of t
     });
     await first.subscribe(stream(ids.length), { backfill: 1 });
     await waitForCondition(() => first.seen.length > closeAfter);
-    // As the dashboard does: the last cursor it got, or the one of the start.
+    // The gateway's contract for any frame. The dashboard keeps rows in batches, not after each.
     const cursor = first.sent.findLast(
       ({ seq }) => typeof seq === "string",
     )?.seq;
@@ -3491,6 +3491,7 @@ test("a queued replay that takes long to read is held for 2 seconds at most", as
   expect(client.seen[0]).toBe("r0");
   // 20 rows take the 2 seconds.
   expect(seenAtRead.findIndex((seen) => seen > 0)).toBe(20);
+  expect(client.seen).toContain("trace");
   expect(client.seen.indexOf("trace")).toBeLessThan(client.seen.indexOf("r39"));
 });
 
