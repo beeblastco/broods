@@ -548,7 +548,7 @@ export function useObservabilityStream(
             historyBusyRef.current = false;
             pagedAtRef.current = Date.now();
             // Retry asks for a page that failed again: the newest one starts at the range's end.
-            if (!msg.error || (isNewestPage && msg.nextTo !== undefined)) {
+            if (!msg.error || isNewestPage) {
               nextToRef.current = msg.error ? expected?.to : msg.nextTo;
               setNextTo(nextToRef.current);
             }

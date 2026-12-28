@@ -381,9 +381,13 @@ test("a step from after a chosen range is taken together with its run", () => {
   expect(subscribes.at(-1)).toHaveProperty("afterSeq", "2");
 });
 
-test("a newest page that lost a trace can be asked for again and still pages back", () => {
+test.each([
+  ["lost a trace, with older pages", 120, true],
+  ["lost a trace and is the only one", 30, true],
+  ["failed as a whole", 120, false],
+])("Retry asks again for a newest page that %s", (_, rows, isPartial) => {
   startStage(0);
-  publishApart(120);
+  publishApart(rows);
   later(40 * MINUTE);
   const [lost] = published.splice(-10, 1);
   const view = { rangeMs: HOUR } as const;
@@ -392,15 +396,17 @@ test("a newest page that lost a trace can be asked for again and still pages bac
   const { onmessage } = socket;
   socket.onmessage = ({ data }): void => {
     const frame = JSON.parse(data) as { type: string; more?: boolean };
-    const isEnd = frame.type === "backfill" && !frame.more;
-    if (isEnd) socket.onmessage = onmessage;
-    const error = "1 trace could not be loaded from Tempo";
-    onmessage?.({
-      data: JSON.stringify(isEnd ? { ...frame, error: error } : frame),
-    });
+    if (frame.type !== "backfill") return onmessage?.({ data: data });
+    if (frame.more && !isPartial) return;
+    if (!frame.more) socket.onmessage = onmessage;
+    const failure = isPartial
+      ? { ...frame, error: "1 trace could not be loaded from Tempo" }
+      : { type: "backfill", stream: "traces", entries: [], error: "Timeout" };
+    onmessage?.({ data: frame.more ? data : JSON.stringify(failure) });
   };
   advance(1_000);
   expect(historyStatus).toBe("failed");
+  expect(held).toHaveLength(isPartial ? Math.min(rows - 1, 50) : 0);
   expect(hasOlder).toBe(true);
   published.splice(-9, 0, lost);
   act(() => loadOlder());
@@ -409,6 +415,22 @@ test("a newest page that lost a trace can be asked for again and still pages bac
   expect(held).toContainEqual(lost.row);
   pageBack(view);
   expectEveryRow();
+});
+
+test("a list without a range gets no Retry, as it has no page to ask for", () => {
+  startStage(0);
+  publishApart(30);
+  openList({});
+  act(() => jest.advanceTimersByTime(1));
+  sockets.at(-1)!.emit({
+    type: "backfill",
+    stream: "traces",
+    entries: [],
+    error: "Timeout",
+  });
+  advance(0);
+  expect(historyStatus).toBe("failed");
+  expect(hasOlder).toBe(false);
 });
 
 test("visits to a busy stage ask only for new rows and do not grow the list", () => {
