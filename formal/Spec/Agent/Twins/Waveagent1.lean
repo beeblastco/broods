@@ -1552,7 +1552,8 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
     | .ok value => return value
     | .pending => return ← Prog.unsupported "resume never settled"
     | .threw error _ =>
-      if !truth (← Prog.effect "isSandboxGoneError" [error]) then
+      let errorClass := field (field error "$error") "$class"
+      if errorClass != toJson "SandboxGoneError" && errorClass != toJson "MicrovmGoneError" then
         return ← (.fail error : Prog Json)
   if kind == toJson "pi" then
     Prog.effect "startHarnessSession" [opts, create, resumed]

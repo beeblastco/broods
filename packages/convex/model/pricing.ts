@@ -32,6 +32,14 @@ export const HOSTED_MCP_MEMORY_GB = 1.769;
 // The image fixes a MicroVM's size, so the config's size is display-only.
 export const MICROVM_BASELINE = { vcpu: 1, memoryGb: 2 };
 
+// Hours are cost over one default-size hour: a bigger sandbox, a resume or a snapshot use more.
+const SANDBOX_HOUR_EUR =
+  3600 *
+  (MICROVM_BASELINE.vcpu * UNIT_RATES_EUR.sandboxVcpuSeconds +
+    MICROVM_BASELINE.memoryGb * UNIT_RATES_EUR.sandboxGbSeconds);
+const HOSTED_MCP_HOUR_EUR =
+  3600 * HOSTED_MCP_MEMORY_GB * UNIT_RATES_EUR.hostedMcpGbSeconds;
+
 export const EMPTY_USAGE: UsageQuantities = {
   sandboxVcpuSeconds: 0,
   sandboxGbSeconds: 0,
@@ -77,4 +85,24 @@ export function meterCostEur(usage: UsageQuantities): number {
   const costs = meterCostByCategoryEur(usage);
 
   return costs.sandboxes + costs.hostedMcp + costs.storage + costs.egress;
+}
+
+export function meterDay(now: number): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+export function meterHours(usage: UsageQuantities): {
+  sandboxHours: number;
+  hostedMcpHours: number;
+} {
+  const costs = meterCostByCategoryEur(usage);
+
+  return {
+    sandboxHours: costs.sandboxes / SANDBOX_HOUR_EUR,
+    hostedMcpHours: costs.hostedMcp / HOSTED_MCP_HOUR_EUR,
+  };
+}
+
+export function meterMonth(now: number): string {
+  return new Date(now).toISOString().slice(0, 7);
 }

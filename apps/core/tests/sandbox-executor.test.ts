@@ -6,6 +6,7 @@ import {
   it,
   jest,
   mock,
+  setSystemTime,
   spyOn,
 } from "bun:test";
 import { existsSync } from "node:fs";
@@ -478,6 +479,10 @@ await mock.module("@aws-sdk/client-sts", () => ({
     }
   },
 }));
+
+// After the mocks, and outside a test: loading every harness takes seconds of its time limit.
+const { openAiSdkHarnessSession } =
+  await import("../src/harness/ai-sdk-harness/session.ts");
 
 // Null by default: an unregistered provider image, which every provider boots.
 let findSnapshotSpy: ReturnType<
@@ -1292,6 +1297,67 @@ describe("createSandboxExecutor", () => {
     expect(isSandboxGoneError(error)).toBe(true);
   });
 
+  it.each(["run", "harness resume"])(
+    "keeps a MicroVM on another image when AWS refuses to stop it: %s",
+    async (path) => {
+      storedSandboxExternalId = "microvm-1";
+      microvmGetResponses = [
+        {
+          microvmId: "microvm-1",
+          endpoint: "microvm-1.lambda-microvm.us-east-1.on.aws",
+          state: "RUNNING",
+          imageArn:
+            "arn:aws:lambda:us-east-1:123456789012:microvm-image:sandbox:4",
+        },
+      ];
+      const send = microvmSendMock.getMockImplementation()!;
+      microvmSendMock.mockImplementation(async (command) => {
+        if ((command as { _type?: string })._type === "TerminateMicrovm") {
+          throw Object.assign(new Error("Rate exceeded"), {
+            name: "ThrottlingException",
+          });
+        }
+
+        return send(command);
+      });
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const { isSandboxGoneError } = require("../src/harness/sandbox/utils.ts");
+      const executor = createSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+        image: "obscura",
+      });
+
+      const error = await (
+        path === "run"
+          ? executor.run({
+              code: "echo ok",
+              namespace: microvmNamespace(),
+              workspaceRoot: "/mnt/workspaces",
+              timeoutSeconds: 30,
+              outputLimitBytes: 4096,
+            })
+          : executor.resumeHarnessReservation({
+              reservationKey: "acct:agent:harness",
+            })
+      ).catch((caught: unknown): unknown => caught);
+
+      microvmSendMock.mockImplementation(send);
+      expect(String(error)).toContain(
+        "failed to terminate MicroVM microvm-1 (ThrottlingException)",
+      );
+      expect(isSandboxGoneError(error)).toBe(false);
+      expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+      expect(
+        microvmSendMock.mock.calls.map(
+          (c) => (c[0] as { _type?: string })?._type,
+        ),
+      ).not.toContain("RunMicrovm");
+    },
+  );
+
   it("skips a cached endpoint once the sandbox image changes", async () => {
     const ns = microvmNamespace();
     storedSandboxExternalId = "microvm-1";
@@ -2086,6 +2152,179 @@ describe("createSandboxExecutor", () => {
     },
   );
 
+  it("sends a command again when the endpoint refused it with 429", async () => {
+    storedSandboxExternalId = "microvm-1";
+    let commands = 0;
+    globalThis.fetch = guestFetch(async () => {
+      commands += 1;
+
+      return commands === 1
+        ? new Response("Rate limit exceeded", { status: 429 })
+        : Response.json(microvmExecPayload);
+    });
+    const {
+      MicrovmSandboxExecutor,
+    } = require("../src/harness/sandbox/microvm-executor.ts");
+
+    const result = await new MicrovmSandboxExecutor({
+      provider: "lambda",
+    }).runHarnessCommand({
+      microvmId: "microvm-1",
+      endpoint: "microvm-1.lambda-microvm.us-east-1.on.aws",
+      reservationKey: microvmNamespace(),
+      code: "echo hi",
+    });
+
+    expect(result.stdout).toBe("shell ok\n");
+    expect(commands).toBe(2);
+  });
+
+  it.each(["command", "file write"])(
+    "never sends a refused harness %s again once the run is stopped",
+    async (kind) => {
+      storedSandboxExternalId = "microvm-1";
+      const {
+        MicrovmHarnessDriver,
+      } = require("../src/harness/sandbox/microvm-harness-driver.ts");
+      const {
+        MicrovmSandboxExecutor,
+      } = require("../src/harness/sandbox/microvm-executor.ts");
+      const session = await new MicrovmHarnessDriver(
+        {
+          config: { provider: "lambda", persistent: true },
+          reservationKey: microvmNamespace(),
+        },
+        new MicrovmSandboxExecutor({ provider: "lambda", persistent: true }),
+      ).resumeSession({});
+      const run = new AbortController();
+      // What the stop must not send again; looks, kills and cleanup still go out.
+      const wanted = {
+        command: "setsid",
+        "file write": "/tmp/x",
+      }[kind]!;
+      let calls = 0;
+      globalThis.fetch = guestFetch(async (_url, init) => {
+        if (!JSON.parse(requestBodyText(init?.body)).code.includes(wanted)) {
+          return Response.json(microvmExecPayload);
+        }
+        calls += 1;
+        run.abort(new Error("run stopped"));
+
+        return calls === 1
+          ? new Response("Rate limit exceeded", { status: 429 })
+          : Response.json(microvmExecPayload);
+      });
+      const send = async (): Promise<unknown> => {
+        if (kind === "command") {
+          return session.runCommand({ command: "x", abortSignal: run.signal });
+        }
+
+        return session.writeFile({
+          path: "/tmp/x",
+          content: new Uint8Array(1),
+          abortSignal: run.signal,
+        });
+      };
+
+      await expect(send()).rejects.toThrow("run stopped");
+      expect(calls).toBe(1);
+    },
+  );
+
+  it.each(["acquireHarnessReservation", "resumeHarnessReservation"])(
+    "never sends a refused setup command again once the run is stopped (%s)",
+    async (reserve) => {
+      storedSandboxExternalId = "microvm-1";
+      const run = new AbortController();
+      let calls = 0;
+      globalThis.fetch = guestFetch(async (_url, init) => {
+        if (!requestBodyText(init?.body).includes("uv sync")) {
+          return Response.json(microvmExecPayload);
+        }
+        calls += 1;
+        run.abort(new Error("run stopped"));
+
+        return calls === 1
+          ? new Response("Rate limit exceeded", { status: 429 })
+          : Response.json(microvmExecPayload);
+      });
+      const {
+        MicrovmSandboxExecutor,
+      } = require("../src/harness/sandbox/microvm-executor.ts");
+      const executor = new MicrovmSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+        onResume: ["uv sync"],
+      });
+
+      await expect(
+        executor[reserve]({
+          reservationKey: microvmNamespace(),
+          abortSignal: run.signal,
+        }),
+      ).rejects.toThrow("run stopped");
+      expect(calls).toBe(1);
+    },
+  );
+
+  it("never sends a harness command whose run stopped while its token was fetched", async () => {
+    const run = new AbortController();
+    const send = microvmSendMock.getMockImplementation()!;
+    microvmSendMock.mockImplementationOnce(async (command) => {
+      run.abort(new Error("run stopped"));
+
+      return send(command);
+    });
+    let calls = 0;
+    globalThis.fetch = guestFetch(async () => {
+      calls += 1;
+
+      return Response.json(microvmExecPayload);
+    });
+    const {
+      MicrovmSandboxExecutor,
+    } = require("../src/harness/sandbox/microvm-executor.ts");
+
+    await expect(
+      new MicrovmSandboxExecutor({ provider: "lambda" }).runHarnessCommand({
+        microvmId: "microvm-token",
+        endpoint: "microvm-token.lambda-microvm.us-east-1.on.aws",
+        reservationKey: microvmNamespace(),
+        code: "echo hi",
+        sendSignal: run.signal,
+      }),
+    ).rejects.toThrow("run stopped");
+    expect(calls).toBe(0);
+  });
+
+  it("starts no try after the time for sending a refused command again", async () => {
+    let calls = 0;
+    globalThis.fetch = guestFetch(async () => {
+      calls += 1;
+      // The wait before the next try is 150 ms, so that one would start too late.
+      setSystemTime(Date.now() + 29_900);
+
+      return new Response("Rate limit exceeded", { status: 429 });
+    });
+    const {
+      MicrovmSandboxExecutor,
+    } = require("../src/harness/sandbox/microvm-executor.ts");
+
+    try {
+      await expect(
+        new MicrovmSandboxExecutor({ provider: "lambda" }).runHarnessCommand({
+          microvmId: "microvm-1",
+          endpoint: "microvm-1.lambda-microvm.us-east-1.on.aws",
+          reservationKey: microvmNamespace(),
+          code: "echo hi",
+        }),
+      ).rejects.toThrow("did not become ready within 30000ms");
+    } finally {
+      setSystemTime();
+    }
+    expect(calls).toBe(1);
+  });
+
   it.each([502, 503])(
     "never resends an MCP call the proxy answered with %i once the VM was ready",
     async (status) => {
@@ -2604,14 +2843,90 @@ describe("createSandboxExecutor", () => {
     );
   });
 
-  it("surfaces transient reconnect failures instead of replacing (and leaking) the reserved MicroVM", async () => {
-    const ns = microvmNamespace();
+  it.each([
+    { name: "ThrottlingException", message: "Rate exceeded" },
+    { name: "AccessDeniedException", message: "Role not found" },
+  ])(
+    "keeps the reserved MicroVM when its lookup fails with $name",
+    async ({ name, message }) => {
+      const ns = microvmNamespace();
+      storedSandboxExternalId = "microvm-1";
+      microvmGetResponses = [Object.assign(new Error(message), { name: name })];
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const executor = createSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+      });
+
+      await expect(
+        executor.run({
+          code: "echo ok",
+          namespace: ns,
+          workspaceRoot: "/mnt/workspaces",
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        }),
+      ).rejects.toThrow(message);
+
+      const types = microvmSendMock.mock.calls.map(
+        (c) => (c[0] as { _type?: string })?._type,
+      );
+      expect(types).not.toContain("RunMicrovm");
+      expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { name: "ResourceNotFoundException", message: "MicroVM does not exist" },
+    { name: "AccessDeniedException", message: "Role not found" },
+  ])(
+    "starts a new conversation only when AWS says the machine is gone: $name",
+    async ({ name, message }): Promise<void> => {
+      const { createSandboxExecutor } =
+        await import("../src/harness/sandbox/index.ts");
+      storedSandboxExternalId = "microvm-gone";
+      microvmGetResponses = [Object.assign(new Error(message), { name: name })];
+      const executor = createSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+      }) as import("../src/harness/sandbox/microvm-executor.ts").MicrovmSandboxExecutor;
+      const fresh = mock(async (): Promise<unknown> => ({}));
+
+      const opened = openAiSdkHarnessSession({
+        abortSignal: new AbortController().signal,
+        machine: "lambda:machine",
+        agent: { createSession: async (): Promise<unknown> => ({}) } as never,
+        sandbox: {
+          createSession: fresh,
+          resumeSession: (): Promise<unknown> =>
+            executor.resumeHarnessReservation({
+              reservationKey: "acct:agent:harness",
+            }),
+        } as never,
+        stored: {
+          harnessType: "opencode",
+          sessionId: "native-session",
+          resumeState: { type: "resume-session" } as never,
+          machine: "lambda:machine",
+        },
+        type: "opencode",
+      });
+
+      if (name === "ResourceNotFoundException") await opened;
+      else await expect(opened).rejects.toThrow(message);
+      expect(fresh).toHaveBeenCalledTimes(
+        name === "ResourceNotFoundException" ? 1 : 0,
+      );
+    },
+  );
+
+  it("neither hides nor releases a MicroVM that AWS did not let it look up", async (): Promise<void> => {
     storedSandboxExternalId = "microvm-1";
-    microvmGetResponses = [
-      Object.assign(new Error("Rate exceeded"), {
-        name: "ThrottlingException",
-      }),
-    ];
+    const denied = Object.assign(new Error("Role not found"), {
+      name: "AccessDeniedException",
+    });
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
@@ -2619,22 +2934,145 @@ describe("createSandboxExecutor", () => {
       provider: "lambda",
       persistent: true,
     });
+    const refuse = async (): Promise<never> => {
+      throw denied;
+    };
+
+    microvmSendMock.mockImplementationOnce(refuse);
+    expect(await executor.getInstanceInfo({ namespace: NS })).toEqual({
+      externalId: "microvm-1",
+      state: "unknown",
+      errorMessage: "Role not found",
+    });
+    microvmSendMock.mockImplementationOnce(refuse);
+    await expect(executor.release({ namespace: NS })).rejects.toThrow(
+      "failed to terminate MicroVM microvm-1 (AccessDeniedException)",
+    );
+    expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["committed, drops the record once the MicroVM is stopped", true, false],
+    ["committed, keeps and shows a MicroVM AWS will not stop", true, true],
+    ["never landed, leaves it to Convex to refuse the row", false, true],
+  ])("after a rejected claim that %s", async (_name, landed, refused) => {
+    const send = microvmSendMock.getMockImplementation()!;
+    microvmSendMock.mockImplementation(async (command) => {
+      if (
+        refused &&
+        (command as { _type?: string })._type === "TerminateMicrovm"
+      ) {
+        throw Object.assign(new Error("Rate exceeded"), {
+          name: "ThrottlingException",
+        });
+      }
+
+      return send(command);
+    });
+    claimSandboxInstanceMock.mockImplementationOnce(
+      async (_provider, _key, externalId): Promise<boolean> => {
+        if (landed) storedSandboxExternalId = externalId;
+        throw new Error("claim response lost");
+      },
+    );
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    const run = createSandboxExecutor({
+      provider: "lambda",
+      persistent: true,
+      controlPlane: { accountId: "acct_1", sandboxId: "sandbox_1" },
+    }).run({
+      code: "echo ok",
+      namespace: microvmNamespace(),
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    await expect(run).rejects.toThrow("claim response lost");
+    microvmSendMock.mockImplementation(send);
+
+    expect(deleteSandboxInstanceMock).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(storedSandboxExternalId).toBe(
+      landed && refused ? "microvm-1" : null,
+    );
+    expect(upsertSandboxInstanceMock).toHaveBeenCalledTimes(refused ? 1 : 0);
+  });
+
+  it.each([
+    ["shows no MicroVM it stopped when a rejected claim's record stays", true],
+    ["stops its own MicroVM after a lost claim with no readable winner", false],
+  ])("%s", async (_name, rejected) => {
+    claimSandboxInstanceMock.mockImplementationOnce(
+      async (_provider, _key, externalId): Promise<boolean> => {
+        if (rejected) {
+          storedSandboxExternalId = externalId;
+          throw new Error("Convex is away");
+        }
+        getSandboxExternalIdMock.mockImplementationOnce(async () => {
+          throw new Error("Convex is away");
+        });
+
+        return false;
+      },
+    );
+    if (rejected) {
+      deleteSandboxInstanceMock.mockImplementationOnce(async () => {
+        throw new Error("Convex is away");
+      });
+    }
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
 
     await expect(
-      executor.run({
+      createSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+        controlPlane: { accountId: "acct_1", sandboxId: "sandbox_1" },
+      }).run({
         code: "echo ok",
-        namespace: ns,
+        namespace: microvmNamespace(),
         workspaceRoot: "/mnt/workspaces",
         timeoutSeconds: 30,
         outputLimitBytes: 4096,
       }),
-    ).rejects.toThrow("Rate exceeded");
+    ).rejects.toThrow("Convex is away");
 
-    const types = microvmSendMock.mock.calls.map(
-      (c) => (c[0] as { _type?: string })?._type,
-    );
-    expect(types).not.toContain("RunMicrovm");
-    expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+    expect(
+      microvmSendMock.mock.calls.filter(
+        ([command]) =>
+          (command as { _type?: string })._type === "TerminateMicrovm",
+      ),
+    ).toHaveLength(1);
+    expect(upsertSandboxInstanceMock).not.toHaveBeenCalled();
+  });
+
+  it("says why the winner of a lost claim cannot be used", async () => {
+    claimSandboxInstanceMock.mockImplementationOnce(async () => {
+      storedSandboxExternalId = "microvm-winner";
+      microvmGetResponses = [
+        Object.assign(new Error("Role not found"), {
+          name: "AccessDeniedException",
+        }),
+      ];
+
+      return false;
+    });
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await expect(
+      createSandboxExecutor({ provider: "lambda", persistent: true }).run({
+        code: "echo ok",
+        namespace: microvmNamespace(),
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("Role not found");
   });
 
   it("reports a missing reserved MicroVM as absent during status refresh", async () => {
@@ -4573,6 +5011,7 @@ describe("MicroVM capacity refusal", () => {
       budgets: {
         get: async () => ({
           enforced: true,
+          extraUsage: "off",
           plan: "free",
           month: "2026-09",
           usedPercent: 100,
@@ -4822,15 +5261,17 @@ describe("conditional release", () => {
     },
   );
 
-  it("lambda release keeps the row of a VM whose terminate failed", async () => {
+  it("lambda release keeps the row of a VM whose terminate failed, and logs no AWS text", async () => {
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
     microvmSendMock.mockImplementationOnce(async () => {
       throw Object.assign(new Error("Rate exceeded"), {
         name: "ThrottlingException",
+        $metadata: { requestId: "aws-request-1" },
       });
     });
+    const written = spyOn(process.stdout, "write");
     const executor = createSandboxExecutor({
       provider: "lambda",
       persistent: true,
@@ -4840,6 +5281,11 @@ describe("conditional release", () => {
       executor.release({ namespace: NS, expectedExternalId: "sbx-old" }),
     ).rejects.toThrow("failed to terminate MicroVM sbx-old");
     expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+    const log = written.mock.calls.map(([line]) => String(line)).join("");
+    written.mockRestore();
+    expect(log).toContain('"error":"ThrottlingException"');
+    expect(log).toContain("aws-request-1");
+    expect(log).not.toContain("Rate exceeded");
   });
 });
 

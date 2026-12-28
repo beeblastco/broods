@@ -7,6 +7,7 @@ import {
   GetMicrovmImageCommand,
   GetMicrovmImageVersionCommand,
   LambdaMicrovms,
+  type LambdaMicrovmsServiceException,
   type MicrovmState,
   ResumeMicrovmCommand,
   RunMicrovmCommand,
@@ -253,6 +254,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         reservation.microvmId,
         reservation.endpoint,
         this.#workDir(request.reservationKey),
+        WARMUP_BUDGET_MS,
+        request.abortSignal,
       );
       request.abortSignal?.throwIfAborted();
 
@@ -285,11 +288,19 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         "no reserved MicroVM for this Harness session",
       );
     }
-    const reservation = await this.#reconnect(microvmId);
+    const reservation = await this.#reconnect(microvmId).catch(
+      (error: unknown): never => {
+        throw isMicrovmGone(error)
+          ? new MicrovmGoneError(toErrorMessage(error), { cause: error })
+          : error;
+      },
+    );
     await this.#runLifecycle(
       reservation.microvmId,
       reservation.endpoint,
       this.#workDir(request.reservationKey),
+      WARMUP_BUDGET_MS,
+      request.abortSignal,
     );
     await saveSandboxInstance(
       PROVIDER,
@@ -320,18 +331,25 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     env?: Record<string, string>;
     timeoutSeconds?: number;
     abortSignal?: AbortSignal;
+    sendSignal?: AbortSignal;
   }): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     request.abortSignal?.throwIfAborted();
-    const response = await this.#exec(request.microvmId, request.endpoint, {
-      runtime: "bash",
-      code: request.code,
-      timeout_ms:
-        (request.timeoutSeconds ?? this.#config.timeout ?? 120) * 1000,
-      env: {
-        ...this.#sandboxEnvVars({ requestEnv: request.env }),
-        ...homeEnv(this.#workDir(request.reservationKey)),
+    const response = await this.#exec(
+      request.microvmId,
+      request.endpoint,
+      {
+        runtime: "bash",
+        code: request.code,
+        timeout_ms:
+          (request.timeoutSeconds ?? this.#config.timeout ?? 120) * 1000,
+        env: {
+          ...this.#sandboxEnvVars({ requestEnv: request.env }),
+          ...homeEnv(this.#workDir(request.reservationKey)),
+        },
       },
-    });
+      WARMUP_BUDGET_MS,
+      request.sendSignal ?? request.abortSignal,
+    );
     request.abortSignal?.throwIfAborted();
     // Cut output ends in the server's truncation marker, which callers would read as data.
     if (response.truncated === true) {
@@ -474,8 +492,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       if (!persistent) {
         waitUntil(
           this.#terminate(microvmId).then(
-            (gone: boolean): Promise<void> | undefined =>
-              gone ? this.#unmirror(microvmId) : undefined,
+            (): Promise<void> => this.#unmirror(microvmId),
+            () => {},
           ),
         );
       }
@@ -746,9 +764,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     reservedEndpoints.delete(key);
     mountCredentialRefreshes.delete(key);
     if (!microvmId) return;
-    if (!(await this.#terminate(microvmId))) {
-      throw new Error(`failed to terminate MicroVM ${microvmId}`);
-    }
+    await this.#terminate(microvmId);
     await deleteSandboxInstance(
       PROVIDER,
       key,
@@ -967,6 +983,19 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       }
     }
     const created = await this.#runMicrovm(request);
+    const mirrorCreated = (): void => {
+      void queueMirrorUpsert({
+        controlPlane: this.#config.controlPlane,
+        provider: PROVIDER,
+        reservationKey: key,
+        externalId: created.microvmId,
+        metadata: request.metadata,
+        options: {
+          logStream: created.logStream,
+          specs: configuredSandboxSpecs(this.#config),
+        },
+      });
+    };
     try {
       if (
         await claimSandboxInstance(
@@ -977,42 +1006,36 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
           this.#config.controlPlane?.releaseAfterIdleSeconds,
         )
       ) {
-        void queueMirrorUpsert({
-          controlPlane: this.#config.controlPlane,
-          provider: PROVIDER,
-          reservationKey: key,
-          externalId: created.microvmId,
-          metadata: request.metadata,
-          options: {
-            logStream: created.logStream,
-            specs: configuredSandboxSpecs(this.#config),
-          },
-        });
+        mirrorCreated();
 
         return { ...this.#cacheTarget(key, created), isFirstCreate: true };
       }
     } catch (error) {
-      // The claim may have committed despite the rejection, so undo both sides conditionally.
-      await Promise.allSettled([
-        this.#terminate(created.microvmId),
-        deleteSandboxInstance(
-          PROVIDER,
-          key,
-          this.#config.controlPlane?.accountId,
-          created.microvmId,
-        ),
-      ]);
+      // The claim may have committed despite the rejection. Its record goes only after the VM.
+      await this.#terminate(created.microvmId)
+        .then(
+          () =>
+            deleteSandboxInstance(
+              PROVIDER,
+              key,
+              this.#config.controlPlane?.accountId,
+              created.microvmId,
+            ),
+          // Its owner needs the row to stop it. Convex refuses one that has no reservation.
+          mirrorCreated,
+        )
+        .catch(() => {});
       throw error;
     }
+    await this.#terminate(created.microvmId).catch(() => {});
     const winner = await getSandboxExternalId(PROVIDER, key);
-    await this.#terminate(created.microvmId);
-    const reconnected = winner
-      ? await this.#reconnect(winner).catch(() => null)
-      : null;
-    if (!reconnected)
+    if (!winner)
       throw new Error("failed to reserve MicroVM (lost create race)");
 
-    return { ...this.#cacheTarget(key, reconnected), isFirstCreate: false };
+    return {
+      ...this.#cacheTarget(key, await this.#reconnect(winner)),
+      isFirstCreate: false,
+    };
   }
 
   #cacheTarget(
@@ -1321,11 +1344,17 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     endpoint: string,
     payload: SandboxExecRequest,
     budgetMs = WARMUP_BUDGET_MS,
+    sendSignal?: AbortSignal,
   ): Promise<SandboxExecResponse> {
     const response = await this.#whileWarming(microvmId, budgetMs, () =>
       this.#post(
         { microvmId: microvmId, endpoint: endpoint },
-        { path: "/exec", body: payload, timeoutMs: payload.timeout_ms },
+        {
+          path: "/exec",
+          body: payload,
+          timeoutMs: payload.timeout_ms,
+          sendSignal: sendSignal,
+        },
         EXEC_RETRY,
         (text): SandboxExecResponse => parseExecResponse(text, "MicroVM exec"),
       ),
@@ -1345,7 +1374,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     for (;;) {
       const warming = await post();
       if (!warming.retry) return warming.response;
-      if (Date.now() >= deadline) {
+      if (Date.now() + wait >= deadline) {
         throw new MicrovmNotReadyError(
           `MicroVM ${microvmId} did not become ready within ${budgetMs}ms (last status ${warming.status})`,
         );
@@ -1400,6 +1429,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     parse: (text: string, headers: Headers) => T,
   ): Promise<Warming<T>> {
     const token = await this.#authToken(target.microvmId);
+    request.sendSignal?.throwIfAborted();
     const deadline = AbortSignal.timeout(request.timeoutMs + EXEC_GRACE_MS);
     let res: Response;
     try {
@@ -1426,7 +1456,13 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         status: err instanceof Error ? err.message : "fetch error",
       };
     }
-    if (retry.warmingStatus && (res.status === 502 || res.status === 503)) {
+    // The endpoint itself answers 429, so the guest never got the call.
+    if (
+      res.status === 429 ||
+      (retry.warmingStatus && (res.status === 502 || res.status === 503))
+    ) {
+      await res.body?.cancel();
+
       return { retry: true, status: res.status };
     }
     const text = await boundedText(res, request.path);
@@ -1517,6 +1553,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       budgetMs?: number;
       env?: Record<string, string>;
       home?: string;
+      sendSignal?: AbortSignal;
     } = {},
   ): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
     const response = await this.#exec(
@@ -1533,6 +1570,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         },
       },
       options.budgetMs ?? WARMUP_BUDGET_MS,
+      options.sendSignal,
     );
 
     return {
@@ -1654,6 +1692,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     endpoint: string,
     workDir: string,
     budgetMs = WARMUP_BUDGET_MS,
+    sendSignal?: AbortSignal,
   ): Promise<void> {
     const script = lifecycleScript(
       workDir,
@@ -1665,6 +1704,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       timeoutSeconds: this.#config.timeout ?? 120,
       budgetMs: budgetMs,
       home: workDir,
+      sendSignal: sendSignal,
     });
     if (result.exitCode !== null && result.exitCode !== 0) {
       throw new Error(
@@ -1699,17 +1739,30 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     };
   }
 
-  async #terminate(microvmId: string): Promise<boolean> {
+  /** Resolves once the VM is gone or ending; a refusal is logged and throws AWS's error name. */
+  async #terminate(microvmId: string): Promise<void> {
     for (const key of authTokens.keys()) {
       if (key.startsWith(`${microvmId}:`)) authTokens.delete(key);
     }
 
-    return this.#client
-      .send(new TerminateMicrovmCommand({ microvmIdentifier: microvmId }))
-      .then(
-        (): boolean => true,
-        (error: unknown): boolean => isMicrovmGone(error),
+    try {
+      await this.#client.send(
+        new TerminateMicrovmCommand({ microvmIdentifier: microvmId }),
       );
+    } catch (error) {
+      if (isMicrovmGone(error)) return;
+      // AWS's text can name our role and account, and the user sees a run's warnings too.
+      const { $metadata, name } =
+        error as Partial<LambdaMicrovmsServiceException>;
+      logWarn("failed to terminate MicroVM", {
+        microvmId: microvmId,
+        error: name,
+        awsRequestId: $metadata?.requestId,
+      });
+      throw new Error(`failed to terminate MicroVM ${microvmId} (${name})`, {
+        cause: error,
+      });
+    }
   }
 
   async #unmirror(microvmId: string): Promise<void> {
@@ -1793,17 +1846,11 @@ function homeEnv(home: string | undefined): Record<string, string> {
   return home ? { HOME: home, TMPDIR: "/tmp" } : {};
 }
 
+// By name only: "Role not found" is an error about access, and its machine still runs.
 function isMicrovmGone(error: unknown): boolean {
-  if (error instanceof MicrovmGoneError) return true;
-  const name =
-    error && typeof error === "object"
-      ? (error as { name?: unknown }).name
-      : undefined;
-  const message = error instanceof Error ? error.message : String(error);
-
   return (
-    name === "ResourceNotFoundException" ||
-    /not found|does not exist|not exist/i.test(message)
+    error instanceof MicrovmGoneError ||
+    (error instanceof Error && error.name === "ResourceNotFoundException")
   );
 }
 

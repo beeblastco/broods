@@ -6,10 +6,15 @@ import { S3Client, type S3ClientConfig } from "@aws-sdk/client-s3";
 import { assertPublicHttpsUrl } from "./agentRules";
 import { publicHostLookup } from "./publicHost";
 
-interface AssumedCredentials {
+// Over the 5 minutes a signed download link lasts: it ends early with the credentials behind it.
+const CREDENTIALS_MIN_LEFT_MS = 6 * 60_000;
+
+export interface AssumedCredentials {
   accessKeyId: string;
   secretAccessKey: string;
   sessionToken: string;
+  // The SDK asks for new credentials as this nears.
+  expiration?: Date;
 }
 
 interface AwsAccess {
@@ -20,19 +25,15 @@ interface AwsAccess {
   secretAccessKey: string;
 }
 
-// Core's S3Access, but credentials are required: a foreign bucket never sees our own role.
-export interface S3Access {
-  credentials: {
-    accessKeyId: string;
-    secretAccessKey: string;
-    sessionToken: string;
-  };
-  region?: string;
-  endpoint?: string;
-}
+// Core's S3Access, but "platform", our own role, never goes to a store at another address.
+export type S3Access =
+  | { credentials: AssumedCredentials; region?: string; endpoint?: string }
+  | { credentials: "platform"; region?: undefined; endpoint?: undefined };
 
-let cached: { credentials: AssumedCredentials; expiresAt: number } | null =
-  null;
+// An operation passes one access object to all its calls: they share a client, no one else does.
+const clients = new WeakMap<S3Access, S3Client>();
+
+let cached: Required<AssumedCredentials> | null = null;
 
 // A port of core's assumeScopedMountCredentials: never broader than the tenant's mount.
 export async function assumeScopedS3Credentials(params: {
@@ -40,7 +41,7 @@ export async function assumeScopedS3Credentials(params: {
   bucket: string;
   prefix: string;
   externalId: string;
-}): Promise<S3Access["credentials"]> {
+}): Promise<AssumedCredentials> {
   const access = awsAccess();
   const objectResource = `arn:aws:s3:::${params.bucket}/${params.prefix}*`;
   const statements = [
@@ -92,12 +93,19 @@ export async function assumeScopedS3Credentials(params: {
   };
 }
 
-export async function s3Client(access?: S3Access): Promise<S3Client> {
-  return new S3Client({
-    region: access?.region ?? awsAccess().region,
-    credentials: access ? access.credentials : await assumeCredentials(),
+export async function s3Client(
+  access: S3Access = { credentials: "platform" },
+): Promise<S3Client> {
+  const existing = clients.get(access);
+  if (existing) return existing;
+  const client = new S3Client({
+    region: access.region ?? awsAccess().region,
+    credentials:
+      access.credentials === "platform"
+        ? assumeCredentials
+        : access.credentials,
     // A non-AWS S3 endpoint rarely resolves virtual-hosted bucket subdomains.
-    ...(access?.endpoint
+    ...(access.endpoint
       ? {
           endpoint: access.endpoint,
           forcePathStyle: true,
@@ -105,11 +113,17 @@ export async function s3Client(access?: S3Access): Promise<S3Client> {
         }
       : {}),
   });
+  clients.set(access, client);
+
+  return client;
 }
 
 async function assumeCredentials(): Promise<AssumedCredentials> {
-  if (cached && cached.expiresAt - Date.now() > 60_000) {
-    return cached.credentials;
+  if (
+    cached &&
+    cached.expiration.getTime() - Date.now() > CREDENTIALS_MIN_LEFT_MS
+  ) {
+    return cached;
   }
 
   const access = awsAccess();
@@ -137,19 +151,14 @@ async function assumeCredentials(): Promise<AssumedCredentials> {
     throw new Error("AssumeRole returned no credentials");
   }
 
-  const resolved: AssumedCredentials = {
+  cached = {
     accessKeyId: credentials.AccessKeyId,
     secretAccessKey: credentials.SecretAccessKey,
     sessionToken: credentials.SessionToken,
-  };
-  cached = {
-    credentials: resolved,
-    expiresAt: credentials.Expiration
-      ? credentials.Expiration.getTime()
-      : Date.now() + 3600_000,
+    expiration: credentials.Expiration ?? new Date(Date.now() + 3600_000),
   };
 
-  return resolved;
+  return cached;
 }
 
 // The operator's own switch for a private object store turns this off.

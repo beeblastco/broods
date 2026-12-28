@@ -19,10 +19,7 @@ import {
   sandboxNeighbours,
   type SandboxUsage,
 } from "../sandbox/live-status.ts";
-import {
-  configuredSandboxSpecs,
-  isSandboxGoneError,
-} from "../sandbox/utils.ts";
+import { configuredSandboxSpecs, SandboxGoneError } from "../sandbox/utils.ts";
 import type {
   ConversationIngressEvent,
   Session,
@@ -207,7 +204,8 @@ export async function openAiSdkHarnessSession(
     try {
       return await startHarnessSession(options, resumeSession, resumed);
     } catch (error) {
-      if (!isSandboxGoneError(error)) throw error;
+      // Never its text: a hook that fails with "No such file" would cost the user the conversation.
+      if (!(error instanceof SandboxGoneError)) throw error;
     }
   }
   // Pi's history is in its checkpoint, so only its machine is new; the others keep it there.

@@ -27,6 +27,13 @@ import {
   poolNote,
 } from "@/app/lib/allowance";
 import { toErrorMessage } from "@/app/lib/errors";
+import {
+  type ExtraUsage,
+  extraPercent,
+  extraPrice,
+  extraUsageNotice,
+  extraUsageRows,
+} from "@/app/lib/extraUsage";
 import { tabHref } from "@/app/lib/navigation";
 import type { PlanTier } from "@/app/lib/pricing";
 import {
@@ -72,6 +79,7 @@ const LIMIT_ROWS: LimitRow[] = [
             label: label,
             color: color,
             help: help,
+            extra: share,
             limit: (plan: PlanTier) => PLAN_LIMITS[plan].caps[share],
             format: (limit: number) => formatAmount(limit, unit),
           },
@@ -107,6 +115,8 @@ const LIMIT_ROWS: LimitRow[] = [
 interface LimitRow extends Pick<AllowanceRow, "label" | "help"> {
   key: string;
   color?: string;
+  // The metered resource whose use past the limit is charged on Pro.
+  extra?: keyof ExtraUsage["ratesEur"];
   limit: (plan: PlanTier) => number;
   format?: (limit: number) => string;
 }
@@ -114,7 +124,9 @@ interface LimitRow extends Pick<AllowanceRow, "label" | "help"> {
 interface Notice {
   tone: "warning" | "destructive" | "info";
   text: string;
-  action?: "upgrade" | "portal";
+  // Grey text at the right end.
+  detail?: string;
+  action?: "upgrade" | "portal" | "invoice";
   actionLabel?: string;
 }
 
@@ -132,11 +144,14 @@ const ACTIVATING_NOTICE: Notice = {
 export function BillingPanel({ basePath }: Props): React.JSX.Element {
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
+  const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const searchParams = useSearchParams();
 
   const seats = useOrgSeats();
   const budget = useQuery(api.account.budget.getForActiveOrg, {});
+  const extra = useQuery(api.account.budget.extraUsageForActiveOrg, {});
+  const extraUsageInvoiceUrl = useAction(api.stripe.extraUsageInvoiceUrl);
   const createCheckoutSession = useAction(api.stripe.createCheckoutSession);
   const createPortalSession = useAction(api.stripe.createPortalSession);
 
@@ -156,7 +171,13 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
     ownerOnly,
     plan,
     searchParams.get("success") === "true",
+    extra,
   );
+  const noticeActions = {
+    upgrade: handleUpgrade,
+    portal: handlePortal,
+    invoice: handlePayInvoice,
+  };
 
   async function handleUpgrade(): Promise<void> {
     setCheckoutLoading(true);
@@ -191,6 +212,18 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
     }
   }
 
+  async function handlePayInvoice(): Promise<void> {
+    setInvoiceLoading(true);
+    setActionError(null);
+    try {
+      const { url } = await extraUsageInvoiceUrl({});
+      window.location.href = url;
+    } catch (err) {
+      setActionError(toErrorMessage(err));
+      setInvoiceLoading(false);
+    }
+  }
+
   return (
     <div className="grid gap-8">
       <Section
@@ -201,6 +234,7 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
       >
         <PlanCard
           budget={budget}
+          extra={extra}
           current={shown}
           status={seats?.status}
           usageHref={tabHref(basePath, "usage", searchParams.toString())}
@@ -226,24 +260,26 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
         <NoticeBar
           notice={notice}
           actionable={notice.action === "upgrade" ? canUpgrade : isOwner}
-          disabled={checkoutLoading || portalLoading}
-          onAction={notice.action === "upgrade" ? handleUpgrade : handlePortal}
+          disabled={checkoutLoading || portalLoading || invoiceLoading}
+          onAction={noticeActions[notice.action ?? "portal"]}
         />
       )}
 
-      <SeatsSection seats={seats} />
+      <SeatsSection seats={seats} extra={extra} month={budget?.month} />
     </div>
   );
 }
 
 function PlanCard({
   budget,
+  extra,
   current,
   status,
   usageHref,
   actions,
 }: {
   budget: BudgetUsage | null | undefined;
+  extra: ExtraUsage | null | undefined;
   current: PlanTier;
   status: string | null | undefined;
   usageHref: string;
@@ -257,22 +293,44 @@ function PlanCard({
 
   return (
     <div className="overflow-hidden rounded-2xl border border-border bg-card">
-      <PlanTable current={current} status={status ?? null} />
+      <PlanTable
+        current={current}
+        status={status ?? null}
+        ratesEur={extra?.firstMonth ? extra.ratesEur : null}
+      />
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-3 py-2.5">
-        <ClosestCap budget={budget} usageHref={usageHref} />
+        <ClosestCap
+          budget={budget}
+          usageHref={usageHref}
+          extraState={extra?.state ?? "off"}
+        />
         {actions}
       </div>
     </div>
   );
 }
 
+// `ratesEur` is null while extra usage is switched off: the table then looks as before.
 function PlanTable({
   current,
   status,
+  ratesEur,
 }: {
   current: PlanTier;
   status: string | null;
+  ratesEur: ExtraUsage["ratesEur"] | null;
 }): React.JSX.Element {
+  const rows = ratesEur
+    ? LIMIT_ROWS.map((row) =>
+        row.key === "storageGb"
+          ? {
+              ...row,
+              help: `${row.help} Extra is charged on the month's average size above the included amount.`,
+            }
+          : row,
+      )
+    : LIMIT_ROWS;
+
   return (
     <>
       <div className="hidden sm:block">
@@ -285,10 +343,13 @@ function PlanTable({
                   <PlanName plan={plan} current={current} status={status} />
                 </TableHead>
               ))}
+              {ratesEur && (
+                <TableHead className="text-right">Extra on Pro</TableHead>
+              )}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {LIMIT_ROWS.map((row) => (
+            {rows.map((row) => (
               <TableRow key={row.key}>
                 <TableCell>
                   <ResourceLabel row={row} />
@@ -298,6 +359,15 @@ function PlanTable({
                     <LimitValue row={row} plan={plan} current={current} />
                   </TableCell>
                 ))}
+                {ratesEur && (
+                  <TableCell className="text-right">
+                    {row.extra && (
+                      <span className="tabular-nums text-muted-foreground">
+                        {extraPrice(row.extra, ratesEur)}
+                      </span>
+                    )}
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </TableBody>
@@ -310,7 +380,7 @@ function PlanTable({
               <PlanName plan={plan} current={current} status={status} />
             </h3>
             <dl>
-              {LIMIT_ROWS.map((row) => (
+              {rows.map((row) => (
                 <div
                   key={row.key}
                   className="flex items-center justify-between gap-4 border-t border-border px-2 py-2"
@@ -320,6 +390,11 @@ function PlanTable({
                   </dt>
                   <dd>
                     <LimitValue row={row} plan={plan} current={current} />
+                    {ratesEur && row.extra && isMaxPlan(plan) && (
+                      <span className="tabular-nums text-muted-foreground">
+                        , then {extraPrice(row.extra, ratesEur)}
+                      </span>
+                    )}
                   </dd>
                 </div>
               ))}
@@ -415,8 +490,12 @@ function AddSeatButton({ seats }: { seats: OrgSeats }): React.JSX.Element {
 
 function SeatsSection({
   seats,
+  extra,
+  month,
 }: {
   seats: OrgSeats | undefined;
+  extra: ExtraUsage | null | undefined;
+  month: string | undefined;
 }): React.JSX.Element | null {
   const owner = seats?.enforced === true && seats.isOwner;
   const holders = useQuery(api.stripe.listSeatHolders, owner ? {} : "skip");
@@ -462,7 +541,12 @@ function SeatsSection({
           </div>
         )}
       </Section>
-      {paid && <MonthlyBill extraSeats={extraSeats} />}
+      {paid && (
+        <MonthlyBill
+          extraSeats={extraSeats}
+          extraRows={extra && month ? extraUsageRows(extra, month) : []}
+        />
+      )}
     </>
   );
 }
@@ -492,8 +576,10 @@ function YourSeat({ seats }: { seats: OrgSeats }): React.JSX.Element {
 
 function MonthlyBill({
   extraSeats,
+  extraRows,
 }: {
   extraSeats: number;
+  extraRows: ReturnType<typeof extraUsageRows>;
 }): React.JSX.Element {
   return (
     <Section title="What you pay each month">
@@ -531,6 +617,16 @@ function MonthlyBill({
                 </span>
               </TableCell>
             </TableRow>
+            {extraRows.map((row) => (
+              <TableRow key={row.label}>
+                <TableCell>
+                  <span className="text-muted-foreground">{row.label}</span>
+                </TableCell>
+                <TableCell className="text-right">
+                  <span className="tabular-nums">{row.amount}</span>
+                </TableCell>
+              </TableRow>
+            ))}
           </TableBody>
         </Table>
       </div>
@@ -538,12 +634,15 @@ function MonthlyBill({
   );
 }
 
+// While extra usage is on, passing 100% stops nothing and is not shown as alarm.
 function ClosestCap({
   budget,
   usageHref,
+  extraState,
 }: {
   budget: BudgetUsage | null;
   usageHref: string;
+  extraState: ExtraUsage["state"];
 }): React.JSX.Element {
   const used = budget?.usedPercent;
 
@@ -553,10 +652,12 @@ function ClosestCap({
         <span
           className={cn(
             "text-sm tabular-nums",
-            BUDGET_LEVEL_TEXT[budget.level],
+            extraState === "on"
+              ? BUDGET_LEVEL_TEXT.ok
+              : BUDGET_LEVEL_TEXT[budget.level],
           )}
         >
-          {formatPercent(used)} used
+          {extraState === "off" ? formatPercent(used) : extraPercent(used)} used
         </span>
       )}
       <Button
@@ -618,6 +719,11 @@ function NoticeBar({
       )}
     >
       <p className="text-sm text-foreground">{notice.text}</p>
+      {notice.detail && (
+        <span className="text-sm tabular-nums text-muted-foreground">
+          {notice.detail}
+        </span>
+      )}
       {notice.action && actionable && (
         <Button
           size="sm"
@@ -670,6 +776,7 @@ function pickNotice(
   ownerOnly: string | null,
   plan: PlanTier,
   checkoutReturned: boolean,
+  extra: ExtraUsage | null | undefined,
 ): Notice | null {
   const { status, billing } = seats ?? { status: null, billing: null };
   if (PAYMENT_DUE_STATUSES.has(status)) {
@@ -682,6 +789,18 @@ function pickNotice(
   }
   if (checkoutReturned && plan === DEFAULT_PLAN) return ACTIVATING_NOTICE;
   if (!budget) return null;
+  const overage =
+    extra && seats ? extraUsageNotice(extra, budget, seats) : null;
+  if (overage) {
+    return {
+      tone: overage.tone,
+      text: overage.text,
+      ...(overage.detail ? { detail: overage.detail } : {}),
+      ...(overage.payInvoice
+        ? { action: "invoice", actionLabel: "Pay invoice" }
+        : {}),
+    };
+  }
   const reset = billingReset(budget.month);
   // Storage is a size: a new month does not free it, deleting files does.
   const storage = capsReached(

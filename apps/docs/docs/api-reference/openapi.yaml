@@ -288,7 +288,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "402":
-          description: The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`). Refused before any model call or sandbox start, as a JSON envelope. Retrying does not help. A monthly cap clears with an upgrade or at the next UTC month. Storage is a size measured once a day that a new month does not free, so the message names a full storage limit, and it clears once files are deleted (seen at the next daily measurement) or the plan is upgraded. Only the managed BeeBlast service enforces caps.
+          description: The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`). Refused before any model call or sandbox start, as a JSON envelope. Retrying does not help. A monthly cap clears with an upgrade or at the next UTC month. Storage is a size measured once a day that a new month does not free, so the message names a full storage limit, and it clears once files are deleted (seen at the next daily measurement) or the plan is upgraded. Where extra usage is switched on, a Pro account is not refused at its included amounts. It keeps running and the extra usage is billed afterwards. It then gets this answer only while a payment for extra usage is unpaid, and that clears once the invoice is paid. Only the managed BeeBlast service enforces caps.
           content:
             application/json:
               schema:
@@ -5230,9 +5230,26 @@ paths:
       tags: [Workspaces]
       summary: Rename a workspace file or folder
       description: >-
-        Moving a folder up is refused with 400, and nothing moves, when one of its files would
-        overwrite another. For example, `a/b` cannot move to `a` while it holds both `x` and `b/x`.
-        Rename it to an unused name first, then move it.
+        Refused with 409, and nothing moves, when a file would land on another file, on a folder of
+        the same name, below a path that is a file, or back inside the folder being moved. The
+        message names the item. A file with the same content, content type, encoding and mode is not
+        a clash: it stays, and the original is deleted. Files over 16 MiB are compared by ETag only,
+        and storage that sends no ETags treats every taken name as a clash.
+        A file over 5 GiB, or one whose new path would pass 1024 bytes with the storage prefix,
+        cannot move: the call is refused with 400, names it, and moves nothing. A folder can move
+        into an existing folder when nothing clashes. A folder moves up to 16 files at a time, so a
+        call that fails halfway leaves the rest in place, and the same call again moves it, with two
+        exceptions. If it failed between the copy and the delete of files over 16 MiB whose ETag the
+        copy changed, or of any files in storage that sends no ETags, each next call is refused and
+        names one of them: check both copies, delete one and call again. If the path, or a name
+        inside it, is both a file and a folder, the next call can be refused because the new name is
+        taken: rename what is left to an unused name. The check runs before the move: a file another
+        writer adds at the destination meanwhile is overwritten. An edit to a file while it is being
+        moved stops the move with 409, and the file is at both names: check both. If they are equal,
+        call again, or delete one when that call is refused as above; if not, delete the one you do
+        not want. Deleting a name that is also a folder removes the whole folder: delete the single
+        object in the bucket itself. An edit in the moment right before the delete can still be
+        lost.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -5269,6 +5286,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: Something already has that name at the destination, an item would land back inside the folder being moved, or a file changed during the move
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags: [Workspaces]
       summary: Delete a workspace file or folder
@@ -6421,8 +6444,10 @@ paths:
         monthly price (extra developer seats are billed on top and not
         included), the stage's model tokens so far and forecast to the month's
         end at public per-million USD rates, and each plan limit's use,
-        forecast and the UTC day it runs out at this pace. Usage past a limit
-        stops runs; it is never billed. `range` is ignored.
+        forecast and the UTC day it runs out at this pace. Past a limit, Hobby
+        stops runs and is never billed. Pro keeps running while
+        `extraUsage.state` is `on`, and `extraUsage` holds what the extra
+        costs so far. `range` is ignored.
       security: [{ BearerAuth: [] }]
       parameters:
         - name: project
@@ -7632,7 +7657,7 @@ components:
         ingressGb: { type: number }
     StageBill:
       type: object
-      required: [month, enforced, plan, planEur, modelCost, limits]
+      required: [month, enforced, plan, planEur, modelCost, extraUsage, limits]
       properties:
         month: { type: string, description: "UTC month, `YYYY-MM`." }
         enforced:
@@ -7666,11 +7691,29 @@ components:
               type: array
               items: { type: string }
               description: Models with no public rate, not counted.
+        extraUsage:
+          type: object
+          description: Use past the plan limits this month, billed afterwards on Pro.
+          required: [state, soFarEur, billedEur]
+          properties:
+            state:
+              type: string
+              enum: ["off", "on", paused]
+              description: >-
+                `on` keeps running past the limits, `paused` stops at them until
+                a failed payment for extra usage is paid, `off` stops at them.
+            soFarEur:
+              {
+                type: number,
+                description: "This month's extra usage, `billedEur` included.",
+              }
+            billedEur: { type: number, description: "Already invoiced." }
         limits:
           type: array
           items:
             type: object
-            required: [resource, used, cap, forecast, runsOut]
+            required:
+              [resource, used, cap, forecast, runsOut, extraEur, extraRateEur]
             properties:
               resource:
                 {
@@ -7692,6 +7735,14 @@ components:
                 type: [string, "null"]
                 format: date
                 description: UTC day the cap runs out at this pace, null when it lasts the month.
+              extraEur:
+                {
+                  type: number,
+                  description: "This month's extra usage of the resource.",
+                }
+              extraRateEur:
+                type: [number, "null"]
+                description: Price of one hour or GB past the cap, null while extra usage is not charged.
     ResourceUsage:
       type: object
       required: [project, from, to, trackedFrom, totals, rows]
@@ -8428,7 +8479,7 @@ components:
                 | `account_not_found` | 404 | The account being deleted no longer exists. |
                 | `agent_name_exists` | 409 | An agent with this name already exists in the account. |
                 | `bad_gateway` | 502 | Default for a 502: an upstream answered with an error. |
-                | `budget_exhausted` | 402 | A monthly plan cap or the storage limit is used up. Upgrade or wait for next month; for storage, delete files or upgrade. |
+                | `budget_exhausted` | 402 | A monthly plan cap or the storage limit is used up. Upgrade or wait for next month; for storage, delete files or upgrade. On Pro with extra usage on, a payment for extra usage is unpaid: pay the open invoice in Billing. |
                 | `conflict` | 409 | Default for a 409: the request conflicts with current state. |
                 | `conversation_busy` | 409 | Another run holds this conversation. Retry when it finishes. |
                 | `conversation_not_found` | 404 | A `continue` request named a conversation key with no session behind it. |

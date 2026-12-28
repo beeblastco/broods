@@ -6,7 +6,9 @@ import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
+import { accountCipher } from "../model/accountKeys";
 import { sha256Hex } from "../model/accountSecrets";
+import { decryptSandboxConfig } from "../model/cliSync";
 import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");
@@ -242,6 +244,168 @@ test("a canvas save from before the add keeps the new card, a later one can dele
     seen: fresh.updatedAt,
   });
   expect(await ids()).not.toContain(added.sandboxId);
+});
+
+test("a canvas edit keeps the settings its card never shows", async () => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  const caller = t.withIdentity({ subject: AUTH_ID });
+  const stored = {
+    ...CONFIG,
+    envVars: { API_KEY: "kept" },
+    options: { region: "eu-west-1" },
+    timeout: 60,
+  };
+  const { sandboxId } = await caller.mutation(api.canvas.addSandbox, {
+    ...scope,
+    name: "builder",
+    config: stored,
+  });
+  const readConfig = async (): Promise<Record<string, unknown>> =>
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.get(sandboxId))!;
+
+      return await decryptSandboxConfig(
+        row,
+        await accountCipher(ctx, row.accountId),
+      );
+    });
+  const save = async (
+    data: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> => {
+    const layout = (await caller.query(api.canvas.getByProject, scope))!;
+    const [card] = layout.nodes;
+    await caller.mutation(api.canvas.saveLayout, {
+      ...scope,
+      nodes: [{ ...card, data: { ...card.data, ...data } }],
+      edges: [],
+    });
+
+    return await readConfig();
+  };
+
+  await t.run(
+    async (ctx) => await ctx.db.patch(sandboxId, { description: "Build box" }),
+  );
+
+  expect(await save({ label: "renamed" })).toEqual(stored);
+  expect(
+    await save({ config: { ...CONFIG, permissionMode: "bypass" } }),
+  ).toEqual({ ...stored, permissionMode: "bypass" });
+  expect(await t.run(async (ctx) => await ctx.db.get(sandboxId))).toMatchObject(
+    { name: "renamed", description: "Build box" },
+  );
+
+  // A name the API set is not the card's to put back.
+  await t.run(async (ctx) => await ctx.db.patch(sandboxId, { name: "ci-box" }));
+  await save({ config: { ...CONFIG, permissionMode: "edit" } });
+  expect((await t.run(async (ctx) => await ctx.db.get(sandboxId)))?.name).toBe(
+    "ci-box",
+  );
+
+  // A new card without a config that finds the row by its name takes and shows the row's.
+  await t.run(async (ctx) => {
+    const layout = (await ctx.db.query("canvasLayouts").first())!;
+    await ctx.db.patch(layout._id, { nodes: [] });
+  });
+  const taken = await caller.mutation(api.canvas.saveLayout, {
+    ...scope,
+    nodes: [
+      {
+        id: "new-card",
+        type: "sandbox",
+        position: { x: 0, y: 0 },
+        data: { label: "ci-box" },
+      },
+    ],
+    edges: [],
+  });
+  expect(await readConfig()).toEqual({ ...stored, permissionMode: "edit" });
+  expect(taken.nodes[0].data.config).toEqual({
+    ...CONFIG,
+    permissionMode: "edit",
+  });
+
+  await t.run(
+    async (ctx) => await ctx.db.patch(sandboxId, { encryptionTag: "broken" }),
+  );
+  await expect(save({ config: CONFIG })).rejects.toThrow("cannot be read");
+});
+
+test("a new card that takes over a sandbox's name gets only the settings it shows", async () => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  const caller = t.withIdentity({ subject: AUTH_ID });
+  const { sandboxId } = await caller.mutation(api.canvas.addSandbox, {
+    ...scope,
+    name: "builder",
+    config: {
+      ...CONFIG,
+      envVars: { API_KEY: "old" },
+      network: { mode: "allow-all" },
+      persistent: true,
+    },
+  });
+  await t.run(async (ctx) => {
+    const layout = (await ctx.db.query("canvasLayouts").first())!;
+    await ctx.db.patch(layout._id, { nodes: [] });
+  });
+
+  const saved = await caller.mutation(api.canvas.saveLayout, {
+    ...scope,
+    nodes: [
+      {
+        id: "new-card",
+        type: "sandbox",
+        position: { x: 0, y: 0 },
+        data: { label: "builder", config: CONFIG },
+      },
+    ],
+    edges: [],
+  });
+  const config = await t.run(async (ctx) => {
+    const row = (await ctx.db.get(sandboxId))!;
+
+    return await decryptSandboxConfig(
+      row,
+      await accountCipher(ctx, row.accountId),
+    );
+  });
+
+  expect(saved.nodes[0].data.resourceId).toBe(sandboxId);
+  expect(config).toEqual(CONFIG);
+});
+
+test("renaming a card shows the access the API turned on", async () => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  const caller = t.withIdentity({ subject: AUTH_ID });
+  await caller.mutation(api.canvas.addSandbox, {
+    ...scope,
+    name: "builder",
+    config: { ...CONFIG, network: { mode: "allow-all" }, persistent: true },
+  });
+  const layout = (await caller.query(api.canvas.getByProject, scope))!;
+  const [card] = layout.nodes;
+  const stale = { ...card, data: { ...card.data, config: CONFIG } };
+  await t.run(
+    async (ctx) =>
+      await ctx.db.patch((await ctx.db.query("canvasLayouts").first())!._id, {
+        nodes: [stale],
+      }),
+  );
+
+  const saved = await caller.mutation(api.canvas.saveLayout, {
+    ...scope,
+    nodes: [{ ...stale, data: { ...stale.data, label: "renamed" } }],
+    edges: [],
+  });
+
+  expect(saved.nodes[0].data.config).toEqual({
+    ...CONFIG,
+    network: { mode: "allow-all" },
+    persistent: true,
+  });
 });
 
 async function seed(t: T): Promise<Scope> {
