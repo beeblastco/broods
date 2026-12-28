@@ -219,6 +219,27 @@ test("back on Pro in the same month, the limit continues where it stopped, and H
   expect(await egress()).toBe(50);
 });
 
+test("an earlier month with no use recorded on Pro still shows its whole use", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+  vi.useFakeTimers({ now: Date.UTC(2026, 7, 23, 12) });
+  const t = poolTest();
+  const { accountId } = await seedOrg(t, PAYER, "free", "A");
+  await record(t, accountId, { egressGb: HOBBY_EGRESS });
+
+  vi.setSystemTime(NOW);
+  await setPlan(t, PAYER, "pro");
+  await record(t, accountId, { egressGb: PRO_EGRESS / 5 });
+
+  const earlier = await t.query(api.account.budget.getForActiveOrg, {
+    month: "2026-08",
+  });
+  expect(earlier?.counted.egressGb).toBe(HOBBY_EGRESS);
+  expect(earlier?.usedPercent).toBe((HOBBY_EGRESS / PRO_EGRESS) * 100);
+  const current = await t.query(api.account.budget.getForActiveOrg, {});
+  expect(current?.counted.egressGb).toBe(PRO_EGRESS / 5);
+  expect(current?.usedPercent).toBe(20);
+});
+
 test("the 80% warning on Pro waits for 80% of use made on Pro", async () => {
   vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
   vi.useFakeTimers({ now: NOW });

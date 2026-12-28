@@ -370,7 +370,10 @@ export async function budgetUsage(
       : null;
   const poolTotals = pool ? toAmounts(pool.usage, pool.storageGb) : null;
   const counted = pool
-    ? toAmounts(countedUsage(plan, pool), pool.storageGb)
+    ? toAmounts(
+        countedUsage(plan, pool, month === currentMonth),
+        pool.storageGb,
+      )
     : totals;
   const shares = pool ? capShares(counted, caps) : orgShares;
   const usedPercent = closestShare(shares);
@@ -568,9 +571,16 @@ function closestShare(shares: Record<keyof ResourceCaps, number>): number {
 }
 
 // Pro's limits measure only the use made while on Pro; Hobby's measure the whole month.
-function countedUsage(plan: Plan, pool: PoolRead): UsageQuantities {
+// An earlier month with no Pro use recorded shows its whole use.
+function countedUsage(
+  plan: Plan,
+  pool: PoolRead,
+  current: boolean,
+): UsageQuantities {
   if (plan !== "pro") return pool.usage;
-  const onPro = pool.row && "proUsage" in pool.row ? pool.row.proUsage : {};
+  const onPro =
+    pool.row && "proUsage" in pool.row ? pool.row.proUsage : undefined;
+  if (!onPro && !current) return pool.usage;
 
   return { ...EMPTY_USAGE, ...onPro };
 }
@@ -655,7 +665,7 @@ async function readBudget(
   const month = meterMonth(now);
   const pool = await readPool(ctx, accountId, org, month, true);
   const shares = capShares(
-    toAmounts(countedUsage(plan, pool), pool.storageGb),
+    toAmounts(countedUsage(plan, pool, true), pool.storageGb),
     PLAN_LIMITS[plan].caps,
   );
 
