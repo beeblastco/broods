@@ -2,6 +2,7 @@ import {
   afterAll,
   afterEach,
   beforeEach,
+  describe,
   expect,
   jest,
   setSystemTime,
@@ -3545,6 +3546,97 @@ test("a replay is held up to about 16 MB, and a task that starts after that wait
     "large3",
     "late",
   ]);
+});
+
+describe("all tabs together hold about 64 MB", () => {
+  const open = {
+    traceId: "open",
+    kind: "task" as const,
+    spanId: "open",
+    status: "running" as const,
+  };
+
+  // A tab that holds 16 MB and has no room yet. It takes `rows` rows once it has.
+  async function holdingTab(rows: number): Promise<TracesClient> {
+    let read = 0;
+    const row = { traceId: "large", name: "x".repeat(4 * 1024 * 1024) };
+    const large = {
+      ...row,
+      toJSON: (): object => {
+        read += 1;
+
+        return row;
+      },
+    };
+    const tab = tracesClient({
+      tempo: hangingTempo,
+      took: (): void => {
+        if (tab.seen.length === rows) tab.fullUntil = Infinity;
+      },
+    });
+    tab.fullUntil = Infinity;
+    // Its task is found only when it may hold more than 12 MB.
+    await tab.subscribe(
+      liveTraceStream([large, large, large, open, large, "last"]).nats,
+    );
+    await waitForCondition(() => read === 4);
+    await settleMicrotasks();
+
+    return tab;
+  }
+
+  async function read(tab: TracesClient, rows: number): Promise<unknown[]> {
+    tab.fullUntil = 0;
+    await waitForCondition(() => tab.seen.length === rows);
+    await settleMicrotasks();
+
+    return tab.seen;
+  }
+
+  async function smallTab(): Promise<TracesClient> {
+    const tab = tracesClient({ tempo: hangingTempo });
+    await tab.subscribe(liveTraceStream(["old", open, "last"]).nats);
+
+    return tab;
+  }
+
+  const inFull = ["open", "large", "large", "large", "open", "large", "last"];
+
+  test.each<[string, number, (tab: TracesClient) => unknown]>([
+    ["closes before its first row", 0, (tab) => tab.socket.close()],
+    ["closes after half of its rows", 3, (tab) => tab.socket.close()],
+    [
+      "opens another list",
+      0,
+      (tab) => tab.subscribe(liveTraceStream([]).nats, { backfill: 0 }),
+    ],
+    ["reads all of its rows", inFull.length, (): void => {}],
+  ])(
+    "a tab that %s gives its part back",
+    async (_, rows, leave) => {
+      // The clock stands still while it reads: a busy machine would run into the 2 seconds.
+      jest.useFakeTimers();
+      const tabs: TracesClient[] = [];
+      while (tabs.length < 4) tabs.push(await holdingTab(rows));
+      // Nothing is left for it, so each row goes out once, in its turn.
+      expect(await read(await smallTab(), 3)).toEqual(["old", "open", "last"]);
+
+      if (rows > 0) {
+        for (const tab of tabs)
+          expect(await read(tab, rows)).toEqual(inFull.slice(0, rows));
+        expect((await read(await smallTab(), 4))[0]).toBe("open");
+      }
+      for (const tab of tabs) await leave(tab);
+      // The wait for room looks again every so often.
+      jest.advanceTimersByTime(100);
+      await settleMicrotasks();
+
+      const next: TracesClient[] = [];
+      while (next.length < 4) next.push(await holdingTab(1));
+      for (const tab of next) expect(await read(tab, 1)).toEqual(["open"]);
+    },
+    20_000,
+  );
 });
 
 test("a feed that breaks while the held replay goes out ends with the rows it had", async () => {

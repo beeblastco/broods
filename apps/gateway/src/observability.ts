@@ -132,6 +132,8 @@ const OBS_HISTORY_MAX_WAIT_MS = 2 * 60 * 1000;
 const OBS_REPLAY_HOLD_MS = 2_000;
 // For each tab that opens. Reading the held rows takes a few times their size.
 const OBS_REPLAY_HOLD_BYTES = 16 * 1024 * 1024;
+// All sockets together. Past it a replay goes out as it is read, without its running tasks first.
+const OBS_HELD_MAX_BYTES = 64 * 1024 * 1024;
 // The rows sent ahead go out again with the replay, and everything else waits for them.
 const OBS_AHEAD_MAX_BYTES = 1024 * 1024;
 // nats.js queues a whole replay, so a slow logs reader waits only while its queue is small: the
@@ -154,6 +156,7 @@ const obsDrainWaiters = new WeakMap<
   Set<() => void>
 >();
 const tempoTraces = new Map<string, TempoTraceEntry>();
+let obsHeldBytes = 0;
 
 export function notifyObservabilityDrain(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
@@ -1235,48 +1238,62 @@ async function* runningTasksFirst(
   let heldBytes = 0;
   const running = new Map<string, { data: Uint8Array; startedAt: number }>();
   let next = source.next();
-  // The clock too, because rows that are already queued never give the timer a turn.
-  while (
-    held.length < pending &&
-    held.at(-1)?.info.pending !== 0 &&
-    heldBytes < OBS_REPLAY_HOLD_BYTES &&
-    Date.now() < holdUntil
-  ) {
-    // What was read still goes out when the feed fails.
-    const read = await Promise.race([next, timeUp.promise]).catch(
-      (): void => {},
-    );
-    if (!read || read.done) break;
-    const { data } = read.value;
-    held.push(read.value);
-    heldBytes += data.length;
-    next = source.next();
-    const row = parseJson(decoder.decode(data)) as ObservabilitySpanRow | null;
-    if (!row || !isRootSpanKind(row.kind)) continue;
-    if (row.status === "running")
-      running.set(row.spanId, { data: data, startedAt: row.startTimeMs });
-    else running.delete(row.spanId);
+  try {
+    // The clock too, because rows that are already queued never give the timer a turn.
+    while (
+      held.length < pending &&
+      held.at(-1)?.info.pending !== 0 &&
+      heldBytes < OBS_REPLAY_HOLD_BYTES &&
+      obsHeldBytes < OBS_HELD_MAX_BYTES &&
+      Date.now() < holdUntil
+    ) {
+      // What was read still goes out when the feed fails.
+      const read = await Promise.race([next, timeUp.promise]).catch(
+        (): void => {},
+      );
+      if (!read || read.done) break;
+      const { data } = read.value;
+      held.push(read.value);
+      heldBytes += data.length;
+      obsHeldBytes += data.length;
+      next = source.next();
+      const row = parseJson(
+        decoder.decode(data),
+      ) as ObservabilitySpanRow | null;
+      if (!row || !isRootSpanKind(row.kind)) continue;
+      if (row.status === "running")
+        running.set(row.spanId, { data: data, startedAt: row.startTimeMs });
+      else running.delete(row.spanId);
+    }
+    // An open promise keeps every row that was raced against it in memory.
+    clearTimeout(timer);
+    timeUp.resolve();
+    // Awaited only after the held rows: a feed that fails before then would end the process.
+    next.catch((): void => {});
+    let ahead = 0;
+    const aheadUntil = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
+    // By start: a task that started long ago and reports sandbox CPU can have the newest row.
+    for (const { data } of [...running.values()].sort(
+      (a, b) => b.startedAt - a.startedAt,
+    )) {
+      if (ahead >= OBS_AHEAD_MAX_BYTES || Date.now() >= aheadUntil) break;
+      ahead += data.length;
+      yield { data: data };
+    }
+    running.clear();
+    onAnnounced();
+    // Popped, so that a slow client does not keep the rows it already has in memory.
+    held.reverse();
+    while (held.length > 0) {
+      const row = held.pop()!;
+      yield row;
+      heldBytes -= row.data.length;
+      obsHeldBytes -= row.data.length;
+    }
+  } finally {
+    // The reader can leave at any row.
+    obsHeldBytes -= heldBytes;
   }
-  // An open promise keeps every row that was raced against it in memory.
-  clearTimeout(timer);
-  timeUp.resolve();
-  // Awaited only after the held rows: a feed that fails before then would end the process.
-  next.catch((): void => {});
-  let ahead = 0;
-  const aheadUntil = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
-  // A task that started long ago and reports sandbox CPU has the newest row, not the newest start.
-  for (const { data } of [...running.values()].sort(
-    (a, b) => b.startedAt - a.startedAt,
-  )) {
-    if (ahead >= OBS_AHEAD_MAX_BYTES || Date.now() >= aheadUntil) break;
-    ahead += data.length;
-    yield { data: data };
-  }
-  running.clear();
-  onAnnounced();
-  // Popped, so that a slow client does not keep the rows it already has in memory.
-  held.reverse();
-  while (held.length > 0) yield held.pop()!;
   for (let read = await next; !read.done; read = await source.next())
     yield read.value;
 }
