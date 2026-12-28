@@ -9,6 +9,7 @@ import {
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { sandboxIdleMs } from "@broods/convex/model/sandboxIdle";
+import { configObject, parseOr } from "@broods/convex/model/storedJson";
 
 // A card's status and its failed counts share one line: "Config missing" beside "3 of 41" fits.
 const STATUS_LINE_MAX_CHARS = 21;
@@ -37,6 +38,13 @@ const MACHINE_LEVEL: Record<MachineState, MemberLevel> = {
 const NOT_CONNECTED: StatusLabel = {
   color: IDLE_COLOR,
   label: "Not connected",
+};
+
+/** Set on the card of a workspace whose stored `disk` storage no longer exists. */
+const STORAGE_REMOVED: MemberStatus = {
+  color: "bg-warning",
+  label: "Storage removed",
+  level: "warn",
 };
 
 /** "Healthy" means ready to run; every other answer names what stops the agent. */
@@ -163,6 +171,7 @@ export function nodeStatus({
   if (nodeType === "agent") {
     return agentReadiness ? AGENT_READINESS_STATUS[agentReadiness] : null;
   }
+  if (live === STORAGE_REMOVED) return live;
   if (!connectedToAgent) return NOT_CONNECTED;
 
   return live ?? null;
@@ -230,10 +239,13 @@ export function summarizeMembers(
   };
 }
 
-/** Null for a workspace no sandbox mounts: it has no state of its own. */
+/** Null for a workspace no sandbox mounts, unless its storage is gone. */
 export function workspaceMemberStatus(
   state: WorkspaceSandboxState | undefined,
+  config?: Record<string, unknown>,
 ): MemberStatus | null {
+  if (parseOr(configObject, config?.storage, {}).provider === "disk")
+    return STORAGE_REMOVED;
   if (!state) return null;
   if (state.kind === "override") {
     return {

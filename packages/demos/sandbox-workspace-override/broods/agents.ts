@@ -2,7 +2,7 @@ import { defineAgent, defineSandbox, defineWorkspace, env } from "broods";
 
 export const defaultSandbox = defineSandbox({
   name: "default-sandbox",
-  provider: "lambda",
+  provider: "sandbox",
   network: { mode: "allow-all" },
   permissionMode: "bypass",
   timeout: 60,
@@ -10,7 +10,7 @@ export const defaultSandbox = defineSandbox({
 
 export const secureSandbox = defineSandbox({
   name: "secure-sandbox",
-  provider: "lambda",
+  provider: "sandbox",
   network: { mode: "deny-all" },
   permissionMode: "bypass",
   timeout: 60,

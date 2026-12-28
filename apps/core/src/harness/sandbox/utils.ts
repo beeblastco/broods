@@ -34,14 +34,16 @@ import type {
 
 // A provider SDK's thrown error, read leniently: any of these fields may be missing.
 const ERROR_FIELDS = z.looseObject({
-  message: z.optional(z.unknown()),
+  name: z.optional(z.unknown()),
   statusCode: z.optional(z.unknown()),
   status: z.optional(z.unknown()),
-  code: z.optional(z.unknown()),
+  response: z.optional(z.unknown()),
 });
-
-const SANDBOX_GONE_MESSAGE =
-  /not ?found|does not exist|no such|already (deleted|destroyed)/i;
+// E2B's SDK and the MicroVM API name a missing sandbox, with no status on the error.
+const GONE_ERROR_NAMES: ReadonlySet<unknown> = new Set([
+  "ResourceNotFoundException",
+  "SandboxNotFoundError",
+]);
 
 const textEncoder = new TextEncoder();
 
@@ -83,14 +85,36 @@ export class SandboxCapacityError extends Error {}
 
 export class SandboxGoneError extends Error {}
 
+/** A sandbox kept because its mount holds writes that are not saved yet, `since` (Unix ms). */
+export class WorkspaceUnsavedError extends ClientError {
+  readonly since: number;
+
+  constructor(reason: string, since: number) {
+    super(
+      `The sandbox was kept, because its workspace's last writes are not saved yet: ${reason.trim() || "the mount did not say why"}. Release it again: an hour after the first try it is deleted without them`,
+      "workspace_unsaved",
+    );
+    this.since = since;
+  }
+}
+
 // The server answers `timed_out` itself; this only catches a server that never answers.
 export const EXEC_GRACE_MS = 15_000;
+
+/** Resolves to `answer` after `ms`: raced against a sandbox that may never answer. */
+export function answerAfter<T>(ms: number, answer: T): Promise<T> {
+  return new Promise((resolve): void => {
+    setTimeout((): void => resolve(answer), ms).unref();
+  });
+}
 
 export function execRunResult(
   request: SandboxRunRequest,
   response: SandboxExecResponse,
   provider: SandboxProvider,
   startedAt: number,
+  /** The sandbox a notice is about. */
+  sandboxId?: string,
 ): SandboxRunResult {
   const stdout = truncateText(response.stdout, request.outputLimitBytes);
   const stderr = truncateText(response.stderr, request.outputLimitBytes);
@@ -108,6 +132,9 @@ export function execRunResult(
     provider: provider,
     ...(typeof response.cpu_usec === "number" && response.cpu_usec > 0
       ? { cpuUsec: response.cpu_usec }
+      : {}),
+    ...(response.notice && sandboxId
+      ? { notice: { ...response.notice, mount: sandboxId } }
       : {}),
   };
 }
@@ -143,21 +170,20 @@ export function configuredSandboxSpecs(
     : undefined;
 }
 
+/**
+ * Whether a provider's API said the sandbox is gone. Ask it only about an error of a call to that
+ * API. No text counts: a command, a guest and a network answer "not found" too.
+ */
 export function isSandboxGoneError(error: unknown): boolean {
   if (error instanceof SandboxGoneError) return true;
   const fields = parseOr(ERROR_FIELDS, error);
-  const status = fields?.statusCode ?? fields?.status ?? fields?.code;
-  if (status === 404 || status === 410) {
-    return true;
-  }
-  const message = fields ? fields.message : error;
+  if (!fields) return false;
+  const status =
+    fields.statusCode ??
+    fields.status ??
+    parseOr(ERROR_FIELDS, fields.response)?.status;
 
-  // ENOTFOUND is a host name that did not resolve, which says nothing about the sandbox.
-  return (
-    typeof message === "string" &&
-    !message.includes("ENOTFOUND") &&
-    SANDBOX_GONE_MESSAGE.test(message)
-  );
+  return status === 404 || status === 410 || GONE_ERROR_NAMES.has(fields.name);
 }
 
 export function mergeSandboxEnv(
@@ -238,16 +264,14 @@ export function sandboxNamePrefix(reservationKey: string): string {
 
 /**
  * The key a call reserves its machine under. A workspace's key names the sandbox config too: two
- * configs on one workspace differ in network, image or credentials, so each has a machine. A
- * `worker` is no machine but the stored files of a `disk` workspace, which its configs share.
+ * configs on one workspace differ in network, image or credentials, so each has a machine.
  */
 export function sandboxReservationKey(
   request: SandboxReservationRef,
-  config: Pick<SandboxExecutorConfig, "controlPlane" | "provider">,
+  config: Pick<SandboxExecutorConfig, "controlPlane">,
 ): string | undefined {
   const { namespace, reservationKey } = request;
   if (reservationKey || !namespace) return reservationKey;
-  if (config.provider === "worker") return namespace;
 
   return configScopedKey(namespace, config.controlPlane?.sandboxConfigId);
 }
@@ -259,9 +283,37 @@ export function configScopedKey(
   return sandboxConfigId ? `${key}@${sandboxConfigId}` : key;
 }
 
-/** The workspace, or folder of one, that a reservation key names: folders go by it. */
+/** The workspace, or folder of one, that a reservation key names: folders and disks go by it. */
 export function keyNamespace(key: string): string {
   return key.replace(/^(fs-.+)@[^/@]+$/, "$1");
+}
+
+/** False for a harness machine's key, which goes on with `:` after its first hash. */
+export function isWorkspaceKey(key: string): boolean {
+  return /^fs-[^:/@]+(?:\/.+)?@[^/@]+$/.test(key);
+}
+
+/**
+ * Called before a sandbox is made for `key`: refuses a workspace's key from a call that does not
+ * name the workspace, as nothing would be mounted and its writes would answer ok and be lost.
+ */
+export function assertNamesWorkspace(
+  request: SandboxReservationRef,
+  key: string,
+  refusal = "The sandbox ended. It starts again, with its workspace, at the agent's next use",
+): void {
+  if (!request.namespace && isWorkspaceKey(key))
+    throw new ClientError(refusal, "conflict");
+}
+
+/** `keyNamespace` of a request that may name its workspace itself. */
+export function requestNamespace(
+  request: SandboxReservationRef,
+): string | undefined {
+  return (
+    request.namespace ??
+    (request.reservationKey && keyNamespace(request.reservationKey))
+  );
 }
 
 export function shellQuote(value: string): string {
@@ -331,7 +383,7 @@ export function workspacePath(
 
 function isExecResponse(value: object): value is SandboxExecResponse {
   const fields: Record<
-    Exclude<keyof SandboxExecResponse, "burst">,
+    Exclude<keyof SandboxExecResponse, "burst" | "notice">,
     [type: string, required: boolean]
   > = {
     ok: ["boolean", true],

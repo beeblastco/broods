@@ -10,8 +10,15 @@ import {
 
 import type { DaytonaSandboxExecutor as Executor } from "../../../../apps/core/src/harness/sandbox/daytona-executor.ts";
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
-import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
+import type {
+  SandboxExecutorConfig,
+  SandboxReservationRecord,
+} from "../../../../apps/core/src/harness/sandbox/types.ts";
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
+import {
+  sessionStdout,
+  startFakeFileSystem,
+} from "../../../../apps/core/tests/helpers/file-system.ts";
 
 interface Reply {
   exitCode: number;
@@ -78,7 +85,10 @@ function box(id: string, state = "started"): FakeDaytona {
     process: {
       run: async (...args: unknown[]): Promise<Ran> => {
         commands.push(args);
-        const reply = replies.shift() ?? { exitCode: 0, output: "ok\n" };
+        const reply = replies.shift() ?? {
+          exitCode: 0,
+          output: sessionStdout(String(args[0])) || "ok\n",
+        };
         const output = reply.output ?? "";
 
         return {
@@ -169,9 +179,11 @@ async function launch(
 }
 
 function stored(...ids: Array<string | undefined>): void {
-  const spy = spyOn(instanceStore, "getSandboxExternalId");
-  for (const id of ids) spy.mockResolvedValueOnce(id as string);
-  spy.mockResolvedValue(undefined as unknown as string);
+  const spy = spyOn(instanceStore, "getSandboxReservationRecord");
+  const row = (id: string | undefined): SandboxReservationRecord | null =>
+    id ? { externalId: id, claimedAt: 0, expiresAt: 0 } : null;
+  for (const id of ids) spy.mockResolvedValueOnce(row(id));
+  spy.mockResolvedValue(null);
   spies.push(spy);
 }
 
@@ -217,6 +229,16 @@ beforeEach((): void => {
 afterEach((): void => {
   for (const spy of spies) spy.mockRestore();
 });
+
+function clearFileSystemEnv(): void {
+  for (const name of [
+    "FILE_SYSTEM_URL",
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "FILE_SYSTEM_TOKEN_SECRET",
+    "FILE_SYSTEM_MOUNT_ADDRESS",
+  ])
+    delete process.env[name];
+}
 
 describe("daytona acquire", () => {
   test("restarts a stopped sandbox it reconnects to", async (): Promise<void> => {
@@ -466,102 +488,89 @@ describe("daytona run", () => {
     });
   });
 
-  test("mounts with the sandbox's own AWS keys when no mount role is set", async (): Promise<void> => {
-    const result = await new DaytonaSandboxExecutor(
-      config({
-        persistent: false,
-        envVars: {
-          AWS_ACCESS_KEY_ID: "ak",
-          AWS_SECRET_ACCESS_KEY: "sk",
-          AWS_SESSION_TOKEN: "st",
-        },
-        options: {
-          apiKey: "key",
-          mountAwsS3Buckets: true,
-          workspaceBucketName: "bkt",
-        },
-      }),
-    ).run({
-      code: "echo hi",
-      namespace: "ns-1",
-      timeoutSeconds: 30,
-      outputLimitBytes: 1024,
-    });
-
-    expect(result.ok).toBe(true);
-    const sent = JSON.stringify(commands);
-    expect(sent).toContain("mount-s3");
-    expect(sent).toContain('"AWS_ACCESS_KEY_ID":"ak"');
-    expect(sent).toContain('"AWS_SESSION_TOKEN":"st"');
-  });
-
-  test("passes only the keys it has when the sandbox env has no session token", async (): Promise<void> => {
-    const result = await new DaytonaSandboxExecutor(
-      config({
-        persistent: false,
-        network: { mode: "allow-all" },
-        envVars: { AWS_ACCESS_KEY_ID: "ak", AWS_SECRET_ACCESS_KEY: "sk" },
-        options: {
-          apiKey: "key",
-          mountAwsS3Buckets: true,
-          workspaceBucketName: "bkt",
-        },
-      }),
-    ).run({
-      code: "echo hi",
-      namespace: "ns-1",
-      timeoutSeconds: 30,
-      outputLimitBytes: 1024,
-    });
-
-    expect(result.ok).toBe(true);
-    const sent = JSON.stringify(commands);
-    expect(sent).toContain('"AWS_ACCESS_KEY_ID":"ak"');
-    expect(sent).not.toContain("AWS_SESSION_TOKEN");
-  });
-
-  test("refuses a mount with no AWS keys at all", async (): Promise<void> => {
-    await expect(
-      new DaytonaSandboxExecutor(
-        config({
-          persistent: false,
-          options: {
-            apiKey: "key",
-            mountAwsS3Buckets: true,
-            workspaceBucketName: "bkt",
-          },
-        }),
+  test("mounts the workspace over the file system with the token on that command alone", async (): Promise<void> => {
+    const fileSystem = startFakeFileSystem();
+    try {
+      const result = await new DaytonaSandboxExecutor(
+        config({ persistent: false }),
       ).run({
         code: "echo hi",
         namespace: "ns-1",
         timeoutSeconds: 30,
         outputLimitBytes: 1024,
-      }),
-    ).rejects.toThrow("Daytona AWS S3 mounts require");
+      });
+
+      expect(result.ok).toBe(true);
+      expect(creates[0]).toMatchObject({
+        networkPolicy: { blockAll: true, allowCidrs: ["127.0.0.1/32"] },
+      });
+      const [mount, command] = commands;
+      expect(String(mount?.[0])).toContain(
+        "file-system session up --json --server",
+      );
+      expect(JSON.stringify(mount?.[1])).toContain("FILE_SYSTEM_TOKEN");
+      expect(JSON.stringify(command)).not.toContain("FILE_SYSTEM_TOKEN");
+      expect(fileSystem.disks.has("ns-1")).toBe(true);
+    } finally {
+      fileSystem.stop();
+      clearFileSystemEnv();
+    }
   });
 
-  test("names the setup command that failed", async (): Promise<void> => {
+  test("a mount that fails says why", async (): Promise<void> => {
+    const fileSystem = startFakeFileSystem();
+    replies = [
+      {
+        exitCode: 7,
+        output: sessionStdout("exec file-system session up x", {
+          error: "no fusermount3",
+        }),
+      },
+    ];
+    try {
+      await expect(
+        new DaytonaSandboxExecutor(config({ persistent: false })).run({
+          code: "echo hi",
+          namespace: "ns-1",
+          timeoutSeconds: 30,
+          outputLimitBytes: 1024,
+        }),
+      ).rejects.toThrow("nothing was run: /ws: no fusermount3");
+      expect(deletes).toHaveLength(1);
+    } finally {
+      fileSystem.stop();
+      clearFileSystemEnv();
+    }
+  });
+
+  test("an image without file-system session says so", async (): Promise<void> => {
+    const fileSystem = startFakeFileSystem();
     replies = [{ exitCode: 1, output: "denied" }];
-
-    await expect(
-      new DaytonaSandboxExecutor(
-        config({
-          persistent: false,
-          envVars: { AWS_ACCESS_KEY_ID: "ak", AWS_SECRET_ACCESS_KEY: "sk" },
-          options: {
-            apiKey: "key",
-            mountAwsS3Buckets: true,
-            workspaceBucketName: "bkt",
-          },
+    try {
+      await expect(
+        new DaytonaSandboxExecutor(config({ persistent: false })).run({
+          code: "echo hi",
+          namespace: "ns-1",
+          timeoutSeconds: 30,
+          outputLimitBytes: 1024,
         }),
-      ).run({
+      ).rejects.toThrow("put a current file-system");
+      expect(deletes).toHaveLength(1);
+    } finally {
+      fileSystem.stop();
+      clearFileSystemEnv();
+    }
+  });
+
+  test("a deployment with no file system mount address cannot hold a workspace", async (): Promise<void> => {
+    await expect(
+      new DaytonaSandboxExecutor(config({ persistent: false })).run({
         code: "echo hi",
         namespace: "ns-1",
         timeoutSeconds: 30,
         outputLimitBytes: 1024,
       }),
-    ).rejects.toThrow("Daytona setup command failed");
-    expect(deletes).toHaveLength(1);
+    ).rejects.toThrow("This deployment cannot mount workspaces");
   });
 });
 
@@ -580,6 +589,7 @@ describe("daytona release", () => {
   });
 
   test("still drops the row when the sandbox is already gone", async (): Promise<void> => {
+    stored();
     getImpl = async (): Promise<FakeDaytona> => {
       throw gone();
     };
@@ -590,6 +600,7 @@ describe("daytona release", () => {
   });
 
   test("rethrows a release failure that is not a gone sandbox", async (): Promise<void> => {
+    stored();
     getImpl = async (): Promise<FakeDaytona> => {
       throw new Error("boom");
     };

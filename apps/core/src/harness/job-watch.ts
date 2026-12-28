@@ -83,6 +83,7 @@ interface JobWatch {
   sandbox: ReservedSandbox;
   executor: SandboxExecutor;
   labels: Pick<JobWatchRecord, "project" | "stage" | "sandboxName" | "traceId">;
+  mountRoot: string | undefined;
   secretValues: readonly string[];
   redactValues: readonly string[];
   ship: boolean;
@@ -159,6 +160,7 @@ export function watchLaunchedJob(job: {
   sandboxName: string;
   config: SandboxExecutorConfig;
   sandbox: ReservedSandbox;
+  mountRoot: string | undefined;
   isSensitive: () => boolean;
   isRunOver: () => boolean;
 }): { record: JobWatchRecord; start: () => void } | undefined {
@@ -183,6 +185,7 @@ export function watchLaunchedJob(job: {
     sandbox: job.sandbox,
     executor: executor,
     labels: labels,
+    mountRoot: job.mountRoot,
     secretValues: secretValues,
     isSensitive: job.isSensitive,
     isRunOver: job.isRunOver,
@@ -195,6 +198,7 @@ export function watchLaunchedJob(job: {
   return {
     record: {
       ...labels,
+      ...(job.mountRoot ? { mountRoot: job.mountRoot } : {}),
       owner: owner,
       secretsHash: secretsHash(accountId, secretValues),
     },
@@ -242,6 +246,7 @@ function addWatch(
     | "sandbox"
     | "executor"
     | "labels"
+    | "mountRoot"
     | "secretValues"
     | "isSensitive"
     | "isRunOver"
@@ -460,6 +465,7 @@ async function readOutput(
         jobId: watch.jobId,
         reservationKey: watch.sandbox.reservationKey,
         externalId: watch.sandbox.externalId,
+        ...(watch.mountRoot ? { mountRoot: watch.mountRoot } : {}),
         offset: offset,
         maxBytes: maxBytes,
         ...(machineOnly ? { machineOnly: true } : {}),
@@ -524,6 +530,7 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
     sandbox: row.sandbox,
     executor: executor,
     labels: row.jobWatch,
+    mountRoot: row.jobWatch.mountRoot,
     secretValues: secretValues,
     isSensitive: (): boolean => !isKnownClean,
     isRunOver: (): boolean => true,

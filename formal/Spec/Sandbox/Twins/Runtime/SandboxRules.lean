@@ -22,14 +22,20 @@ def platformWorkerProviders : List String := ["cloudflare", "worker"]
 
 def snapshotProviders : List String := ["sandbox", "lambda", "daytona", "e2b", "vercel"]
 
-def mountFlagProviders : List String := ["daytona", "sandbox"]
-
 def platformOptionKeys : List String := ["reservationKey", "workspaceRoot"]
 
 /-- `BOOT_HINT`. -/
 def bootHint : String := "set config.snapshot to pick what the sandbox boots from"
 
-/-- `RETIRED_OPTIONS[provider]`: each retired key with its hint, in `Object.entries` order. -/
+/-- `MOUNT_HINT`. -/
+def mountHint : String :=
+  "leave it out, workspaces mount through the deployment's file server"
+
+/-- `RETIRED_MOUNT_OPTIONS`, in `Object.entries` order. A read ignores these. -/
+def retiredMountOptions : List (String × String) :=
+  [("mountAwsS3Buckets", mountHint), ("s3Endpoint", mountHint)]
+
+/-- `RETIRED_OPTIONS[provider]`, in `Object.entries` order. -/
 def retiredOptions (provider : String) : List (String × String) :=
   match provider with
   | "daytona" =>
@@ -308,10 +314,18 @@ def assertStorageEndpoint (value label : String) : R Unit := do
     if cluster then unsup "ALLOW_PRIVATE_STORAGE_ENDPOINTS decides a cluster endpoint"
     else fail s!"{label} {problem}"
 
-/-- `assertNoRetiredOptions`. -/
-def assertNoRetiredOptions (provider : String) (options : Json) : R Unit := do
-  for (key, hint) in retiredOptions provider do
+/-- `assertNoneOf`. -/
+def assertNoneOf (retired : List (String × String)) (options : Json) : R Unit := do
+  for (key, hint) in retired do
     if has options key then fail s!"config.options.{key} was removed; {hint}"
+
+/-- `assertNoRetiredMountOptions`. -/
+def assertNoRetiredMountOptions (options : Json) : R Unit :=
+  assertNoneOf retiredMountOptions options
+
+/-- `assertNoRetiredOptions`. -/
+def assertNoRetiredOptions (provider : String) (options : Json) : R Unit :=
+  assertNoneOf (retiredOptions provider) options
 
 /-- `validateProviderOptions`. `Object.keys` order is lost in Lean's JSON, so two refused keys are not
 decided here. -/
@@ -329,17 +343,9 @@ def validateProviderOptions (provider : String) (options snapshot : Json) : R Un
   if has options "networkId" then
     let _ ← requireString (get options "networkId") "config.options.networkId"
     if provider != "vercel" then fail "config.options.networkId is only supported by the vercel provider"
-  if has options "mountAwsS3Buckets" then
-    match get options "mountAwsS3Buckets" with
-    | .bool _ => pure ()
-    | _ => fail "config.options.mountAwsS3Buckets must be a boolean"
-    if !mountFlagProviders.contains provider then
-      fail s!"config.options.mountAwsS3Buckets is only read by the daytona and sandbox providers, not {provider}; lambda and vercel mount any attached workspace without it"
   if provider == "machine" && has options "cwd" then
     let _ ← requireString (get options "cwd") "config.options.cwd"
-  if has options "s3Endpoint" then
-    let endpoint ← requireString (get options "s3Endpoint") "config.options.s3Endpoint"
-    assertStorageEndpoint endpoint "config.options.s3Endpoint"
+  assertNoRetiredMountOptions options
   assertNoRetiredOptions provider options
   if provider == "daytona" then
     let image ← optionalString (opt options "image") "config.options.image"
@@ -525,17 +531,26 @@ def normalizeSandboxConfig (value stored : Json) : R Json := do
   assertEnvVarsAndOptions value provider stored
   pure (buildNormalizedConfig value provider fallbackProvider network image snapshot persistentFields)
 
+/-- `resourceName`: a non-empty string whose trimmed text holds no control character. -/
+def checkResourceName (name : Json) : R Unit := do
+  if !isNonEmptyString name then fail "name must be a non-empty string"
+  let control (c : Char) : Bool := c.toNat < 0x20 || (0x7F ≤ c.toNat && c.toNat ≤ 0x9F)
+  match name with
+  | .str text =>
+    if (jsTrim text).toList.any control then fail "name must not contain control characters"
+  | _ => pure ()
+
 /-- `resourceCreateInput` with its first issue. -/
 def checkCreateInput (input : Json) : R Unit := do
   if !isObj input then fail "Request body must be an object"
-  if !isNonEmptyString (get input "name") then fail "name must be a non-empty string"
+  checkResourceName (get input "name")
   checkString "description" (opt input "description")
 
 /-- `resourceUpdateInput` with its first issue. -/
 def checkUpdateInput (input : Json) : R Unit := do
   if !isObj input then fail "Request body must be an object"
   match opt input "name" with
-  | some name => if !isNonEmptyString name then fail "name must be a non-empty string"
+  | some name => checkResourceName name
   | none => pure ()
   match opt input "description" with
   | none | some .null | some (.str _) => pure ()
@@ -580,6 +595,15 @@ def normalizeCreateInput (normalize : Json → R Json) (value : Json) : R Json :
   pure (objOf [("name", some (.str name)), ("description", trimmedField (get value "description")),
     ("config", some config)])
 
+/-- `withoutRetiredMountOptions`: the saved config, less the options a read ignores. -/
+def withoutRetiredMountOptions (config : Json) : Json :=
+  match opt config "options" with
+  | none => config
+  | some options =>
+    let kept := (entries options).filter fun (key, _) => (retiredMountOptions.lookup key).isNone
+    Json.mkObj ((entries config).map fun (key, item) =>
+      (key, if key == "options" then Json.mkObj kept else item))
+
 /-- `normalizeUpdateSandboxConfigInput`, over the config normalizer named. -/
 def normalizeUpdateInput (normalize : Json → R Json) (existing value : Json) : R Json := do
   checkUpdateInput value
@@ -589,18 +613,13 @@ def normalizeUpdateInput (normalize : Json → R Json) (existing value : Json) :
     | some patch =>
       if !isObj patch then fail "config must be an object"
       refuseProtoKey patch
-      normalize (← mergeConfigObjects existing patch)
+      normalize (← mergeConfigObjects (withoutRetiredMountOptions existing) patch)
   let name := (strAt value "name").map fun text => Json.str (jsTrim text)
   let description := match opt value "description" with
     | some .null => some Json.null
     | some item => trimmedField item
     | none => none
   pure (objOf [("name", name), ("description", description), ("config", some config)])
-
-/-- sandboxProviders.ts `supportsS3WorkspaceMount`. -/
-def supportsS3WorkspaceMount (provider : String) (options : Json) : Bool :=
-  ["lambda", "sandbox", "vercel"].contains provider ||
-    (provider == "daytona" && get options "mountAwsS3Buckets" == .bool true)
 
 /-- A provider argument as a string, or a stop. -/
 def providerArg (value : Json) : R String :=
@@ -657,6 +676,11 @@ def sandboxRulesTwins : List Spec.Twin :=
     twin (sandboxRules "assertStatelessProviderFields") fun args => do
       assertStatelessProviderFields (Spec.Twin.arg args 0) (← providerArg (Spec.Twin.arg args 1))
       pure .null,
+    twin (sandboxRules "assertNoRetiredMountOptions") fun args => do
+      assertNoRetiredMountOptions (Spec.Twin.arg args 0)
+      pure .null,
+    twin (sandboxRules "withoutRetiredMountOptions") fun args =>
+      pure (withoutRetiredMountOptions (Spec.Twin.arg args 0)),
     twin (sandboxRules "assertNoRetiredOptions") fun args => do
       assertNoRetiredOptions (← providerArg (Spec.Twin.arg args 0)) (Spec.Twin.arg args 1)
       pure .null,
@@ -701,8 +725,6 @@ def sandboxRulesTwins : List Spec.Twin :=
       if truthy (get row "projectId") && truthy (get row "stageId") then
         pure (Json.mkObj [("projectId", get row "projectId"), ("stageId", get row "stageId")])
       else pure (.str "account"),
-    twin "packages/convex/model/sandboxProviders.ts#supportsS3WorkspaceMount" fun args => do
-      pure (.bool (supportsS3WorkspaceMount (← providerArg (Spec.Twin.arg args 0)) (Spec.Twin.arg args 1))),
     twin "packages/convex/model/workspaceRules.ts#isClusterEndpoint" fun args => do
       match Spec.Twin.arg args 0 with
       | .str value => pure (.bool (← isClusterEndpoint value))

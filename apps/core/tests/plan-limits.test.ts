@@ -16,6 +16,7 @@ import {
   recordUsage,
   refundRun,
   resetPlanLimitsForTests,
+  workspaceDiskLimits,
 } from "../src/harness/plan-limits.ts";
 import { createSandboxExecutor } from "../src/harness/sandbox/index.ts";
 import type { CronRecord } from "../src/shared/domain/cron.ts";
@@ -129,6 +130,25 @@ afterEach(() => {
   setSystemTime();
   resetStorageForTests();
   delete process.env.SERVICE_AUTH_SECRET;
+});
+
+it("caps a workspace disk by the plan on the managed service, by the operator's setting elsewhere", async (): Promise<void> => {
+  expect(await workspaceDiskLimits(ACCOUNT_ID)).toEqual({
+    bytes: 10_000_000_000,
+  });
+
+  resetPlanLimitsForTests();
+  budget = { ...budget, enforced: false };
+  expect(await workspaceDiskLimits(ACCOUNT_ID)).toBeUndefined();
+
+  process.env.WORKSPACE_MAX_BYTES = "50000000000";
+  try {
+    expect(await workspaceDiskLimits(ACCOUNT_ID)).toEqual({
+      bytes: 50_000_000_000,
+    });
+  } finally {
+    delete process.env.WORKSPACE_MAX_BYTES;
+  }
 });
 
 describe("admitRun", () => {

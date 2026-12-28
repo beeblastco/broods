@@ -9,6 +9,7 @@ import { FETCH_TIMEOUT_MS } from "../harness/isolate/runner/pinned-fetch.mjs";
 import type {
   ChannelActions,
   ChannelAdapter,
+  ChannelClose,
   ChannelIdentity,
   ChannelIngressEvent,
   ChannelParseResult,
@@ -44,6 +45,7 @@ interface GitHubIssueRef {
   pull_request?: object;
   user?: { login?: string };
   state?: string;
+  closed_at?: string | null;
 }
 
 interface GitHubPullRequestRef {
@@ -52,6 +54,7 @@ interface GitHubPullRequestRef {
   body?: string | null;
   user?: { login?: string };
   state?: string;
+  closed_at?: string | null;
 }
 
 interface GitHubRepository {
@@ -246,6 +249,26 @@ export function createGitHubChannel(
         default:
           return { kind: "ignore" };
       }
+    },
+
+    closes: function (req): ChannelClose | undefined {
+      const event = req.headers["x-github-event"];
+      const resource = event === "issues" ? "issue" : event;
+      if (resource !== "issue" && resource !== "pull_request") return undefined;
+      const body = parseChannelWebhookBody<GitHubWebhookPayload>(
+        "github",
+        req.body,
+      );
+      if (body.kind === "ignore" || body.payload.action !== "closed")
+        return undefined;
+      const repository = body.payload.repository?.full_name;
+      const { number, closed_at: closedAt } = body.payload[resource] ?? {};
+      if (!repository || !number) return undefined;
+
+      return {
+        conversationKey: threadConversationKey(resource, repository, number),
+        closedAt: closedAt ? Date.parse(closedAt) : undefined,
+      };
     },
 
     actions: function (msg): ChannelActions {
@@ -750,6 +773,14 @@ const THREAD_KINDS = {
   pull_request: { segment: "pr", label: "Pull request" },
 } as const;
 
+function threadConversationKey(
+  resource: keyof typeof THREAD_KINDS,
+  repoFullName: string,
+  number: number,
+): string {
+  return `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:${THREAD_KINDS[resource].segment}:${number}`;
+}
+
 function parseThreadEvent(
   resource: "issue" | "pull_request",
   github: GitHubAdapter,
@@ -768,7 +799,7 @@ function parseThreadEvent(
     return { kind: "ignore" };
   }
   const eventId = `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`;
-  const conversationKey = `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:${THREAD_KINDS[resource].segment}:${number}`;
+  const conversationKey = threadConversationKey(resource, repoFullName, number);
   if (payload.action === "closed") {
     return {
       kind: "cleanup",

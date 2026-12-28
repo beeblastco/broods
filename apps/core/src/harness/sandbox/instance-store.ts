@@ -1,5 +1,10 @@
 import { runtime } from "../../shared/convex/runtime.ts";
-import type { SandboxProvider, SandboxReleaseTarget } from "./types.ts";
+import type {
+  ReservedMounts,
+  SandboxProvider,
+  SandboxReleaseTarget,
+  SandboxReservationRecord,
+} from "./types.ts";
 export function getSandboxExternalId(
   provider: SandboxProvider,
   reservationKey: string,
@@ -9,15 +14,10 @@ export function getSandboxExternalId(
     reservationKey: reservationKey,
   });
 }
-// `expiresAt` is unix seconds, the sweeper's clock.
 export function getSandboxReservationRecord(
   provider: SandboxProvider,
   reservationKey: string,
-): Promise<{
-  externalId: string;
-  claimedAt: number;
-  expiresAt: number;
-} | null> {
+): Promise<SandboxReservationRecord | null> {
   return runtime.query("getSandboxReservationRecord", {
     provider: provider,
     reservationKey: reservationKey,
@@ -43,6 +43,7 @@ export function claimSandboxInstance(
   externalId: string,
   accountId: string | undefined,
   ttlSeconds?: number,
+  mounts: ReservedMounts = {},
 ): Promise<boolean> {
   if (!accountId) return Promise.resolve(false);
 
@@ -52,6 +53,9 @@ export function claimSandboxInstance(
     externalId: externalId,
     accountId: accountId,
     ttlSeconds: ttlSeconds,
+    mountRoot: mounts.mountRoot,
+    mountSub: mounts.mountSub,
+    unsavedSince: mounts.unsavedSince,
   });
 }
 // Drops the reservation row while it still names `expectedExternalId`; with
@@ -75,12 +79,14 @@ export async function deleteSandboxInstance(
   });
 }
 // Only refreshes a row still naming `externalId`; the claim alone creates or repoints rows.
+// `mountRoot` is taken by a row that has none.
 export async function saveSandboxInstance(
   provider: SandboxProvider,
   reservationKey: string,
   externalId: string,
   accountId: string | undefined,
   ttlSeconds?: number,
+  mountRoot?: string,
 ): Promise<void> {
   if (!accountId) return;
 
@@ -90,5 +96,6 @@ export async function saveSandboxInstance(
     externalId: externalId,
     accountId: accountId,
     ttlSeconds: ttlSeconds,
+    mountRoot: mountRoot,
   });
 }

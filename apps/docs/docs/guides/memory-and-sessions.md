@@ -53,7 +53,7 @@ broods dreams undo support    # take the newest one back
 
 What to know:
 
-- It needs a workspace the agent can write memory to: memory on, a sandbox behind it, not on disk. With several such workspaces, it corrects the first.
+- It needs a workspace the agent can write memory to: memory on, with a sandbox behind it. With several such workspaces, it corrects the first.
 - A dream reads the chats since the last finished dream, at most the 100 newest and about 150,000 tokens, or 300,000 with the memories it reads along. The first one goes back 14 days. A night with no new chat costs nothing.
 - It runs on the agent's own model and your model key, and shows up in Usage.
 - With [partitioning](workspaces.md#partitioning), or a signed user token, each folder is corrected only from the chats that use that folder. One person's facts never reach another person's folder. A signed user token gives each conversation its own folder, so a dream does not carry a fact from one of that user's conversations to the next. Agents without partitioning share one memory between everyone who talks to them, dreaming or not. On a public agent, anyone who chats can shape that shared memory, so partition it or turn memory off.

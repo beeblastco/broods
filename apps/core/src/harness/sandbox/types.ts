@@ -10,6 +10,7 @@ import type {
   SandboxRunMetadata,
   SandboxSize,
 } from "../../shared/sandbox-sizes.ts";
+import type { WorkspaceNotice } from "./file-system-session.ts";
 
 export type {
   SandboxNetworkMode,
@@ -95,6 +96,8 @@ export interface SandboxRunResult {
   truncated?: boolean;
   provider: SandboxProvider;
   cpuUsec?: number;
+  /** Writes lost before this command: put `tellNotice` before what a reader gets. */
+  notice?: WorkspaceNotice;
 }
 
 // The hosted-MCP Lambda; metering it as "lambda" would bill it to the agent's sandbox.
@@ -113,6 +116,9 @@ export type SandboxJobState = "running" | "completed" | "failed" | "unknown";
 export interface SandboxJobHandle {
   jobId: string;
   externalId: string;
+  /** Where this machine keeps workspaces and jobs; the config's root may change later. */
+  mountRoot?: string;
+  notice?: WorkspaceNotice;
 }
 
 export interface SandboxJobStatus {
@@ -140,6 +146,8 @@ export interface SandboxJobReadRequest {
   reservationKey: string;
   // The machine the job was launched on; a replacement never holds its files.
   externalId: string;
+  // As the launch answered it.
+  mountRoot?: string;
   // Negative reads that many bytes from the end.
   offset: number;
   maxBytes: number;
@@ -172,15 +180,44 @@ export interface ReservedSandbox {
   reservationKey: string;
   externalId: string;
   ttlSeconds?: number;
+  /** The folder its workspace is mounted under. Unset when it holds none: a key never says. */
+  mountRoot?: string;
+  /** The `sub` of its mount tokens when that is not `externalId`: a MicroVM's. */
+  mountSub?: string;
+  /** When a release first kept it for its unsaved writes, in Unix ms. */
+  unsavedSince?: number;
+}
+
+/** What a reservation row says about its machine's mounts. */
+export type ReservedMounts = Pick<
+  ReservedSandbox,
+  "mountRoot" | "mountSub" | "unsavedSince"
+>;
+
+export interface SandboxReservationRecord {
+  externalId: string;
+  mountRoot?: string;
+  mountSub?: string;
+  claimedAt: number;
+  /** Unix seconds, the sweeper's clock. */
+  expiresAt: number;
 }
 
 export interface SandboxReleaseTarget {
   externalId: string | null;
+  mountRoot?: string;
+  mountSub?: string;
   instance: { ownCredentials: boolean; sandboxConfigId?: string } | null;
 }
 
-export interface SandboxReleaseRequest extends SandboxReservationRef {
+/** The mounts are set when the reservation row that kept them is already gone. */
+export interface SandboxReleaseRequest
+  extends SandboxReservationRef, ReservedMounts {
   expectedExternalId?: string;
+  /** Nothing is saved first: the workspace's files go too, or it has no live mount. */
+  discard?: boolean;
+  /** Who an audit event is for when the config names no account. */
+  accountId?: string;
 }
 
 export type SandboxSnapshotBuildState = "building" | "active" | "build_failed";
