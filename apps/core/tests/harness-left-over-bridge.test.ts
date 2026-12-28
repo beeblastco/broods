@@ -1,6 +1,6 @@
 import { createDeepAgents } from "@ai-sdk/harness-deepagents";
 import { createOpenCode } from "@ai-sdk/harness-opencode";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -80,6 +80,40 @@ describe.skipIf(!Bun.which("setsid")).each<[string, () => Adapter]>([
       await rm(home, { recursive: true, force: true });
     }
   });
+});
+
+it("ends an opencode bridge that is stopped before core is connected", async () => {
+  const stop = new AbortController();
+  const kill = mock(async (): Promise<void> => {});
+  const spawn = mock(async (_options: { abortSignal?: AbortSignal }) => {
+    setTimeout(() => stop.abort(new Error("stopped")), 50);
+
+    return {
+      stdout: new Response('{"type":"bridge-ready","port":4321}\n').body,
+      stderr: new ReadableStream(),
+      wait: () => new Promise(() => {}),
+      kill: kill,
+    };
+  });
+  const launch = createOpenCode({ provider: "anthropic", auth: AUTH }).doStart({
+    sessionId: "session-1",
+    sessionWorkDir: "/work",
+    abortSignal: stop.signal,
+    sandboxSession: {
+      id: "machine-1",
+      ports: [4321],
+      getPortEndpoint: async () => ({ url: "ws://127.0.0.1:1" }),
+      readTextFile: async () => null,
+      writeTextFile: async (): Promise<void> => {},
+      run: async () => ({ exitCode: 0, stdout: "/home/user", stderr: "" }),
+      spawn: spawn,
+    },
+  } as never);
+
+  await expect(launch).rejects.toThrow();
+  expect(kill).toHaveBeenCalledTimes(1);
+  // With the signal, a stop later in the turn would kill the bridge before it can save.
+  expect(spawn.mock.calls[0]?.[0].abortSignal).toBeUndefined();
 });
 
 type LeftOver = Bun.Subprocess<"pipe", "pipe", "inherit">;

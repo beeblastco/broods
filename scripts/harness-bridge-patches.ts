@@ -60,6 +60,22 @@ const OPENCODE_ENGINE_FIX: [string, string][] = [
     "async function endRuntime() {\n\tconst { client, sessionId } = runtime;\n\tif (client && sessionId) await Promise.race([legacySessionAbort({ client, sessionId }).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2e3))]);\n\tcloseRuntime();\n}\nfunction closeRuntime() {\n",
   ],
 ];
+// The run's stop signal killed the bridge before it could end that command and answer the stop. A
+// stop while the bridge starts, or one it does not answer, still ends it.
+const OPENCODE_STOP_FIX: [string, string][] = [
+  [
+    "\t\t\t\tenv,\n\t\t\t\tabortSignal: startOpts.abortSignal\n\t\t\t});\n\t\t\tconst stderrTail = [];\n",
+    "\t\t\t\tenv\n\t\t\t});\n\t\t\ttry {\n\t\t\tconst stderrTail = [];\n",
+  ],
+  [
+    "\t\t\t});\n\t\t}\n\t};\n}\nfunction validateBuiltinToolFiltering(",
+    "\t\t\t});\n\t\t\t} catch (error) {\n\t\t\t\tawait Promise.resolve(proc.kill()).catch(() => {});\n\t\t\t\tthrow error;\n\t\t\t}\n\t\t}\n\t};\n}\nfunction validateBuiltinToolFiltering(",
+  ],
+  [
+    '\t\t\t\t\tchannel.send({ type: "stop" });\n\t\t\t\t} catch (err) {\n\t\t\t\t\tclearTimeout(timer);\n\t\t\t\t\tunsub();\n\t\t\t\t\treject(err);\n\t\t\t\t}\n\t\t\t});\n',
+    '\t\t\t\t\tchannel.send({ type: "stop" });\n\t\t\t\t} catch (err) {\n\t\t\t\t\tclearTimeout(timer);\n\t\t\t\t\tunsub();\n\t\t\t\t\treject(err);\n\t\t\t\t}\n\t\t\t}).catch(async (error) => {\n\t\t\t\tawait Promise.resolve(proc?.kill()).catch(() => {});\n\t\t\t\tchannel.close();\n\t\t\t\tthrow error;\n\t\t\t});\n',
+  ],
+];
 const BRIDGE_FIXES: Record<string, [string, string][]> = {
   "@ai-sdk/harness-deepagents": DEEPAGENTS_MEMORY_FIX,
   "@ai-sdk/harness-opencode": OPENCODE_ENGINE_FIX,
@@ -117,7 +133,12 @@ async function adapterPatch(name: string, version: string): Promise<string> {
       index,
       name === "@ai-sdk/harness-claude-code"
         ? applyFixes(source, CLAUDE_CODE_OUTPUT_FIX)
-        : embedBridgeAssets(applyFixes(source, LEFT_OVER_BRIDGE_FIX)),
+        : embedBridgeAssets(
+            applyFixes(source, [
+              ...LEFT_OVER_BRIDGE_FIX,
+              ...(name === "@ai-sdk/harness-opencode" ? OPENCODE_STOP_FIX : []),
+            ]),
+          ),
     );
     const bridgeFixes = BRIDGE_FIXES[name];
     if (bridgeFixes) {
