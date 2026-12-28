@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import {
   sealStageSessionTicket,
   type StageSessionTicket,
@@ -40,13 +40,11 @@ beforeEach((): void => {
   process.env.STAGE_TICKET_SECRET = SECRET;
 });
 
-// A connected socket still looks up its login while it closes, so the storage stays until the end.
-afterAll((): void => resetStorageForTests());
-
 afterEach(async (): Promise<void> => {
   jest.useRealTimers();
   for (const socket of sockets.splice(0)) socket.close();
   for (const server of servers.splice(0)) await server.stop(true);
+  resetStorageForTests();
   if (previousSecret === undefined) delete process.env.STAGE_TICKET_SECRET;
   else process.env.STAGE_TICKET_SECRET = previousSecret;
 });

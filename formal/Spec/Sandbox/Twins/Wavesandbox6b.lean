@@ -74,9 +74,6 @@ def armExpiry (call : Json) : Prog Json := do
     return undef
   | _, _ => Prog.unsupported "a clock that is not an integer"
 
-private def closeUnknown : List Json :=
-  [toJson (4404 : Nat), toJson "No machine sandbox with that name in this account"]
-
 private def closeRegistered : List Json :=
   [toJson (4401 : Nat), toJson "sandbox is registered to a computer, only its key connects"]
 
@@ -85,10 +82,9 @@ private structure Lookup where
   auth : Json := Json.null
   machine : Json := undef
   registered : Bool := false
-  deleted : Bool := false
 
 /-- The lookups of `revalidate`: a computer's key re-reads its row, a login re-resolves and asks
-whether its record was registered to a computer since, and is still there. -/
+whether its record was registered to a computer since. -/
 private def lookUp (data authorization : Json) : Prog Lookup := do
   if !isUndef (field data "machine") then
     let machine ← Prog.effect "resolveMachineKey" [authorization, toJson false]
@@ -98,19 +94,7 @@ private def lookUp (data authorization : Json) : Prog Lookup := do
   if isUndef held then return { auth := auth }
   let _ ← Prog.effect "getStorage" []
   let registered ← Prog.effect "getStorage().machineKeys.registered" [held]
-  let account := field data "accountId"
-  if isUndef account then return { auth := auth, registered := truthy registered }
-  let _ ← Prog.effect "getStorage" []
-  let record ← Prog.effect "getStorage().sandboxConfigs.getById" [account, held]
-  return { auth := auth, registered := truthy registered, deleted := !truthy record }
-
-/-- Whether the socket closed during the lookup. Its close handler ran then, so the call ends with
-the socket closed without having closed it. -/
-private def closedMeanwhile (call socket : Json) : Prog Bool := do
-  if !Twin.abortedRead call 0 then return false
-  Prog.setChanged "args.0.data.closed" (field (socketData socket) "closed") (toJson true)
-  Prog.setChanged "args.0.readyState" (field (field socket "$fields") "readyState") (toJson (3 : Nat))
-  return true
+  return { auth := auth, registered := truthy registered }
 
 /-- `revalidate`. `closed` is read as the code read it, after the lookup. The other `socket.data`
 fields are as they stood at entry, so a credential refreshed during the lookup is not modelled. -/
@@ -130,13 +114,10 @@ def revalidate (call : Json) : Prog Json := do
   match looked with
   | none => return undef
   | some found =>
-    if ← closedMeanwhile call socket then return undef
+    if Twin.abortedRead call 0 then return undef
     if !isUndef pinned &&
         same (field found.machine "sandboxConfigId") (field pinned "sandboxConfigId") then
       Prog.setChanged "args.0.data.machine" pinned found.machine
-      return undef
-    if found.deleted then
-      let _ ← Prog.effect "socket.close" closeUnknown
       return undef
     if found.registered then
       let _ ← Prog.effect "socket.close" closeRegistered
@@ -189,7 +170,7 @@ def refreshCredential (call : Json) : Prog Json := do
     let _ ← Prog.effect "toErrorMessage" [error]
     return undef
   | .ok auth =>
-    if ← closedMeanwhile call socket then return undef
+    if Twin.abortedRead call 0 then return undef
     let ticket :=
       if same (field auth "kind") (toJson "deployment") &&
           same (field (field auth "account") "accountId") (field data "accountId")
@@ -271,6 +252,56 @@ private def forgetReadTarget (cache : Json) (key : String) : Prog Unit := do
   let entries := mapEntries cache
   if entries.any (·.1 == key) then
     Prog.setState "module.readTargetCache" (mapJson (entries.filter (·.1 != key)))
+
+/-- `resolveS3ReadTarget`. A cached target is read from the module's cache as it stood at entry. -/
+def resolveS3ReadTarget (call : Json) : Prog Json := do
+  let ctx := Twin.callArg call 0
+  let storage := field ctx "storage"
+  if same (field storage "provider") (toJson "disk") then
+    Prog.throwError "Error" "A disk workspace has no bucket; its files live on its sandbox"
+  let identity ← Prog.effect "resolveS3MountIdentity" [ctx]
+  if !truthy (field storage "bucket") then
+    return Json.mkObj [("bucket", field identity "bucket"), ("prefix", field identity "prefix")]
+  let keyParts := [field storage "auth", field storage "owner", field identity "bucket",
+    field identity "prefix", field identity "region", field identity "endpoint"]
+  let cacheKey := stringify (.arr keyParts.toArray)
+  let cached : Option Json ←
+    match mapGet (Twin.moduleValue call "readTargetCache") cacheKey with
+    | none => pure none
+    | some entry => do
+      let now ← Prog.effect "Date.now"
+      let staleAt := field entry "staleAt"
+      let fresh := same (field staleAt "$number") (toJson "Infinity") ||
+        (match asInt staleAt, asInt now with
+          | some stale, some current => stale > current
+          | _, _ => false)
+      if !fresh then pure none else
+        let target := Twin.resolved (field entry "target")
+        if isUndef target then Prog.unsupported "a cached target that had not resolved"
+        else pure (some target)
+  if let some target := cached then
+    if !truthy (← Prog.effect "nearsExpiry" [target]) then return target
+  let cache := Twin.moduleValue call "readTargetCache"
+  if same (field (field storage "auth") "type") (toJson "r2") then
+    match ← Prog.all [("readTargetFromMount", [ctx]), ("Date.now", [])] with
+    | [.ok target, .ok now] =>
+      let staleAt := match asInt now with
+        | some current => toJson (current + 60 * 1000)
+        | none => undef
+      noteReadTarget cache cacheKey target staleAt
+      return target
+    | [.threw error _, _] =>
+      forgetReadTarget cache cacheKey
+      Prog.fail error
+    | _ => Prog.unsupported "the mount lookup never finished"
+  match ← Prog.attempt "readTargetFromMount" [ctx] with
+  | .ok target =>
+    noteReadTarget cache cacheKey target (Json.mkObj [("$number", toJson "Infinity")])
+    return target
+  | .threw error _ =>
+    forgetReadTarget cache cacheKey
+    Prog.fail error
+  | .pending => Prog.unsupported "the mount lookup never finished"
 
 /-- `meterEphemeralSandbox`. A Promise of sizes is written by a later closure, so it is not read here. -/
 def meterEphemeralSandbox (call : Json) : Prog Json := do
@@ -404,6 +435,7 @@ def twins : List Spec.Twin :=
    Twin.traced (machine ++ "revalidate") revalidate,
    Twin.traced (machine ++ "refreshCredential") refreshCredential,
    Twin.traced (machine ++ "sendHeartbeats") sendHeartbeats,
+   Twin.traced "apps/core/src/harness/sandbox/s3-mount.ts#resolveS3ReadTarget" resolveS3ReadTarget,
    Twin.traced "apps/core/src/harness/sandbox/utils.ts#meterEphemeralSandbox" meterEphemeralSandbox,
    Twin.traced "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.run"
      cloudflareRun]

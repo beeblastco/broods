@@ -2,7 +2,6 @@ import type { Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import type { planValidator } from "../schema";
-import type { FileSystemDiskLimits } from "./fileSystem";
 
 export const BUDGET_EXHAUSTED = "budget_exhausted";
 
@@ -77,26 +76,6 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
   },
 };
 
-/**
- * What one managed workspace disk may hold: the plan's storage cap where plans count, else the
- * operator's `WORKSPACE_MAX_BYTES`, and `WORKSPACE_MAX_INODES`. Undefined when nothing caps it.
- * Core and Convex both make disks, so an operator sets the two variables on both.
- */
-export function workspaceDiskCaps(
-  status: { enforced: boolean; plan: Plan } | null | undefined,
-): FileSystemDiskLimits | undefined {
-  const bytes = status?.enforced
-    ? PLAN_LIMITS[status.plan].caps.storageGb * 1_000_000_000
-    : positiveInteger(process.env.WORKSPACE_MAX_BYTES);
-  const inodes = positiveInteger(process.env.WORKSPACE_MAX_INODES);
-  if (!bytes && !inodes) return undefined;
-
-  return {
-    ...(bytes ? { bytes: bytes } : {}),
-    ...(inodes ? { inodes: inodes } : {}),
-  };
-}
-
 export async function accountOrg(
   ctx: QueryCtx,
   accountId: Id<"accounts">,
@@ -109,10 +88,4 @@ export async function accountOrg(
 
 export function isManagedService(): boolean {
   return process.env.BROODS_MANAGED_SERVICE === "true";
-}
-
-function positiveInteger(value: string | undefined): number | undefined {
-  const parsed = Number(value);
-
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }

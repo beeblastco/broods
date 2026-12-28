@@ -1,26 +1,23 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
+import type { SandboxRunResult } from "../../../../apps/core/src/harness/sandbox/types.ts";
+import * as filesystemUtils from "../../../../apps/core/src/harness/tools/filesystem-utils.ts";
 import memoryTool, {
   type MemoryToolContext,
 } from "../../../../apps/core/src/harness/tools/memory.tool.ts";
 import type { ResolvedWorkspace } from "../../../../apps/core/src/shared/workspaces.ts";
-import {
-  startFakeFileSystem,
-  type FakeFileSystem,
-} from "../../../../apps/core/tests/helpers/file-system.ts";
 
-const ORIGINAL_ENV = { ...process.env };
+type Spy = { mockRestore: () => void };
+
 const CONVERSATION = "acct:acct_1:agent:a1:slack:T1:C1:171.0";
 
-let fileSystem: FakeFileSystem;
-
-beforeEach((): void => {
-  fileSystem = startFakeFileSystem();
-});
+let spies: Spy[] = [];
+let scripts: string[] = [];
 
 afterEach((): void => {
-  fileSystem.stop();
-  process.env = { ...ORIGINAL_ENV };
+  for (const spy of spies) spy.mockRestore();
+  spies = [];
+  scripts = [];
 });
 
 function workspace(
@@ -36,14 +33,37 @@ function workspace(
   };
 }
 
-function stored(path: string): string {
-  return new TextDecoder().decode(fileSystem.disks.get("fs-1")?.get(path));
+function ran(overrides: Partial<SandboxRunResult>): SandboxRunResult {
+  return {
+    ok: true,
+    runtime: "bash",
+    exitCode: 0,
+    stdout: "",
+    stderr: "",
+    durationMs: 1,
+    provider: "lambda",
+    ...overrides,
+  };
 }
 
 function save(
   input: object,
+  answer: SandboxRunResult = ran({ stdout: "Saved memory\n" }),
   target: ResolvedWorkspace = workspace(),
 ): Promise<unknown> {
+  spies.push(
+    spyOn(filesystemUtils, "runSandbox").mockImplementation(
+      async (
+        _config: unknown,
+        _namespace: unknown,
+        code: string,
+      ): Promise<SandboxRunResult> => {
+        scripts.push(code);
+
+        return answer;
+      },
+    ),
+  );
   const context: MemoryToolContext = {
     workspaces: [target],
     conversationKey: CONVERSATION,
@@ -61,15 +81,16 @@ const FACT = { title: "Team Lead", description: "Ana leads it", content: "x" };
 
 describe("memoryTool execute", (): void => {
   test("a read-only workspace cannot remember", async (): Promise<void> => {
-    await expect(save(FACT, workspace({ sandbox: undefined }))).rejects.toThrow(
-      "workspace is read-only",
-    );
+    await expect(
+      save(FACT, undefined, workspace({ sandbox: undefined })),
+    ).rejects.toThrow("workspace is read-only");
   });
 
   test("a workspace with the memory harness off is refused", async (): Promise<void> => {
     await expect(
       save(
         FACT,
+        undefined,
         workspace({
           config: {
             storage: { provider: "s3" },
@@ -93,31 +114,22 @@ describe("memoryTool execute", (): void => {
   });
 
   test("an entry is saved with its type and origin", async (): Promise<void> => {
-    expect(await save({ ...FACT, type: "user" })).toBe(
-      "Saved memory memory/team-lead.md (indexed in memory/MEMORY.md)",
-    );
-
-    const entry = stored("memory/team-lead.md");
-    expect(entry).toContain("  type: user");
-    expect(entry).toContain("  originSessionId: slack:T1:C1");
-    expect(stored("memory/MEMORY.md")).toBe(
-      "# Memory Index\n- [Team Lead](team-lead.md) — Ana leads it\n",
-    );
+    expect(await save({ ...FACT, type: "user" })).toBe("Saved memory");
+    expect(scripts[0]).toContain("memory/team-lead.md");
   });
 
   test("an unknown type is saved as a project memory", async (): Promise<void> => {
     await save({ ...FACT, type: "other" });
 
-    expect(stored("memory/team-lead.md")).toContain("  type: project");
+    const encoded = /printf '%s' '([^']+)' \| base64 -d/.exec(scripts[0] ?? "");
+    const entry = Buffer.from(encoded?.[1] ?? "", "base64").toString("utf8");
+
+    expect(entry).toContain("  type: project");
   });
 
-  test("a failed save reports the file server's words", async (): Promise<void> => {
-    fileSystem.before = (method, path): Response | undefined =>
-      method === "PUT" && path.includes("team-lead.md")
-        ? Response.json({ error: "the disk is locked" }, { status: 409 })
-        : undefined;
-
-    await expect(save(FACT)).rejects.toThrow("the disk is locked");
-    expect(stored("memory/MEMORY.md")).toBe("");
+  test("a failed save reports the shell's words", async (): Promise<void> => {
+    await expect(save(FACT, ran({ ok: false }))).rejects.toThrow(
+      "Error: memory save failed",
+    );
   });
 });

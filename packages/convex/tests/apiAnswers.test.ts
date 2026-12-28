@@ -1,15 +1,19 @@
 /// <reference types="vite/client" />
+import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { convexTest } from "convex-test";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { fakeFileSystemServer } from "../../../apps/core/tests/helpers/fake-file-system";
-import type { Id } from "../_generated/dataModel";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { sha256Hex } from "../model/accountSecrets";
 import schema from "../schema";
-import {
-  RETIRED_MOUNT_OPTIONS,
-  saveRetiredMountOptions,
-  storedConfig,
-} from "./retiredMountOptions.fixture";
+
+// An empty bucket: every workspace path is missing.
+vi.mock("../model/aws", () => ({
+  s3Client: async (): Promise<unknown> => ({
+    send: async (command: unknown): Promise<unknown> => {
+      if (command instanceof ListObjectsV2Command) return {};
+      throw Object.assign(new Error("missing"), { name: "NotFound" });
+    },
+  }),
+}));
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -27,21 +31,7 @@ interface Answer {
 
 beforeEach(() => {
   vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
-  // An empty file server: every workspace path is missing.
-  const fileSystem = fakeFileSystemServer();
-  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
-  vi.stubEnv(
-    "FILE_SYSTEM_ADMIN_SECRET",
-    "admin-secret-0123456789abcdef0123456789",
-  );
-  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
-    fileSystem.handle(new Request(url, init)),
-  );
-});
-
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.unstubAllGlobals();
+  vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
 });
 
 describe("PATCH with a null description", () => {
@@ -69,34 +59,6 @@ describe("PATCH with a null description", () => {
     expect(cleared.body).not.toHaveProperty("description");
     expect((await send(t, "GET", item)).body).not.toHaveProperty("description");
   });
-});
-
-test("a sandbox saved with the retired mount options can be sent back as it was read", async () => {
-  const t = answersTest();
-  await seedAccount(t);
-  const created = await send(t, "POST", "/v1/sandboxes", {
-    name: "box",
-    config: { provider: "daytona" },
-  });
-  const sandboxId = created.body.sandboxId as Id<"sandboxConfigs">;
-  const path = `/v1/sandboxes/${sandboxId}`;
-  const saved = await saveRetiredMountOptions(t, sandboxId);
-
-  const read = (await send(t, "GET", path)).body.config as object;
-  expect(read).toMatchObject({ options: { region: "eu" } });
-  expect(await storedConfig(t, sandboxId)).toEqual(saved);
-  const listed = await send(t, "GET", "/v1/sandboxes");
-  expect(listed.body.sandboxes).toMatchObject([{ config: read }]);
-
-  const edited = await send(t, "PATCH", path, {
-    config: { ...read, timeout: 60 },
-  });
-  expect(edited.status).toBe(200);
-  expect(edited.body.config).toEqual({ ...read, timeout: 60 });
-  const named = await send(t, "PATCH", path, {
-    config: { options: RETIRED_MOUNT_OPTIONS },
-  });
-  expect(named.status).toBe(400);
 });
 
 test("a missing workspace file answers 404 on read and rename", async () => {

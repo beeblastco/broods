@@ -150,11 +150,6 @@ jobs:
               echo "Stage $target_stage deploys only from main (this run is on $GITHUB_REF). Promote to main first." >&2
               exit 1
             fi
-            # On main the job reads the production environment, its Convex key included.
-            if [[ "$target_stage" != production* && "$GITHUB_REF" == "refs/heads/main" ]]; then
-              echo "Stage $target_stage does not deploy from main, where it would get production's Convex. Start the run from dev, or from the stage's own branch." >&2
-              exit 1
-            fi
             if [[ -z "${target_region:-}" ]]; then
               echo "Missing AWS region for stage: $target_stage" >&2
               exit 1

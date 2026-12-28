@@ -1,16 +1,16 @@
-import { tellNotice } from "../sandbox/file-system-session.ts";
+import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
   resolveWorkspace,
   runSandbox,
-  diskGlob,
-  filesInCore,
+  s3Glob,
   sandboxRunMetadata,
   toBase64,
   toWorkspaceRelative,
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
+import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
 interface GlobInput {
@@ -39,23 +39,49 @@ Usage notes:
           if (!ws) {
             return toolError("Error: no workspace attached");
           }
-          const runner = ws.sandbox;
-          if (!runner || filesInCore(ws)) {
-            return await diskGlob(ws, pattern, path);
+          const runner = ws.sandbox ?? ws.readMount;
+          if (!runner) {
+            return await s3Glob(ws, pattern, path);
           }
           const root = path ? toWorkspaceRelative(path) : ".";
+          if (SHELL_ONLY_SANDBOX_PROVIDERS.has(runner.provider)) {
+            const listed = await runSandbox(
+              runner,
+              ws.namespace,
+              `cd ${shellQuote(`./${root}`)} && find . -type f`,
+              { metadata: sandboxRunMetadata(context, ws) },
+            );
+            if (!listed.ok)
+              return toolError(
+                `${listed.stderr}${listed.stdout}`.trim() ||
+                  "Error: glob failed",
+              );
+            const matcher = new Bun.Glob(pattern);
+            const matches = listed.stdout
+              .split("\n")
+              .map((line) => line.replace(/^\.\//, ""))
+              .filter((rel) => rel.length > 0 && matcher.match(rel))
+              .sort();
+
+            const cut = listed.truncated
+              ? "(listing cut at the sandbox's output limit; narrow the path)\n"
+              : "";
+
+            return matches.length > 0
+              ? `${matches.join("\n")}\n${cut}`
+              : `No files found\n${cut}`;
+          }
           const code = globScript(toBase64(pattern), toBase64(root));
           const result = await runSandbox(runner, ws.namespace, code, {
             metadata: sandboxRunMetadata(context, ws),
           });
           if (!result.ok) {
             return toolError(
-              `${tellNotice(result)}${result.stderr}${result.stdout}`.trim() ||
-                "Error: glob failed",
+              `${result.stderr}${result.stdout}`.trim() || "Error: glob failed",
             );
           }
 
-          return `${tellNotice(result)}${result.stdout}`;
+          return result.stdout;
         } catch (cause) {
           // toolError throws; rethrow as is so a fatal setup error is not prefixed twice.
           throw cause instanceof Error ? cause : new Error(String(cause));

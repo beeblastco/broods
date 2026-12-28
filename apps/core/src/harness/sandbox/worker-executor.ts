@@ -3,16 +3,9 @@ import {
   MAX_OUTPUT_BYTES,
   MAX_TIMEOUT_MS,
 } from "../../../../cloudflare-worker/src/limits.ts";
-import type { WorkerWorkspace } from "../../../../cloudflare-worker/src/contract.ts";
 import type { SandboxExecResponse } from "../../shared/domain/sandbox-config.ts";
-import { getHarnessPublicUrl } from "../../shared/env.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
-import { FILE_SYSTEM_FILES_PREFIX } from "../../file-system-files.ts";
 import { recordUsage } from "../plan-limits.ts";
-import {
-  fileSystemDiskToken,
-  revokeSandboxTokens,
-} from "./file-system-mount.ts";
 import { getSandboxExternalId } from "./instance-store.ts";
 import {
   callPlatformWorker,
@@ -32,14 +25,11 @@ import type {
   SandboxRunResult,
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
-import { mountAttribution } from "./s3-mount.ts";
 import {
-  assertNamesWorkspace,
   execRunResult,
   mergeSandboxEnv,
   parseExecResponse,
   requiredWorkspacePath,
-  requestNamespace,
   sandboxReservationKey,
 } from "./utils.ts";
 
@@ -65,18 +55,14 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
   readonly #config: SandboxExecutorConfig;
 
   constructor(config: SandboxExecutorConfig) {
+    if (config.storage)
+      throw new Error("the worker sandbox provider cannot mount workspaces");
     this.#config = config;
   }
 
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const startedAt = Date.now();
     const key = sandboxReservationKey(request, this.#config);
-    if (key)
-      assertNamesWorkspace(
-        request,
-        key,
-        "A worker sandbox has its workspace only while a command of its agent runs, so only its agent can run one",
-      );
     const reserved =
       this.#config.persistent === true && key !== undefined
         ? await reservePlatformSandbox(
@@ -133,7 +119,6 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
           `/v1/sandboxes/${id}`,
           "DELETE",
         );
-        await revokeSandboxTokens(requestNamespace(request), id);
       },
     );
   }
@@ -145,8 +130,6 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxExecResponse> {
     const timeoutMs = Math.min(request.timeoutSeconds * 1000, MAX_TIMEOUT_MS);
     const startedAt = Date.now();
-    const cwd = requiredWorkspacePath(request, "/workspace");
-    const workspace = await this.#workspace(id, request, cwd, timeoutMs);
     try {
       const response = await callPlatformWorker(
         workerConnection(),
@@ -156,7 +139,7 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
         {
           script: request.code,
           args: [],
-          cwd: cwd,
+          cwd: requiredWorkspacePath(request, "/workspace"),
           env: mergeSandboxEnv(this.#config.envVars, {
             principal: request.principal,
           }),
@@ -167,7 +150,6 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
           ),
           enableInternet: this.#config.network?.mode === "allow-all",
           persist: persist,
-          ...(workspace ? { workspace: workspace } : {}),
         },
         timeoutMs + WORKER_OVERHEAD_MS,
       );
@@ -207,39 +189,6 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
           : {}),
       },
     );
-  }
-
-  // The Worker reaches the disk through core's pass-through, with a token that dies with the call
-  // and names the sandbox, so a reserved one's release revokes it.
-  async #workspace(
-    id: string,
-    request: SandboxRunRequest,
-    path: string,
-    timeoutMs: number,
-  ): Promise<WorkerWorkspace | undefined> {
-    if (!request.namespace) return undefined;
-    const baseUrl = getHarnessPublicUrl();
-    if (!baseUrl)
-      throw new Error(
-        "A worker sandbox reaches its workspace through core: set PUBLIC_BASE_URL",
-      );
-    const account = this.#config.controlPlane?.accountId;
-    if (!account)
-      throw new Error("A worker sandbox's workspace needs the run's account");
-    const { disk, token } = await fileSystemDiskToken(
-      this.#config.storage,
-      request.namespace,
-      Math.ceil((timeoutMs + WORKER_OVERHEAD_MS) / 1000),
-      { aud: "files", account: account, sub: id },
-      mountAttribution(this.#config, request),
-    );
-
-    return {
-      path: path,
-      url: `${baseUrl}${FILE_SYSTEM_FILES_PREFIX}`,
-      disk: disk,
-      token: token,
-    };
   }
 
   #mirror(

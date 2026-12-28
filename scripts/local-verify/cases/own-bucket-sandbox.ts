@@ -1,5 +1,4 @@
 import type { AsyncStatus } from "../../../packages/broods/src/types.ts";
-import { WORKSPACE_SANDBOX_HINT } from "../../../packages/convex/model/sandboxProviders.ts";
 import {
   OK_AGENT,
   assertStep,
@@ -11,7 +10,7 @@ export async function ownBucketSandbox(context: VerifyContext): Promise<void> {
   const key = `own-bucket-${context.runId}`;
   const sandbox = await context.account.createSandbox({
     name: key,
-    config: { provider: "e2b", network: { mode: "allow-all" } },
+    config: { provider: "lambda", network: { mode: "deny-all" } },
   });
   const workspace = await context.account.createWorkspace({
     name: key,
@@ -37,7 +36,7 @@ export async function ownBucketSandbox(context: VerifyContext): Promise<void> {
     },
   });
   const status = await context.measure(
-    "own bucket on an e2b run",
+    "own bucket on deny-all run",
     (): Promise<AsyncStatus> =>
       runToTerminal(context, {
         agentId: agentId,
@@ -46,12 +45,10 @@ export async function ownBucketSandbox(context: VerifyContext): Promise<void> {
         text: "Say OK.",
       }),
   );
-  // e2b runs no `file-system mount`, so an e2b sandbox holds no workspace.
   assertStep(
-    "an own-bucket workspace on an e2b sandbox is refused with the hint",
+    "a deny-all lambda sandbox on an own-bucket workspace is refused",
     status.status === "failed" &&
-      (status.error ?? "").includes('Workspace "byo" cannot run on a e2b') &&
-      (status.error ?? "").includes(WORKSPACE_SANDBOX_HINT),
+      (status.error ?? "").includes('Workspace "byo" uses its own bucket'),
     JSON.stringify(status),
   );
 }

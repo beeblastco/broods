@@ -1,17 +1,11 @@
 "use node";
 
-// A workspace bills the bytes its file system disks hold; one on its own bucket is not listed.
+// A workspace on its own bucket has an empty managed-bucket prefix, so it bills 0.
 
-import { v, type Infer } from "convex/values";
+import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { internalAction, type ActionCtx } from "../_generated/server";
-import {
-  FileSystemDisk,
-  fileSystemServer,
-  listFileSystemDisks,
-  workspaceDiskBase,
-} from "../model/fileSystem";
+import { internalAction } from "../_generated/server";
 import { DAYS_PER_MONTH } from "../model/pricing";
 import { listS3Prefix } from "../model/s3";
 import { skillsBucketName } from "../model/skills";
@@ -24,22 +18,12 @@ const BYTES_PER_GB = 1e9;
 // Core's `ATTACHMENT_STORE_ROOT` (apps/core/src/shared/media-ticket.ts).
 const ATTACHMENT_STORE_ROOT = "attachments/";
 
-const workspaceDisks = v.object({
-  workspaceId: v.id("workspaceConfigs"),
-  projectId: v.optional(v.id("projects")),
-  bytes: v.number(),
-});
-
-// The file server answers what every disk holds once for the run; each account gets its workspaces'
-// bytes.
 export const snapshotAll = internalAction({
   args: {},
   returns: v.null(),
   handler: async (ctx): Promise<null> => {
     // One timestamp for all: an action that runs after midnight bills the snapshot's month.
     const snapshotAt = Date.now();
-    // Only once a workspace needs it: a deployment with none may have no file server.
-    let held: Map<string, number> | undefined;
     let cursor: string | null = null;
     let isDone = false;
     while (!isDone) {
@@ -51,25 +35,10 @@ export const snapshotAll = internalAction({
         paginationOpts: { numItems: ACCOUNT_PAGE_SIZE, cursor: cursor },
       });
       for (const accountId of result.page) {
-        const workspaces: Infer<typeof workspaceDisks>[] = [];
-        for (const workspace of await billedWorkspaces(ctx, accountId)) {
-          held ??= await bytesByNamespace();
-          workspaces.push({
-            ...workspace,
-            bytes:
-              held.get(
-                await workspaceNamespace(accountId, workspace.workspaceId),
-              ) ?? 0,
-          });
-        }
         await ctx.scheduler.runAfter(
           0,
           internal.aws.storageMeter.snapshotAccount,
-          {
-            accountId: accountId,
-            snapshotAt: snapshotAt,
-            workspaces: workspaces,
-          },
+          { accountId: accountId, snapshotAt: snapshotAt },
         );
       }
       cursor = result.continueCursor;
@@ -81,13 +50,28 @@ export const snapshotAll = internalAction({
 });
 
 export const snapshotAccount = internalAction({
-  args: {
-    accountId: v.id("accounts"),
-    snapshotAt: v.number(),
-    workspaces: v.array(workspaceDisks),
-  },
+  args: { accountId: v.id("accounts"), snapshotAt: v.number() },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
+    const workspaces: Array<{
+      workspaceId: Id<"workspaceConfigs">;
+      projectId?: Id<"projects">;
+    }> = [];
+    let cursor: string | null = null;
+    let isDone = false;
+    while (!isDone) {
+      const result: {
+        page: typeof workspaces;
+        isDone: boolean;
+        continueCursor: string;
+      } = await ctx.runQuery(internal.account.budget.listWorkspaces, {
+        accountId: args.accountId,
+        paginationOpts: { numItems: WORKSPACE_PAGE_SIZE, cursor: cursor },
+      });
+      workspaces.push(...result.page);
+      cursor = result.continueCursor;
+      isDone = result.isDone;
+    }
     const encoded = encodeURIComponent(args.accountId);
     const filesystem = filesystemBucketName();
     const bundles = process.env.TOOL_BUNDLES_BUCKET_NAME;
@@ -106,12 +90,14 @@ export const snapshotAccount = internalAction({
       bytes += await prefixBytes(bucket, prefix);
     }
     const projectBytes = new Map<Id<"projects">, number>();
-    const workspaceStorage: {
+    const workspaceStorage: Array<{
       projectId: Id<"projects">;
       workspaceId: Id<"workspaceConfigs">;
       storageGbMonths: number;
-    }[] = [];
-    for (const { projectId, workspaceId, bytes: held } of args.workspaces) {
+    }> = [];
+    for (const { workspaceId, projectId } of workspaces) {
+      const namespace = await workspaceNamespace(args.accountId, workspaceId);
+      const held = await prefixBytes(filesystem, `${namespace}/`);
       bytes += held;
       if (projectId) {
         projectBytes.set(projectId, (projectBytes.get(projectId) ?? 0) + held);
@@ -136,51 +122,6 @@ export const snapshotAccount = internalAction({
     return null;
   },
 });
-
-async function billedWorkspaces(
-  ctx: ActionCtx,
-  accountId: Id<"accounts">,
-): Promise<
-  { workspaceId: Id<"workspaceConfigs">; projectId?: Id<"projects"> }[]
-> {
-  const workspaces: {
-    workspaceId: Id<"workspaceConfigs">;
-    projectId?: Id<"projects">;
-  }[] = [];
-  let cursor: string | null = null;
-  let isDone = false;
-  while (!isDone) {
-    const result: {
-      page: typeof workspaces;
-      isDone: boolean;
-      continueCursor: string;
-    } = await ctx.runQuery(internal.account.budget.listWorkspaces, {
-      accountId: accountId,
-      paginationOpts: { numItems: WORKSPACE_PAGE_SIZE, cursor: cursor },
-    });
-    workspaces.push(...result.page);
-    cursor = result.continueCursor;
-    isDone = result.isDone;
-  }
-
-  return workspaces;
-}
-
-// One listing for all; only a disk the file server never measured is asked on its own.
-async function bytesByNamespace(): Promise<Map<string, number>> {
-  const server = fileSystemServer();
-  const { disks, usage } = await listFileSystemDisks(server, "", true);
-  const held = new Map<string, number>();
-  for (const id of disks) {
-    const base = workspaceDiskBase(id);
-    if (!base) continue;
-    const bytes =
-      usage[id]?.bytes ?? (await new FileSystemDisk(server, id).bytes()) ?? 0;
-    held.set(base, (held.get(base) ?? 0) + bytes);
-  }
-
-  return held;
-}
 
 async function prefixBytes(bucket: string, prefix: string): Promise<number> {
   let bytes = 0;

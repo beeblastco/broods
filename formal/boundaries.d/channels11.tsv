@@ -12,4 +12,3 @@ external	^(assertSlackOk|callSlackApi)$	The Chat SDK Slack API client performs t
 external	^(parseSlackWebhookBody|verifySlackSignature)$	The Chat SDK Slack webhook helpers decode the body and check the HMAC; the twin branches on the kind they return and treats a throw as a failed check.
 external	^formatter\.toResponseUrlText$	The Chat SDK Slack formatter renders markdown for a response URL; the twin compares its input and forwards its text.
 external	^(Card|Image)$	Chat SDK card element constructors; the twin compares the fields it hands them and passes the element on.
-external	^isReopened$	A port: `cleanupChannelPartitions` passes it, whose twin states the query behind it; the folder's twin only stops on a yes.

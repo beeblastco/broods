@@ -65,7 +65,6 @@ export async function workspacesReferencingEnvVar(
           .eq("r2AccessKeyEnv", name)
           .eq("stageId", stageId),
       )
-      .filter((q) => q.eq(q.field("deletedAt"), undefined))
       .take(REFERENCING_WORKSPACES_SHOWN),
     ctx.db
       .query("workspaceConfigs")
@@ -75,7 +74,6 @@ export async function workspacesReferencingEnvVar(
           .eq("r2SecretAccessKeyEnv", name)
           .eq("stageId", stageId),
       )
-      .filter((q) => q.eq(q.field("deletedAt"), undefined))
       .take(REFERENCING_WORKSPACES_SHOWN),
   ]);
 

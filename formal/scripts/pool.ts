@@ -1,14 +1,6 @@
 import { spawn } from "node:child_process";
-import {
-  closeSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { availableParallelism, homedir, tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism, homedir } from "node:os";
 import { join } from "node:path";
 
 // Test files run isolated from each other and each twin is checked alone, so both can run in
@@ -65,14 +57,7 @@ export function launch(
     withStderr?: boolean;
   },
 ): Promise<Finished> {
-  // `bun test` drops what a full pipe refuses, so a long report goes through a file.
-  const folder = options.withStderr
-    ? mkdtempSync(join(tmpdir(), "spec-launch-"))
-    : undefined;
-  const report = folder === undefined ? undefined : join(folder, "output");
-  const file = report === undefined ? undefined : openSync(report, "w");
-
-  return new Promise<Finished>((resolve): void => {
+  return new Promise((resolve): void => {
     const child = spawn(command, args, {
       cwd: options.cwd,
       env: options.env,
@@ -80,31 +65,24 @@ export function launch(
       killSignal: "SIGKILL",
       stdio: [
         "pipe",
-        file ?? (options.quiet ? "ignore" : "pipe"),
-        file ?? (options.quiet ? "ignore" : "inherit"),
+        options.quiet ? "ignore" : "pipe",
+        options.quiet ? "ignore" : options.withStderr ? "pipe" : "inherit",
       ],
     });
     const chunks: Buffer[] = [];
-    child.stdout?.on("data", (chunk: Buffer): void => {
+    const keep = (chunk: Buffer): void => {
       chunks.push(chunk);
-    });
+    };
+    child.stdout?.on("data", keep);
+    child.stderr?.on("data", keep);
     child.on("error", (): void => {
       resolve({ status: null, stdout: "" });
     });
     child.on("close", (status): void => {
-      resolve({
-        status: status,
-        stdout:
-          report === undefined
-            ? Buffer.concat(chunks).toString()
-            : readFileSync(report, "utf8"),
-      });
+      resolve({ status: status, stdout: Buffer.concat(chunks).toString() });
     });
-    child.stdin?.on("error", (): void => {});
-    child.stdin?.end(options.input ?? "");
-  }).finally((): void => {
-    if (file !== undefined) closeSync(file);
-    if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
+    child.stdin.on("error", (): void => {});
+    child.stdin.end(options.input ?? "");
   });
 }
 

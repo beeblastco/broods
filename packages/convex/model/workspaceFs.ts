@@ -1,51 +1,52 @@
-// Every workspace file op goes through the deployment's file server, own buckets included.
+// Buckets, namespaces and limits match core's workdir mount, own buckets included.
 // Node runtime only: import from `"use node"` actions alone.
 
+import type { HeadObjectCommandOutput } from "@aws-sdk/client-s3";
 import { internal } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
-import { randomToken, sha256Hex } from "./accountSecrets";
-import { diskSettings } from "./diskSettings";
-import { assumeScopedS3Credentials, platformBucketKeys } from "./aws";
-import { listS3Folders } from "./s3";
 import {
-  FileSystemFileTooLargeError,
-  NoIsolatedDiskError,
-  fileSystemDisk,
-  fileSystemServer,
-  importLegacyFilesWith,
-  isolatedFolderCandidates,
-  isolatedFolders,
-  type FileSystemDisk,
-  type FileSystemDiskSettings,
-  type FileSystemFile,
-  type FileSystemPlainStore,
-} from "./fileSystem";
+  assumeScopedS3Credentials,
+  type AssumedCredentials,
+  type S3Access,
+} from "./aws";
 import {
-  DOWNLOAD_ROUTE_PREFIX,
+  bareETag,
+  copyS3Object,
+  deleteS3Object,
+  deleteS3Prefix,
+  ensureS3DirectoryMarkers,
+  findS3Object,
+  forEachS3,
+  getS3ObjectUrl,
+  headS3Object,
+  listS3Prefix,
+  readS3Bytes,
+  readS3Object,
+  s3ObjectExists,
+  s3ObjectSize,
+  writeS3Object,
+  type S3ObjectInfo,
+} from "./s3";
+import {
   MAX_WORKSPACE_FILE_BYTES,
   normalizeFilePath,
   normalizeWorkspacePrefix,
-  ownBucketStore,
   workspaceNamespace,
   workspaceStorageOwnAuth,
-  type WorkspaceBucketKeys,
   type WorkspaceStorageConfig,
 } from "./workspaceRules";
 import { ClientError } from "./clientError";
 
-// As long as a presigned S3 link lasted.
-const DOWNLOAD_URL_TTL_MS = 300_000;
-const LISTS_AT_ONCE = 8;
-
-importLegacyFilesWith(platformBucketKeys, listS3Folders);
+// Two files are held in memory to compare them; larger ones only compare by ETag.
+const MAX_COMPARED_BYTES = 16 * 1024 * 1024;
+// S3 copies a larger object only in parts.
+const MAX_COPIED_BYTES = 5 * 1024 ** 3;
+const MAX_KEY_BYTES = 1024;
 
 export interface WorkspaceFileEntry {
   path: string;
   name: string;
   isFolder: boolean;
-  /** An isolated agent's or user's folder: a disk of its own. */
-  isolated?: true;
   sizeBytes?: number;
   updatedAt?: string;
 }
@@ -54,22 +55,19 @@ export interface WorkspaceFsRef {
   accountId: string;
   workspaceId: string;
   storage?: WorkspaceStorageConfig;
-  /** Set by withStorageAccess on an own-bucket workspace. */
-  plain?: FileSystemPlainStore;
-  /** What a managed disk made for it gets (`diskSettings`). */
-  settings?: FileSystemDiskSettings;
+  r2Credentials?: AssumedCredentials;
+  externalId?: string;
 }
 
-export interface ListOptions {
-  /**
-   * Isolated agents' and users' folders to list the files of. Unset lists every one's; a folder
-   * left out is only named, so nothing is asked of its disk.
-   */
-  isolated?: readonly string[];
-  /** Only paths starting with it are wanted: no isolated folder outside it is opened. */
-  prefix?: string;
-  /** Only the entries right at `prefix` are wanted, not what their folders hold. */
-  shallow?: boolean;
+interface WorkspaceFsTarget {
+  bucket: string;
+  prefix: string;
+  access: S3Access;
+}
+
+interface Move {
+  from: S3ObjectInfo;
+  to: string;
 }
 
 export async function deleteWorkspacePath(
@@ -77,9 +75,20 @@ export async function deleteWorkspacePath(
   rawPath: unknown,
 ): Promise<number> {
   const path = normalizeFilePath(rawPath);
-  const at = await workspacePathDisk(ref, path);
+  const target = await resolveTarget(ref);
+  const key = `${target.prefix}${path}`;
+  const descendants = await deleteS3Prefix(
+    target.bucket,
+    `${key}/`,
+    target.access,
+  );
+  if (await s3ObjectExists(target.bucket, key, target.access)) {
+    await deleteS3Object(target.bucket, key, target.access);
 
-  return await at.disk.remove(at.path);
+    return descendants + 1;
+  }
+
+  return descendants;
 }
 
 export function filesystemBucketName(): string {
@@ -92,88 +101,76 @@ export function filesystemBucketName(): string {
   return bucket;
 }
 
-// The shared files, then each isolated agent's or user's disk as a folder at the path its files
-// had before every isolated namespace became its own disk.
 export async function listWorkspaceFiles(
   ref: WorkspaceFsRef,
-  options: ListOptions = {},
 ): Promise<WorkspaceFileEntry[]> {
-  const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
-  const disk = await workspaceDisk(ref);
-  const labels = await isolatedFolders(fileSystemServer(), namespace);
-  const folders = labels.map((label): string => label.replace(/\/$/, ""));
-  // The folder every wanted path is in: a prefix may end inside a name.
-  const inPrefix = (options.prefix ?? "").replace(/\/?[^/]*$/, "");
-  const opened = folders.filter((folder) => opens(folder, options));
-  const files = async (folder: string): Promise<WorkspaceFileEntry[]> =>
-    (
-      await listUnder(
-        await isolatedDisk(ref, namespace, folder),
-        inPrefix.startsWith(`${folder}/`)
-          ? inPrefix.slice(folder.length + 1)
-          : "",
-        options.shallow,
-      )
-    ).map((file) => fileEntry({ ...file, path: `${folder}/${file.path}` }));
-  const shared = folders.some((it) => `${inPrefix}/`.startsWith(`${it}/`))
-    ? []
-    : await listUnder(disk, inPrefix, options.shallow);
-  const listed: WorkspaceFileEntry[][] = [];
-  for (let next = 0; next < opened.length; next += LISTS_AT_ONCE)
-    listed.push(
-      ...(await Promise.all(
-        opened.slice(next, next + LISTS_AT_ONCE).map(files),
-      )),
-    );
-  // A path in an isolated folder is read from that folder's disk, so only that one lists it.
-  const entries = new Map(
-    shared
-      .filter((file) => !folders.some((it) => file.path.startsWith(`${it}/`)))
-      .map((file) => [file.path, fileEntry(file)]),
+  const target = await resolveTarget(ref);
+  const objects = await listS3Prefix(
+    target.bucket,
+    target.prefix,
+    target.access,
   );
-  for (const folder of folders) {
-    const parts = folder.split("/");
-    for (let depth = 1; depth <= parts.length; depth++) {
-      const path = parts.slice(0, depth).join("/");
-      entries.set(path, {
-        ...(entries.get(path) ?? {
-          path: path,
-          name: parts[depth - 1]!,
-          isFolder: true,
-        }),
-        ...(path === folder ? { isolated: true } : {}),
+  const entries = new Map<string, WorkspaceFileEntry>();
+
+  for (const object of objects) {
+    const path = object.key.slice(target.prefix.length).replace(/\/$/, "");
+    if (!path) continue;
+    const parts = path.split("/");
+    for (let index = 1; index < parts.length; index += 1) {
+      const folderPath = parts.slice(0, index).join("/");
+      entries.set(folderPath, {
+        path: folderPath,
+        name: parts[index - 1]!,
+        isFolder: true,
       });
     }
+    const isFolder = object.key.endsWith("/");
+    entries.set(path, {
+      path: path,
+      name: parts[parts.length - 1]!,
+      isFolder: isFolder,
+      ...(isFolder || object.size === undefined
+        ? {}
+        : { sizeBytes: object.size }),
+      ...(object.lastModified ? { updatedAt: object.lastModified } : {}),
+    });
   }
-  for (const entry of listed.flat()) entries.set(entry.path, entry);
 
   return [...entries.values()];
 }
 
+export async function purgeWorkspaceFilesystem(
+  ref: WorkspaceFsRef,
+): Promise<number> {
+  const target = await resolveTarget(ref);
+  // An own bucket with no prefix is the whole bucket: never recursive-delete it.
+  if (!target.prefix) {
+    throw new Error(
+      "Refusing to purge a workspace bucket without a key prefix",
+    );
+  }
+
+  return await deleteS3Prefix(target.bucket, target.prefix, target.access);
+}
+
+// Read here, not through a presigned URL, so the bucket needs no CORS rule for the dashboard.
 export async function readWorkspaceFile(
   ref: WorkspaceFsRef,
   rawPath: unknown,
 ): Promise<string> {
-  const at = await workspacePathDisk(ref, normalizeFilePath(rawPath));
-  const disk = at.disk;
-  const path = at.path;
+  const path = normalizeFilePath(rawPath);
+  const target = await resolveTarget(ref);
+  const key = `${target.prefix}${path}`;
   // Sized first, so a multi-gigabyte file is refused without pulling it into memory.
-  const size = await disk.size(path);
+  const size = await s3ObjectSize(target.bucket, key, target.access);
   if (size === null)
     throw new ClientError("Workspace file not found", "not_found");
-  if (size > MAX_WORKSPACE_FILE_BYTES) throw tooLargeToPreview();
-  // A writer can grow the file between the two calls.
-  const bytes = await disk
-    .read(path, MAX_WORKSPACE_FILE_BYTES)
-    .catch((error: unknown): never => {
-      throw error instanceof FileSystemFileTooLargeError
-        ? tooLargeToPreview()
-        : error;
-    });
-  if (bytes === null)
-    throw new ClientError("Workspace file not found", "not_found");
+  if (size > MAX_WORKSPACE_FILE_BYTES)
+    throw new ClientError("Workspace files over 512 KiB cannot be previewed");
 
-  return new TextDecoder().decode(bytes);
+  return new TextDecoder().decode(
+    await readS3Bytes(target.bucket, key, target.access),
+  );
 }
 
 export async function renameWorkspacePath(
@@ -185,24 +182,125 @@ export async function renameWorkspacePath(
   const newPath = normalizeFilePath(rawNewPath);
   if (newPath === path || newPath.startsWith(`${path}/`))
     throw new ClientError("Invalid destination path");
-  const from = await workspacePathDisk(ref, path);
-  const to = await workspacePathDisk(ref, newPath, true);
-  if (from.disk.id !== to.disk.id)
+  const target = await resolveTarget(ref);
+  const sourceKey = `${target.prefix}${path}`;
+  const destinationKey = `${target.prefix}${newPath}`;
+  // First, because each folder in this path costs two lookups below.
+  if (Buffer.byteLength(destinationKey) > MAX_KEY_BYTES)
     throw new ClientError(
-      "A file cannot move between an isolated agent's or user's folder and the shared files",
+      `The new path is over ${MAX_KEY_BYTES} bytes, too long to store, so this move changed nothing`,
     );
-  const renamed = await from.disk.rename(from.path, to.path, {
-    replace: false,
-  });
-  if (renamed === 0)
-    throw new ClientError("Workspace path not found", "not_found");
+  const above = foldersOf(destinationKey, target.prefix);
+  const sourceAbove = new Set(foldersOf(sourceKey, target.prefix));
+  // The source already sits below the others, so a file of that name is no new clash.
+  const newAbove = above.filter((key) => !sourceAbove.has(key));
+  const sources = new Map<string, S3ObjectInfo>();
+  const taken = new Map<string, S3ObjectInfo>();
+  const existing = new Set<string>();
+  await forEachS3(
+    [
+      { key: sourceKey, below: sources },
+      { key: destinationKey, below: taken },
+      ...[
+        ...newAbove,
+        ...(target.prefix ? [target.prefix] : []),
+        ...above.map((key) => `${key}/`),
+      ].map((key) => ({ key: key, below: undefined })),
+    ],
+    async ({ key, below }): Promise<void> => {
+      const object = await findS3Object(target.bucket, key, target.access);
+      if (!below) {
+        if (object) existing.add(key);
 
-  return renamed;
+        return;
+      }
+      for (const found of [
+        ...(await listS3Prefix(target.bucket, `${key}/`, target.access)),
+        ...(object ? [object] : []),
+      ])
+        below.set(found.key, found);
+    },
+  );
+  if (sources.size === 0)
+    throw new ClientError("Workspace path not found", "not_found");
+  const moves = [...sources.values()].map((from) => ({
+    from: from,
+    to: `${destinationKey}${from.key.slice(sourceKey.length)}`,
+  }));
+  // Run again after a cut, such a move could not tell a moved file from one still to move.
+  const returning = moves.find(({ to }) =>
+    `${to}/`.startsWith(`${sourceKey}/`),
+  );
+  if (returning) {
+    const [name] = returning.from.key.slice(sourceKey.length + 1).split("/");
+    throw new ClientError(
+      `${path}/${name} would land inside ${path} again. Rename ${path}/${name} first`,
+      "conflict",
+    );
+  }
+  const tooLarge = moves.find(
+    ({ from }) => (from.size ?? Infinity) > MAX_COPIED_BYTES,
+  );
+  if (tooLarge)
+    throw new ClientError(
+      `${tooLarge.from.key.slice(target.prefix.length)} is over 5 GiB, too large to move, so this move changed nothing`,
+    );
+  const tooLong = moves.find(({ to }) => Buffer.byteLength(to) > MAX_KEY_BYTES);
+  if (tooLong)
+    throw new ClientError(
+      `${tooLong.from.key.slice(target.prefix.length)} would get a path over ${MAX_KEY_BYTES} bytes, too long to store, so this move changed nothing`,
+    );
+  const blocker =
+    newAbove.find((key) => existing.has(key)) ??
+    (await findBlocker(target, moves, taken, destinationKey, sourceAbove));
+  if (blocker !== undefined) {
+    const maybeCopy = moves.some(
+      ({ from, to }) =>
+        to === blocker &&
+        (from.size ?? 0) > MAX_COMPARED_BYTES &&
+        from.size === taken.get(to)?.size,
+    );
+    throw new ClientError(
+      `${blocker.slice(target.prefix.length)} already exists${maybeCopy ? " with the same size, maybe from a move that was cut off" : ""}, so this move changed nothing`,
+      "conflict",
+    );
+  }
+
+  // Each source goes right after its own copy, so running a cut off move again finishes it.
+  const marked = new Set([
+    ...taken.keys(),
+    ...existing,
+    // A marker that moves can have content, which an empty one written beside it would replace.
+    ...moves.map(({ to }) => to),
+  ]);
+  await forEachS3(moves, async ({ from, to }): Promise<void> => {
+    const copy = taken.get(to);
+    if (!copy) {
+      await ensureS3DirectoryMarkers(
+        target.bucket,
+        to,
+        target.prefix,
+        target.access,
+        marked,
+      );
+      await copyS3Object(
+        target.bucket,
+        from.key,
+        target.bucket,
+        to,
+        target.access,
+      );
+    }
+    await assertUnchanged(target, from, copy);
+    await deleteS3Object(target.bucket, from.key, target.access);
+  });
+
+  return moves.length;
 }
 
 export async function uploadWorkspaceFile(
   ref: WorkspaceFsRef,
-  input: { path: unknown; contentBase64: unknown },
+  input: { path: unknown; contentBase64: unknown; contentType?: unknown },
 ): Promise<WorkspaceFileEntry> {
   const path = normalizeFilePath(input.path);
   if (typeof input.contentBase64 !== "string")
@@ -210,9 +308,23 @@ export async function uploadWorkspaceFile(
   const content = Buffer.from(input.contentBase64, "base64");
   if (content.byteLength > MAX_WORKSPACE_FILE_BYTES)
     throw new ClientError("Workspace uploads must not exceed 512 KiB");
-  const at = await workspacePathDisk(ref, path, true);
-  const isNew = (await at.disk.size(at.path)) === null;
-  await at.disk.write(at.path, content, { mode: isNew ? "file" : "keep" });
+  const target = await resolveTarget(ref);
+  const key = `${target.prefix}${path}`;
+  await ensureS3DirectoryMarkers(
+    target.bucket,
+    key,
+    target.prefix,
+    target.access,
+  );
+  await writeS3Object(
+    target.bucket,
+    key,
+    content,
+    typeof input.contentType === "string" && input.contentType
+      ? { contentType: input.contentType }
+      : {},
+    target.access,
+  );
 
   return {
     path: path,
@@ -222,191 +334,212 @@ export async function uploadWorkspaceFile(
   };
 }
 
-// Every action calls this before an op: only a ctx can read stored keys or the external id.
+// Every action calls this before an op: only a ctx can mint R2 keys or read the external id.
 export async function withStorageAccess<Ref extends WorkspaceFsRef>(
   ctx: ActionCtx,
   ref: Ref,
 ): Promise<Ref> {
-  const storage = ref.storage;
-  if (!storage?.bucket)
-    return { ...ref, settings: diskSettings(ctx, ref, storage) };
-  const auth = workspaceStorageOwnAuth(storage);
-  if (!auth) throw new Error("Workspace storage has no credentials of its own");
-  const prefix = normalizeWorkspacePrefix(storage.prefix);
-  const keys =
-    auth.type === "anonymous"
-      ? undefined
-      : auth.type === "assumeRole"
-        ? await assumeScopedS3Credentials({
-            roleArn: auth.roleArn,
-            bucket: storage.bucket,
-            prefix: prefix,
-            externalId: await ctx.runMutation(
-              internal.account.storageTrust.externalId,
-              { accountId: ref.accountId },
-            ),
-          }).then(({ expiresAt, ...rest }): WorkspaceBucketKeys => ({
-            ...rest,
-            ...(expiresAt ? { expiration: expiresAt.toISOString() } : {}),
-          }))
-        : await ctx.runMutation(internal.workspace.configs.bucketCredentials, {
-            accountId: ref.accountId,
-            workspaceId: ref.workspaceId,
-            prefix: prefix,
-          });
-
-  return { ...ref, plain: ownBucketStore(storage, prefix, keys) };
-}
-
-/**
- * The workspace's disk, ready to use: an own-bucket one gets its fresh keys first. Only a caller
- * that `relists` gets one whose bucket was never listed.
- */
-export async function workspaceDisk(
-  ref: WorkspaceFsRef,
-  relists = false,
-): Promise<FileSystemDisk> {
-  // A stored row that breaks the storage rule fails closed before any file server call.
-  if (ref.storage) workspaceStorageOwnAuth(ref.storage);
-  const plain = ref.storage?.bucket ? ref.plain : undefined;
-  if (ref.storage?.bucket && !plain)
-    throw new Error("Workspace storage credentials were not minted");
-  const disk = await fileSystemDisk(
-    await workspaceNamespace(ref.accountId, ref.workspaceId),
-    plain
-      ? async (self): Promise<void> => {
-          await self.attachPlain(plain, true, undefined, relists);
-        }
-      : undefined,
-    ref.settings,
-  );
-  if (plain) await disk.attachPlain(plain, true, undefined, relists);
-
-  return disk;
-}
-
-/**
- * The disk a workspace path lives on and its path there: an isolated folder is its own disk. A
- * `write` into one with no disk yet is refused: that disk, once made, would hide the file. So is
- * a read during the cutover: its files are in the old bucket, not missing.
- */
-export async function workspacePathDisk(
-  ref: WorkspaceFsRef,
-  path: string,
-  write = false,
-): Promise<{ disk: FileSystemDisk; path: string }> {
-  const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
-  for (const folder of isolatedFolderCandidates(path)) {
-    const disk = await isolatedDisk(ref, namespace, folder);
-    if (disk) return { disk: disk, path: path.slice(folder.length + 1) };
-    if (write || process.env.LEGACY_WORKSPACE_BUCKET)
-      throw new NoIsolatedDiskError(folder);
+  if (ref.storage?.auth?.type === "assumeRole") {
+    return {
+      ...ref,
+      externalId: await ctx.runMutation(
+        internal.account.storageTrust.externalId,
+        { accountId: ref.accountId },
+      ),
+    };
   }
+  if (ref.storage?.auth?.type !== "r2") return ref;
+  const credentials = await ctx.runMutation(
+    internal.workspace.configs.r2Credentials,
+    {
+      accountId: ref.accountId,
+      workspaceId: ref.workspaceId,
+      prefix: normalizeWorkspacePrefix(ref.storage.prefix),
+    },
+  );
 
-  return { disk: await workspaceDisk(ref), path: path };
-}
-
-/** A five-minute link to one file, as a path: only the caller knows the API's public address. */
-export async function workspaceFileDownloadPath(
-  ctx: ActionCtx,
-  ref: WorkspaceFsRef & {
-    accountId: Id<"accounts">;
-    workspaceId: Id<"workspaceConfigs">;
-  },
-  rawPath: unknown,
-): Promise<string> {
-  const token = await workspaceFileLink(ctx, ref, rawPath, DOWNLOAD_URL_TTL_MS);
-
-  return `${DOWNLOAD_ROUTE_PREFIX}${token}`;
-}
-
-/** A download token for an existing file; the caller joins it to the URL that redeems it. */
-export async function workspaceFileLink(
-  ctx: ActionCtx,
-  ref: WorkspaceFsRef & {
-    accountId: Id<"accounts">;
-    workspaceId: Id<"workspaceConfigs">;
-  },
-  rawPath: unknown,
-  ttlMs: number,
-): Promise<string> {
-  const path = normalizeFilePath(rawPath);
-  const at = await workspacePathDisk(ref, path);
-  if ((await at.disk.size(at.path)) === null)
-    throw new ClientError("Workspace file not found", "not_found");
-  const token = randomToken("");
-  const now = Date.now();
-  await ctx.runMutation(internal.workspace.files.createDownloadToken, {
-    accountId: ref.accountId,
-    workspaceId: ref.workspaceId,
-    path: path,
-    filename: path.split("/").at(-1)!,
-    tokenHash: await sha256Hex(token),
-    expiresAt: now + ttlMs,
-    now: now,
-  });
-
-  return token;
-}
-
-function fileEntry(file: FileSystemFile): WorkspaceFileEntry {
   return {
-    path: file.path,
-    name: file.path.split("/").at(-1)!,
-    isFolder: file.isFolder,
-    ...(file.isFolder ? {} : { sizeBytes: file.size }),
-    updatedAt: file.updatedAt,
+    ...ref,
+    r2Credentials: {
+      accessKeyId: credentials.accessKeyId,
+      secretAccessKey: credentials.secretAccessKey,
+      sessionToken: credentials.sessionToken,
+    },
   };
 }
 
-// Null when that folder has no disk; one made by a sandbox only, never here.
-async function isolatedDisk(
+export async function workspaceFileDownloadUrl(
   ref: WorkspaceFsRef,
-  namespace: string,
-  folder: string,
-): Promise<FileSystemDisk | null> {
-  const plain =
-    ref.storage?.bucket && ref.plain
-      ? { ...ref.plain, prefix: `${ref.plain.prefix}${folder}/` }
-      : undefined;
-  if (ref.storage?.bucket && !plain)
-    throw new Error("Workspace storage credentials were not minted");
-  const disk = await fileSystemDisk(
-    `${namespace}/${folder}`,
-    plain
-      ? async (self): Promise<void> => {
-          await self.attachPlain(plain, false);
-        }
-      : undefined,
-    ref.settings,
+  rawPath: unknown,
+): Promise<string> {
+  const path = normalizeFilePath(rawPath);
+  const target = await resolveTarget(ref);
+  const key = `${target.prefix}${path}`;
+  if (!(await s3ObjectExists(target.bucket, key, target.access)))
+    throw new ClientError("Workspace file not found", "not_found");
+
+  return await getS3ObjectUrl(target.bucket, key, {}, target.access);
+}
+
+/**
+ * The last look before `from` is deleted: throws when it changed, or the equal `copy` that was
+ * there before the move.
+ */
+async function assertUnchanged(
+  target: WorkspaceFsTarget,
+  from: S3ObjectInfo,
+  copy: S3ObjectInfo | undefined,
+): Promise<void> {
+  const heads: HeadObjectCommandOutput[] = [];
+  // The one to delete comes last, so that nothing runs between its look and its delete.
+  for (const file of copy ? [copy, from] : [from]) {
+    const head = await headS3Object(target.bucket, file.key, target.access);
+    if (
+      !head ||
+      // Some stores leave the length out of a HEAD, and then only the ETag can tell.
+      (head.ContentLength === undefined && !file.etag) ||
+      (head.ContentLength ?? file.size) !== file.size ||
+      // An upload rewrites the empty markers above it, which changes nothing in them.
+      (!(isFolderMarker(file) && head.ContentLength === 0) &&
+        bareETag(head.ETag) !== file.etag) ||
+      // The ETag says nothing about the headers.
+      (!isFolderMarker(from) && !hasSameHeaders(heads[0] ?? head, head))
+    )
+      throw new ClientError(
+        `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both paths before you try again`,
+        "conflict",
+      );
+    heads.push(head);
+  }
+}
+
+/** The first taken path a move would overwrite, or need as a folder where a file is, or reverse. */
+async function findBlocker(
+  target: WorkspaceFsTarget,
+  moves: Move[],
+  taken: Map<string, S3ObjectInfo>,
+  root: string,
+  sourceAbove: Set<string>,
+): Promise<string | undefined> {
+  const leaving = new Set(moves.map(({ from }) => from.key));
+  const takenFolders = new Set(
+    [...taken.keys()]
+      .filter((key) => !leaving.has(key))
+      .flatMap((key) => foldersOf(key, root)),
   );
-  if (plain) return (await disk.attachPlain(plain, false)) ? disk : null;
+  for (const { from, to } of moves) {
+    const file = foldersOf(to, root).find(
+      (folder) => taken.has(folder) && !sourceAbove.has(folder),
+    );
+    if (file !== undefined) return file;
+    if (isFolderMarker(from)) continue;
+    if (takenFolders.has(to)) return to;
+    // An equal file is what a cut off try of this move left behind.
+    const there = taken.get(to);
+    if (there && !(await isSameFile(target, from, there))) return to;
+  }
 
-  return (await disk.bytes()) === null ? null : disk;
+  return undefined;
 }
 
-async function listUnder(
-  disk: FileSystemDisk | null,
-  folder: string,
-  shallow: boolean | undefined,
-): Promise<FileSystemFile[]> {
-  if (!disk) return [];
+/**
+ * The folders `key` sits in, from `root` down: `b/c/d.txt` under `b` sits in `b` and `b/c`. An
+ * empty folder name counts as part of the next one, since `b/` is the marker of `b`.
+ */
+function foldersOf(key: string, root: string): string[] {
+  const folders: string[] = [];
+  for (
+    let at = key.indexOf("/", root.length);
+    at !== -1;
+    at = key.indexOf("/", at + 1)
+  )
+    if (key[at - 1] !== "/") folders.push(key.slice(0, at));
 
-  return shallow ? await disk.entries(folder) : await disk.list(folder);
+  return folders;
 }
 
-// A folder's disk is asked for its files only when the caller wants a path inside it.
-function opens(folder: string, options: ListOptions): boolean {
-  if (options.isolated) return options.isolated.includes(folder);
-  const prefix = options.prefix ?? "";
-  const inside = `${folder}/`;
+// A bucket of the account's own can hold a file whose name ends in a slash.
+function isFolderMarker({ key, size }: S3ObjectInfo): boolean {
+  return key.endsWith("/") && size === 0;
+}
 
+/** Equal bytes, content type, encoding and mode, so either file can go. */
+async function isSameFile(
+  target: WorkspaceFsTarget,
+  a: S3ObjectInfo,
+  b: S3ObjectInfo,
+): Promise<boolean> {
+  // Without an ETag, `assertUnchanged` could not see an edit of the same length.
+  if (a.size === undefined || a.size !== b.size || !a.etag || !b.etag)
+    return false;
+  if (a.etag !== b.etag) {
+    // The ETag alone cannot tell: a file uploaded in parts gets another one when copied.
+    if (a.size > MAX_COMPARED_BYTES) return false;
+    const left = await readS3Object(target.bucket, a.key, target.access);
+    const right = await readS3Object(target.bucket, b.key, target.access);
+    // Bytes of another version say nothing about the listed one.
+    if (left.etag !== a.etag || right.etag !== b.etag) return false;
+    if (Buffer.compare(left.bytes, right.bytes) !== 0) return false;
+  }
+
+  return hasSameHeaders(
+    await headS3Object(target.bucket, a.key, target.access),
+    await headS3Object(target.bucket, b.key, target.access),
+  );
+}
+
+function hasSameHeaders(
+  a: HeadObjectCommandOutput | null,
+  b: HeadObjectCommandOutput | null,
+): boolean {
   return (
-    prefix.startsWith(inside) ||
-    (options.shallow !== true && inside.startsWith(prefix))
+    a?.ContentType === b?.ContentType &&
+    a?.ContentEncoding === b?.ContentEncoding &&
+    a?.Metadata?.["file-permissions"] === b?.Metadata?.["file-permissions"]
   );
 }
 
-function tooLargeToPreview(): ClientError {
-  return new ClientError("Workspace files over 512 KiB cannot be previewed");
+// Mirrors core's resolveS3ReadTarget, without the per-conversation isolation suffix.
+async function resolveTarget(ref: WorkspaceFsRef): Promise<WorkspaceFsTarget> {
+  const storage = ref.storage;
+  if (storage?.provider === "disk")
+    throw new ClientError(
+      "This workspace's files live on its sandbox's disk, not in a bucket; the agent reads and writes them",
+    );
+  if (!storage?.bucket) {
+    const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
+
+    return {
+      bucket: filesystemBucketName(),
+      prefix: `${namespace}/`,
+      access: { credentials: "platform" },
+    };
+  }
+  const auth = workspaceStorageOwnAuth(storage);
+  if (!auth) throw new Error("Workspace storage has no credentials of its own");
+  const prefix = normalizeWorkspacePrefix(storage.prefix);
+  let credentials = ref.r2Credentials;
+  if (auth.type === "assumeRole") {
+    if (!ref.externalId)
+      throw new Error("Workspace storage external id was not attached");
+    credentials = await assumeScopedS3Credentials({
+      roleArn: auth.roleArn,
+      bucket: storage.bucket,
+      prefix: prefix,
+      externalId: ref.externalId,
+    });
+  }
+  if (!credentials)
+    throw new Error("Workspace storage credentials were not minted");
+  const region = auth.type === "r2" ? "auto" : storage.region;
+
+  return {
+    bucket: storage.bucket,
+    prefix: prefix,
+    access: {
+      credentials: credentials,
+      ...(region ? { region: region } : {}),
+      ...(storage.endpoint ? { endpoint: storage.endpoint } : {}),
+    },
+  };
 }

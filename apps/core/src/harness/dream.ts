@@ -1,15 +1,11 @@
 // Dreaming: rereads an agent's recent chats and corrects its memory files. Convex starts it each
 // night (`agent/dreams.ts`) and keeps the history; the texts here are the model's instructions.
 
-import {
-  fileSystemDisk,
-  FileSystemChangedError,
-  type FileSystemDisk,
-} from "@broods/convex/model/fileSystem";
 import { generateText, type ModelMessage } from "ai";
 import { z } from "zod";
 import { extractBearerToken, isServiceToken } from "../shared/auth.ts";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
+import type { WorkspaceStorageConfig } from "../shared/domain/workspace-config.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import {
   errorResponse,
@@ -28,6 +24,13 @@ import {
 } from "../shared/log.ts";
 import { runWithObservabilityScope } from "../shared/otel.ts";
 import { parseAccountAgentScopedKey } from "../shared/runtime-keys.ts";
+import {
+  deleteS3Object,
+  isMissingS3Error,
+  listS3Prefix,
+  readS3Text,
+  writeS3Object,
+} from "../shared/s3.ts";
 import {
   getStorage,
   type DreamFile,
@@ -56,7 +59,11 @@ import {
 } from "./provider.ts";
 import { createRunFinalizer } from "./run-finalizer.ts";
 import type { RunSpanTracker } from "./run-spans.ts";
-import { workspaceDisk } from "./sandbox/file-system-mount.ts";
+import {
+  resolveS3ReadTarget,
+  workspaceReadContext,
+  type S3ReadTarget,
+} from "./sandbox/s3-mount.ts";
 import { Session, type StoredConversationEntry } from "./session.ts";
 import {
   cleanMemoryDescription,
@@ -68,7 +75,6 @@ import {
   memoryFileText,
   memoryIndexLine,
   memorySlug,
-  rewriteMemoryIndex,
 } from "./tools/memory.tool.ts";
 import {
   createSandboxCpuLedger,
@@ -170,7 +176,6 @@ const undoFileSchema = z.object({
   before: z.string().optional(),
   after: z.string().optional(),
   beforeLine: z.string().optional(),
-  diskIdentity: z.string().optional(),
 });
 
 const dreamRequestSchema = z.union([
@@ -253,15 +258,6 @@ interface MemoryEdit {
   line: string | undefined;
 }
 
-/** What becomes of one memory's index line, once its file was written or deleted. */
-interface IndexEdit {
-  /** The text the file was left with; undefined when it was deleted. */
-  left: string | undefined;
-  line: string | undefined;
-  /** Whether a line is the one this edit replaces, not one written since. */
-  replaces: (line: string) => boolean;
-}
-
 interface DreamModel {
   provider: string;
   id: string;
@@ -285,9 +281,9 @@ export async function handleDreamRequest(
   if (!parsed.success) return errorResponse(400, "Invalid dream request");
 
   if ("undo" in parsed.data) {
-    return (await undoDream(parsed.data.accountId, parsed.data.undo))
-      ? jsonResponse(200, { undone: true })
-      : errorResponse(409, "The folder this dream changed no longer exists");
+    await undoDream(parsed.data.accountId, parsed.data.undo);
+
+    return jsonResponse(200, { undone: true });
   }
 
   const { accountId, agentId } = parsed.data;
@@ -458,20 +454,16 @@ export async function runDream(
   );
 }
 
-/**
- * Puts each file back unless something changed it since, so a newer memory is never lost. False
- * when every folder the dream changed is gone, also where a new one took its place.
- */
+/** Puts each file back unless something changed it since, so a newer memory is never lost. */
 export async function undoDream(
   accountId: string,
   files: DreamFile[],
-): Promise<boolean> {
-  let isDone = files.length === 0;
+): Promise<void> {
   for (const [namespace, group] of Map.groupBy(
     files,
     (file) => file.namespace,
   )) {
-    const { workspaceId, diskIdentity } = group[0]!;
+    const { workspaceId } = group[0]!;
     const record = await getStorage().workspaceConfigs.getById(
       accountId,
       workspaceId,
@@ -479,33 +471,19 @@ export async function undoDream(
     const owned = workspaceNamespace(accountId, workspaceId);
     if (!record || !(namespace === owned || namespace.startsWith(`${owned}/`)))
       continue;
-    const identity = await identityOf(namespace);
-    if (!identity || (diskIdentity && diskIdentity !== identity)) {
-      logSkipped(namespace);
-      continue;
-    }
-    isDone = true;
-    const disk = await workspaceDisk(record.config.storage, namespace);
-    const lines = new Map<string, IndexEdit>();
+    const target = await folderTarget(record.config.storage, namespace);
+    const lines = new Map<string, string | undefined>();
     for (const { file, before, after, beforeLine } of group) {
-      const description = /^description: (.*)$/m.exec(after ?? "")?.[1];
+      const current = await readMemoryText(target, file);
       // Already back: an undo that failed halfway still owes this file its index line.
-      if (
-        (await readMemoryText(disk, file)) === before ||
-        (await replaceMemory(disk, file, after, before))
-      )
-        lines.set(file, {
-          left: before,
-          line: beforeLine,
-          replaces: (line): boolean =>
-            description !== undefined &&
-            line.endsWith(`](${file}) — ${JSON.parse(description)}`),
-        });
+      if (current !== before) {
+        if (current !== after) continue;
+        await writeMemoryText(target, file, before);
+      }
+      lines.set(file, beforeLine);
     }
-    await rewriteIndex(disk, lines);
+    await rewriteIndex(target, lines);
   }
-
-  return isDone;
 }
 
 /**
@@ -513,7 +491,7 @@ export async function undoDream(
  * texts first. A file an agent changed meanwhile is left alone.
  */
 export async function applyEdits(
-  disk: FileSystemDisk,
+  target: S3ReadTarget,
   workspace: Pick<ResolvedWorkspace, "namespace" | "workspaceId">,
   memory: FolderMemory,
   edits: Pick<DreamEdits, "save" | "remove">,
@@ -599,26 +577,22 @@ export async function applyEdits(
   if (planned.size === 0) return;
   await saveUndo([...planned.values()].map((edit) => edit.file));
 
-  const readLines = new Set(memory.index?.trimEnd().split("\n"));
-  const lines = new Map<string, IndexEdit>();
+  const lines = new Map<string, string | undefined>();
   try {
     for (const { change, file, line } of planned.values()) {
       const removes = file.after === undefined;
       // A removed memory may live on in a save, so none goes unless every save landed.
       if (removes && !savesLanded) break;
-      if (!(await replaceMemory(disk, file.file, file.before, file.after))) {
+      if ((await readMemoryText(target, file.file)) !== file.before) {
         savesLanded &&= removes;
         continue;
       }
-      lines.set(file.file, {
-        left: file.after,
-        line: line,
-        replaces: (current): boolean => readLines.has(current),
-      });
+      await writeMemoryText(target, file.file, file.after);
+      lines.set(file.file, line);
       changes.push(change);
     }
   } finally {
-    await rewriteIndex(disk, lines);
+    await rewriteIndex(target, lines);
   }
 }
 
@@ -651,19 +625,12 @@ async function dreamFolder(
   changes: DreamChanges,
   redact: Redact,
 ): Promise<string> {
-  const { config, namespace } = workspace;
-  // Any other folder is made by its first memory; a conversation's is deleted when that closes.
-  const isConversation =
-    config.isolation === "conversation" && namespace.includes("/");
-  const begunOn = await identityOf(namespace);
-  if (isConversation && !begunOn) {
-    logSkipped(namespace);
-
-    return "";
-  }
-  const disk = await workspaceDisk(config.storage, namespace);
+  const target = await folderTarget(
+    workspace.config.storage,
+    workspace.namespace,
+  );
   // A file one of these chats may not read could reach the others through a merged memory.
-  const memory = await loadMemory(disk, async (file): Promise<boolean> => {
+  const memory = await loadMemory(target, async (file): Promise<boolean> => {
     for (const chat of chats) {
       if (!(await chat.mayRead(file))) return false;
     }
@@ -687,19 +654,8 @@ async function dreamFolder(
     `Today is ${today}.\n\n${memoryText}\n\n<recent>\n${evidence}\n</recent>`,
   );
 
-  // Again, as the model may have taken minutes: the conversation may have opened a new folder.
-  let identity = await identityOf(namespace);
-  if (begunOn && identity !== begunOn) {
-    logSkipped(namespace);
-
-    return "";
-  }
-  if (!identity && edits.save.length > 0) {
-    await disk.make();
-    identity = await identityOf(namespace);
-  }
   await applyEdits(
-    disk,
+    target,
     workspace,
     memory,
     edits,
@@ -710,11 +666,7 @@ async function dreamFolder(
 
       return true;
     },
-    (files) =>
-      getStorage().dreams.saveFiles(
-        dreamId,
-        files.map((file) => ({ ...file, diskIdentity: identity })),
-      ),
+    (files) => getStorage().dreams.saveFiles(dreamId, files),
     changes,
     redact,
   );
@@ -753,6 +705,13 @@ function batchChats(chats: DreamChat[]): string[] {
   return current ? [...batches, current] : batches;
 }
 
+function folderTarget(
+  storage: WorkspaceStorageConfig | undefined,
+  namespace: string,
+): Promise<S3ReadTarget> {
+  return resolveS3ReadTarget(workspaceReadContext(storage, namespace));
+}
+
 function formatMemory(memory: FolderMemory): string {
   const blocks = [...memory.files].map(
     ([file, text]) => `<memory file="${file}">\n${text}\n</memory>`,
@@ -781,18 +740,6 @@ function indexedTitle(
   file: string,
 ): string | undefined {
   return /\[([^\]]+)\]/.exec(indexLineOf(index, file) ?? "")?.[1];
-}
-
-// Which disk the folder has now; none when it is gone. A folder that is purged and made again has
-// another. Asked before the folder is opened, which makes the disk of one in an own bucket.
-async function identityOf(namespace: string): Promise<string | undefined> {
-  return (await (await fileSystemDisk(namespace)).mark())?.identity;
-}
-
-function logSkipped(namespace: string): void {
-  logWarn("Dream skipped a folder that no longer exists", {
-    namespace: namespace,
-  });
 }
 
 // Each chat resolves its own folder the way its run does, so one person's private folder is
@@ -897,22 +844,23 @@ async function chatSession(
 }
 
 async function loadMemory(
-  disk: FileSystemDisk,
+  target: S3ReadTarget,
   mayRead: MayRead,
 ): Promise<FolderMemory> {
+  const prefix = `${target.prefix}${MEMORY_DIR}/`;
+  const objects = await listS3Prefix(target.bucket, prefix, target.access);
   const files = new Map<string, string>();
   let chars = 0;
-  for (const { isFolder, path, size } of await disk.entries(MEMORY_DIR)) {
-    const file = path.slice(MEMORY_DIR.length + 1);
+  for (const object of objects) {
+    const file = object.key.slice(prefix.length);
     if (
-      isFolder ||
-      path === MEMORY_INDEX_PATH ||
+      `${MEMORY_DIR}/${file}` === MEMORY_INDEX_PATH ||
       !MEMORY_FILE_NAME.test(file) ||
-      size > MEMORY_FILE_BYTES ||
+      (object.size ?? 0) > MEMORY_FILE_BYTES ||
       !(await mayRead(file))
     )
       continue;
-    const text = await readMemoryText(disk, file);
+    const text = await readMemoryText(target, file);
     if (text === undefined) continue;
     if (chars + text.length > MEMORY_CHARS) break;
     chars += text.length;
@@ -921,7 +869,7 @@ async function loadMemory(
 
   return {
     files: files,
-    index: await readMemoryText(disk, "MEMORY.md"),
+    index: await readMemoryText(target, "MEMORY.md"),
   };
 }
 
@@ -1084,43 +1032,22 @@ function modelCall(
 }
 
 async function readMemoryText(
-  disk: FileSystemDisk,
+  target: S3ReadTarget,
   file: string,
 ): Promise<string | undefined> {
-  const bytes = await disk.read(`${MEMORY_DIR}/${file}`);
-
-  return bytes ? new TextDecoder().decode(bytes) : undefined;
-}
-
-// Writes `after`, or deletes the file, only while it still holds `before`; undefined is no file.
-// The version read here goes with the write, so a save that lands in between is kept.
-async function replaceMemory(
-  disk: FileSystemDisk,
-  file: string,
-  before: string | undefined,
-  after: string | undefined,
-): Promise<boolean> {
-  const path = `${MEMORY_DIR}/${file}`;
-  let held = await disk.readVersioned(path);
-  if ((held && new TextDecoder().decode(held.bytes)) !== (before ?? null))
-    return false;
-  // Only a file that is there has a version to name, so a new one is made empty first.
-  if (!held) {
-    await disk.append(path, "", true);
-    held = await disk.readVersioned(path);
-    if (held?.bytes.byteLength !== 0) return false;
-  }
   try {
-    if (after === undefined) await disk.unlink(path, held.version);
-    else await disk.write(path, after, { ifVersion: held.version });
-
-    return true;
+    return await readS3Text(
+      target.bucket,
+      `${target.prefix}${MEMORY_DIR}/${file}`,
+      target.access,
+    );
   } catch (error) {
-    if (error instanceof FileSystemChangedError) return false;
+    if (isMissingS3Error(error)) return undefined;
     throw error;
   }
 }
 
+// Read again right before the write, so a line an agent added meanwhile is kept.
 async function rewriteFolders(
   dream: Dream,
   folders: MemoryFolder[],
@@ -1211,45 +1138,33 @@ async function rewriteFolders(
   };
 }
 
-// A file that no longer is as it was left was saved by someone else, who writes its line after it:
-// that line stays, as does one written since the lines were read. Asked after the index was read,
-// so a save that comes later changes the index too and this starts over.
 async function rewriteIndex(
-  disk: FileSystemDisk,
-  edits: ReadonlyMap<string, IndexEdit>,
+  target: S3ReadTarget,
+  lines: ReadonlyMap<string, string | undefined>,
 ): Promise<void> {
-  if (edits.size === 0) return;
-  await disk.append(MEMORY_INDEX_PATH, "", true);
-  await rewriteMemoryIndex(disk, async (body): Promise<string> => {
-    const missing = new Set<string>();
-    const saved = new Set<string>();
-    for (const [file, { left }] of edits) {
-      const text = await readMemoryText(disk, file);
-      if (text === undefined) missing.add(file);
-      if (text !== left) saved.add(file);
-    }
-    const lines = (body.trimEnd() || MEMORY_INDEX_HEADER).split("\n");
-    const isKept = (line: string): boolean => {
+  if (lines.size === 0) return;
+  const current =
+    (await readMemoryText(target, "MEMORY.md")) ?? MEMORY_INDEX_HEADER;
+  const placed = new Set<string>();
+  const kept = current
+    .trimEnd()
+    .split("\n")
+    .flatMap((line): string[] => {
       const file = indexedFile(line);
-      const edit = file === undefined ? undefined : edits.get(file);
-
-      return !edit || saved.has(file!) || !edit.replaces(line);
-    };
-    const placed = new Set(lines.filter(isKept).map(indexedFile));
-    const kept = lines.flatMap((line): string[] => {
-      if (isKept(line)) return [line];
-      const file = indexedFile(line)!;
-      const next = placed.has(file) ? undefined : edits.get(file)?.line;
+      if (file === undefined || !lines.has(file)) return [line];
+      const next = placed.has(file) ? undefined : lines.get(file);
       placed.add(file);
 
       return next === undefined ? [] : [next];
     });
-    const added = [...edits].flatMap(([file, { line }]): string[] =>
-      line === undefined || placed.has(file) || missing.has(file) ? [] : [line],
-    );
-
-    return `${[...kept, ...added].join("\n")}\n`;
-  });
+  const added = [...lines].flatMap(([file, line]): string[] =>
+    line !== undefined && !placed.has(file) ? [line] : [],
+  );
+  await writeMemoryText(
+    target,
+    "MEMORY.md",
+    `${[...kept, ...added].join("\n")}\n`,
+  );
 }
 
 function release(): void {
@@ -1258,4 +1173,21 @@ function release(): void {
 
 function slugOf(file: string): string {
   return file.replace(/\.md$/, "");
+}
+
+async function writeMemoryText(
+  target: S3ReadTarget,
+  file: string,
+  text: string | undefined,
+): Promise<void> {
+  const key = `${target.prefix}${MEMORY_DIR}/${file}`;
+  if (text === undefined) {
+    await deleteS3Object(target.bucket, key, target.access);
+
+    return;
+  }
+  await writeS3Object(target.bucket, key, text, {
+    contentType: "text/markdown",
+    access: target.access,
+  });
 }

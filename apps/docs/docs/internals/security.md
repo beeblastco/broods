@@ -188,7 +188,7 @@ The dashboard's Apply deploys approved files without handing a deploy key to any
 
 ### The dock agent reading logs
 
-Logs carry end users' chats, and the runtime key cannot open them. The dock agent reads them with a login lent by the signed-in owner or admin, under rules enforced in code, not in its prompt. `verification/Broods/LentObservability.lean` proves them over any sequence of steps. A lent login also mints no credential: no key, role or mount token, and no workspace download or upload link (`managesCredentials`).
+Logs carry end users' chats, and the runtime key cannot open them. The dock agent reads them with a login lent by the signed-in owner or admin, under rules enforced in code, not in its prompt. `verification/Broods/LentObservability.lean` proves them over any sequence of steps.
 
 - **A separate ticket.** `POST /v1/account/observability-session` trades a login for a `bdob_` ticket (`model/observabilityTicket.ts`) under its own key context, for one stage. Core's auth resolves it to nothing, so every route refuses it except the log socket's scope check. It cannot start a run, reach a sandbox or touch the account.
 - **It dies with the login.** Its expiry is 5 minutes or the login's, whichever comes first, and the socket closes then.
@@ -232,8 +232,8 @@ Inline [code hooks](../guides/hooks.md) run in a V8 `isolated-vm` isolate. Bun c
 
 - Runs start from a cleared env: declared `envVars` plus the image's reserved vars. No account key enters a sandbox; background jobs call back with a per-job token.
 - `wrapToolsWithSecretMask` (`harness/tool-execute.ts`) masks secret-named `envVars` values of 8 characters or more in tool results and errors, after the `onToolResult` hook. `read` and the Anthropic text editor are left out: an agent that writes back what it read would put the mask in the file.
-- A workspace mount gets a file server token for one disk, signed with `FILE_SYSTEM_TOKEN_SECRET`, in the env of the command that mounts and nowhere else (on `machine` too, as an exec of its own); it carries `aud: "mount"`, which core's `/v1/file-system` pass-through refuses, so a token read beside a mount opens nothing there; no bucket credential enters a sandbox. An own-bucket workspace's one-hour STS or R2 credentials, scoped to its prefix, go to the file server only. See [storage](storage.md#bring-your-own-bucket).
-- `isolation: "agent"` gives each agent its own disk, sandbox and mount token. On `machine` no isolation level holds between runs: all of them are one user of that computer, whose mounts under `~/.broods/workspaces` stay up between commands. Unmounting after each command or hiding the path would not change that, since commands overlap and `/proc/mounts` lists every mount.
+- Workspace mounts get one-hour STS credentials whose session policy allows only the workspace prefix. The session carries the agent or account in its name and, on the platform role, `SourceIdentity` and session tags, so CloudTrail attributes every S3 call. See [sandboxes](sandboxes.md#isolation-levels) and [storage](storage.md#bring-your-own-bucket).
+- `isolation: "agent"` gives each agent its own namespace, sandbox and mount credentials.
 - File tools normalize paths and reject traversal before a provider sees the command.
 - E2B, Daytona and Vercel run outside the AWS boundary: isolated mounts, minimal env vars, provider-side egress controls.
 

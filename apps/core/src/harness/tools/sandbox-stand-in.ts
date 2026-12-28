@@ -7,7 +7,6 @@ import type { InferToolInput, ToolResultOutput } from "@ai-sdk/provider-utils";
 import type { ToolSet } from "ai";
 import { toErrorMessage } from "../../shared/errors.ts";
 import type { ComputerStepInput } from "../../shared/machine-socket.ts";
-import { tellNotice, withFullNote } from "../sandbox/file-system-session.ts";
 import { machineSupportsAction } from "../sandbox/machine-executor.ts";
 import { configString, shellQuote } from "../sandbox/utils.ts";
 import { fileOperationScript, type FileOperation } from "./file-operation.ts";
@@ -577,11 +576,7 @@ async function runFileOperation(
 
   return {
     ok: ok,
-    output: ok
-      ? `${tellNotice(result)}${result.stdout}`.trim()
-      : withFullNote(
-          `${tellNotice(result)}${result.stderr}${result.stdout}`.trim(),
-        ),
+    output: (ok ? result.stdout : `${result.stderr}${result.stdout}`).trim(),
   };
 }
 

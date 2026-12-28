@@ -1,9 +1,8 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { sha256Hex } from "../model/accountSecrets";
 import schema from "../schema";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -145,73 +144,6 @@ test("only the newest dream that changed memory can be undone, once", async (): 
   const [newest] = await t.query(internal.agent.dreams.list, ids);
   expect(newest).toMatchObject({ canUndo: false, chatsRead: 1 });
   expect(newest?.undoneAt).toBeDefined();
-});
-
-test("a dream that changed a workspace in the trash is not undone, and keeps its copies", async (): Promise<void> => {
-  vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", "http://core.test");
-  vi.stubEnv("SERVICE_AUTH_SECRET", "test");
-  const core = vi.fn(async (): Promise<Response> =>
-    Response.json({ undone: true }),
-  );
-  vi.stubGlobal("fetch", core);
-  try {
-    const t = convexTest(schema, modules);
-    const ids = await seedAgent(t);
-    const now = Date.now();
-    const { workspaceId, dreamId } = await t.run(async (ctx) => {
-      await ctx.db.patch(ids.accountId, {
-        secretHash: await sha256Hex("bask_dreams"),
-      });
-      const workspaceId = await ctx.db.insert("workspaceConfigs", {
-        accountId: ids.accountId,
-        name: "notes",
-        config: { storage: { provider: "s3" } },
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: now,
-      });
-      const dreamId = await ctx.db.insert("dreams", {
-        ...ids,
-        ...EMPTY,
-        status: "completed",
-        startedAt: now,
-        finishedAt: now,
-        changes: [{ kind: "removed", title: "Fact", note: "Old." }],
-      });
-      await ctx.db.insert("dreamFiles", {
-        accountId: ids.accountId,
-        dreamId: dreamId,
-        workspaceId: workspaceId,
-        namespace: "ns",
-        file: "a.md",
-        before: "old",
-      });
-
-      return { workspaceId: workspaceId, dreamId: dreamId };
-    });
-    const undo = async (): Promise<{ status: number; body: string }> => {
-      const response = await t.fetch(
-        `/v1/agents/${ids.agentId}/dreams/${dreamId}/undo`,
-        {
-          method: "POST",
-          headers: { Authorization: "Bearer bask_dreams" },
-        },
-      );
-
-      return { status: response.status, body: await response.text() };
-    };
-
-    const refused = await undo();
-    expect(refused.status).toBe(409);
-    expect(refused.body).toContain("notes is in the trash: restore it first");
-    expect(core).not.toHaveBeenCalled();
-
-    await t.run((ctx) => ctx.db.patch(workspaceId, { deletedAt: undefined }));
-    expect((await undo()).status).toBe(200);
-  } finally {
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-  }
 });
 
 async function seedAgent(

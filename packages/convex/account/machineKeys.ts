@@ -11,7 +11,6 @@ import {
   type QueryCtx,
 } from "../_generated/server";
 import type { CanvasEdge, CanvasNode } from "../model/canvasShapes";
-import { endMachineMounts } from "../sandbox/machineMounts";
 
 const resolvedKeyValidator = v.object({
   accountId: v.id("accounts"),
@@ -136,7 +135,6 @@ export const issue = internalMutation({
         updatedAt: now,
       });
       await scheduleRecheck(ctx, existing);
-      await endMachineMounts(ctx, existing.sandboxConfigId);
 
       return {
         outcome: "rotated",
@@ -167,7 +165,6 @@ export const issue = internalMutation({
 
     // A daemon already on this record with a login is dropped now, not at its next heartbeat.
     await scheduleRecheck(ctx, args);
-    await endMachineMounts(ctx, args.sandboxConfigId);
 
     return { outcome: "created", machine: await machineKey(ctx, id) };
   },
@@ -317,7 +314,6 @@ export async function deleteMachineKeys(
   for (const token of tokens) {
     await ctx.db.delete(token._id);
     await scheduleRecheck(ctx, token);
-    await endMachineMounts(ctx, token.sandboxConfigId);
     await ctx.scheduler.runAfter(0, internal.account.machineKeys.dropCards, {
       accountId: token.accountId,
       sandboxConfigId: token.sandboxConfigId,

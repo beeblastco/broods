@@ -12,8 +12,7 @@ import {
 
 const CACHE_TTL_MS = 5 * 60_000;
 
-// One refresh per key in this pod. A second pod, as during a deploy, may spend the same refresh
-// token: whoever fails then loads the pair the other one saved.
+// Core runs one replica, so an in-flight promise per key stops a refresh token being spent twice.
 const cache = new Map<string, CachedConnection>();
 const inFlight = new Map<string, Promise<StoredTokens>>();
 const rejected = new Map<string, string>();

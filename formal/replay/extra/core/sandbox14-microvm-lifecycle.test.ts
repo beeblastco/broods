@@ -1,4 +1,3 @@
-import { sessionStdout } from "../../../../apps/core/tests/helpers/file-system.ts";
 import {
   afterAll,
   afterEach,
@@ -104,20 +103,15 @@ beforeAll((): void => {
   process.env.MICROVM_IMAGE_IDENTIFIER = IMAGE;
   process.env.FILESYSTEM_BUCKET_NAME = "staging-bucket";
   globalThis.fetch = Object.assign(
-    async (
-      _url: string | URL | Request,
-      init?: RequestInit,
-    ): Promise<Response> =>
+    async (): Promise<Response> =>
       new Response(
         JSON.stringify({
           ok: captureExit === 0,
           runtime: "bash",
-          exit_code: sessionStdout(JSON.stringify(init?.body))
-            ? 0
-            : captureExit,
+          exit_code: captureExit,
           timed_out: false,
           duration_ms: 5,
-          stdout: sessionStdout(JSON.stringify(init?.body)),
+          stdout: "",
           stderr: "capture failed",
           truncated: false,
         }),
@@ -152,9 +146,6 @@ afterEach((): void => {
 
 function reserved(id: string | null): void {
   spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(id);
-  spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
-    id === null ? null : { externalId: id, claimedAt: 0, expiresAt: 0 },
-  );
   spyOn(instanceStore, "deleteSandboxInstance").mockResolvedValue(true);
 }
 
