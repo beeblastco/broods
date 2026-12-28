@@ -222,10 +222,9 @@ export function useObservabilityStream(
   const cutAtRef = useRef(NOTHING_CUT);
   // Older pages start here: a row dropped from before it comes back with them.
   const nextToRef = useRef<number | undefined>(undefined);
-  // Rows history has added since the list opened: they are not cut for live ones.
+  // Rows that older pages and lookups added: they are not cut for live ones. A reload caps them at
+  // what the range holds, and its newest page adds none, or each one would make the list longer.
   const loadedRef = useRef(0);
-  // Those of the newest page alone: a reload brings that one again, so its rows count once.
-  const firstPageRef = useRef(0);
   const historyBusyRef = useRef(false);
   const pagedAtRef = useRef(0);
   const historyRangeRef = useRef<{ from: number; to: number } | undefined>(
@@ -276,7 +275,6 @@ export function useObservabilityStream(
     const cached = STREAM_CACHE.get(connKey);
     entriesRef.current = cached?.entries ?? [];
     loadedRef.current = Math.min(loadedRef.current, sharedRows);
-    firstPageRef.current = 0;
     cutAtRef.current = NOTHING_CUT;
     nextToRef.current = undefined;
     cursorRef.current = cached?.cursor ? { ...cached.cursor } : null;
@@ -332,6 +330,13 @@ export function useObservabilityStream(
       s.onerror = null;
       s.onclose = null;
     }
+  }, []);
+
+  const heldInRange = useCallback((): number => {
+    const from = historyRangeRef.current?.from ?? 0;
+
+    return entriesRef.current.filter((entry) => entryTime(entry) >= from)
+      .length;
   }, []);
 
   const flushLive = useCallback(() => {
@@ -429,8 +434,7 @@ export function useObservabilityStream(
       : historyRangeRef.current;
     historyErrorRef.current = undefined;
     if (!keepsHistory) {
-      loadedRef.current -= firstPageRef.current;
-      firstPageRef.current = 0;
+      loadedRef.current = Math.min(loadedRef.current, heldInRange());
       setNextTo(undefined);
       nextToRef.current = undefined;
       cutAtRef.current = NOTHING_CUT;
@@ -508,7 +512,7 @@ export function useObservabilityStream(
 
       if (msg.type === "backfill") {
         const expected = pendingRangeRef.current;
-        const isFirstPage =
+        const isNewestPage =
           !traceFetchRef.current && expected === historyRangeRef.current;
         if (!traceFetchRef.current && expected) {
           if (
@@ -546,9 +550,8 @@ export function useObservabilityStream(
         flushLive();
         const before = entriesRef.current.length;
         entriesRef.current = mergeBackfill(entriesRef.current, msg.entries);
-        const added = entriesRef.current.length - before;
-        loadedRef.current += added;
-        if (isFirstPage) firstPageRef.current += added;
+        if (!isNewestPage)
+          loadedRef.current += entriesRef.current.length - before;
         setEntries(entriesRef.current);
 
         return;
@@ -625,6 +628,7 @@ export function useObservabilityStream(
     connKey,
     closeSocket,
     clearReconnect,
+    heldInRange,
     flushLive,
   ]);
 
@@ -696,10 +700,10 @@ export function useObservabilityStream(
     )
       return;
     historyBusyRef.current = true;
-    // The end of the list is in use, so all of it is: no row makes way for the ones that come.
+    // The end of the list is in use, so all of its range is: none makes way for the ones that come.
     loadedRef.current = Math.max(
       loadedRef.current,
-      entriesRef.current.length - MAX_ENTRIES,
+      heldInRange() - MAX_ENTRIES,
     );
     setHistory("loading");
     setError(null);
@@ -726,6 +730,7 @@ export function useObservabilityStream(
     agentId,
     dreams,
     shownFrom,
+    heldInRange,
   ]);
 
   return {

@@ -194,7 +194,7 @@ export function MonitoringPanel({
       entries.filter(
         (entry) =>
           entry.ts >= bounds.from &&
-          entry.ts <= bounds.to &&
+          entry.ts < bounds.to &&
           matchesLogQuery(entry, query),
       ),
     [entries, query, bounds],

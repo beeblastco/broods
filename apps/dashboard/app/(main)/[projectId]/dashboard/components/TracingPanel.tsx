@@ -814,7 +814,7 @@ export function TracingPanel({
     const anyStatusMatched: SpanGroup[] = [];
     for (const group of allGroups) {
       const { root } = group;
-      if (root.startTimeMs < bounds.from || root.startTimeMs > bounds.to) {
+      if (root.startTimeMs < bounds.from || root.startTimeMs >= bounds.to) {
         continue;
       }
       if (!matchesTaskQuery(group, anyStatus, now)) continue;

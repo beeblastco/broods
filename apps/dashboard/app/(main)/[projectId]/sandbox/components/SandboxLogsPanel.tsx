@@ -138,7 +138,7 @@ export function SandboxLogsPanel({
       ordered.filter(
         (entry) =>
           entry.ts >= bounds.from &&
-          entry.ts <= bounds.to &&
+          entry.ts < bounds.to &&
           matchesQuery(entry, query),
       ),
     [ordered, query, bounds],

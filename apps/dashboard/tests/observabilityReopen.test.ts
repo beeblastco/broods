@@ -369,6 +369,36 @@ test("renewed tickets do not grow a list that never resumes", () => {
   expect(held.length).toBeLessThanOrEqual(5_000 + 50);
 });
 
+test("a list left at its end lets go of rows that left its range", () => {
+  const view = {
+    backfill: 200,
+    minLevel: "DEBUG",
+    rangeMs: 24 * HOUR,
+  } as const;
+  const halfADay = (): void => {
+    for (let row = 0; row < 2_700; row++) {
+      publish(1);
+      later((12 * HOUR) / 2_700);
+    }
+  };
+  startStage(0);
+  halfADay();
+  halfADay();
+  openList(view);
+  for (let ticket = 0; ticket < 3; ticket++) {
+    const renewed = { ...view, apiKey: `ticket-${ticket}`, endInView: true };
+    halfADay();
+    switchTo(renewed);
+    advance(500);
+    pageBack(renewed);
+    advance(1_500);
+  }
+  const inRange = published.filter(({ at }) => at >= Date.now() - 24 * HOUR);
+  expect(missing(inRange)).toEqual([]);
+  expect(endNote).toBeUndefined();
+  expect(held.length).toBeLessThanOrEqual(5_000 + inRange.length);
+});
+
 test("a renewed ticket leaves no gap between a reader far down and the newest rows", () => {
   const view = { backfill: 200, minLevel: "DEBUG", rangeMs: HOUR } as const;
   startStage(0);
@@ -536,9 +566,9 @@ test("dropping looked-up runs from before the range leaves its older pages", () 
   for (const traceId of ["old-1", "old-2"])
     act(() => expect(fetchTrace(traceId)).toBe(true));
   expect(held).toHaveLength(52);
-  publish(5_001);
+  publish(4_951);
   advance(6_000);
-  expect(held).toHaveLength(5_052);
+  expect(held).toHaveLength(5_002);
   expect(endNote).toBeUndefined();
   expect(hasOlder).toBe(true);
 });
