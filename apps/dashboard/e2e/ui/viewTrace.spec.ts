@@ -193,6 +193,38 @@ test("j steps on from an open run that is no longer drawn, through its subagents
   }
 });
 
+test("the next run opens in view, also when 300 newer rows are hidden above", async ({
+  page,
+}) => {
+  const chat = { agentId: "agent-1", conversationKey: "chat" };
+  const failed = { ...spanRow(1, NOW_MS - 60_000), ...chat };
+  const send = await answerObservabilitySocket(page, {
+    traces: [
+      { ...failed, status: "error" },
+      ...Array.from({ length: 119 }, (_, index) =>
+        spanRow(index + 2, NOW_MS - (index + 2) * 60_000),
+      ),
+    ],
+  });
+  await page.goto("/ui-gallery?tab=tracing&range=30d");
+  const list = page.locator("[data-scroll-pane]").first();
+  const rows = list.locator("[data-row-key]");
+  await page.locator(`#task-${traceId(1)}`).click();
+  await list.evaluate((pane) => pane.scrollTo(0, pane.scrollHeight));
+  await expect(rows.nth(99)).toBeAttached();
+  await list.evaluate((pane) => pane.scrollTo(0, 1_500));
+
+  for (let index = 1; index <= 300; index += 1)
+    send(spanRow(1_000 + index, NOW_MS - 50_000 + index * 100));
+  // Sent last, so its button says that all are in. Its place is between the hidden ones.
+  send({ ...spanRow(2_000, NOW_MS - 39_950), ...chat });
+  await page.getByRole("button", { name: "Next run" }).click();
+  const next = page.locator(`#task-${traceId(2_000)}`);
+  await expect(next).toHaveAttribute("aria-current", "true");
+  await expect(next).toBeInViewport();
+  await expect(page.locator(`#task-${traceId(1_300)}`)).toHaveCount(0);
+});
+
 test("refreshing during a lookup by id asks for the trace again", async ({
   page,
 }) => {

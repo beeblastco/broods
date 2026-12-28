@@ -57,6 +57,8 @@ interface VisibleRows<T> extends RowWindow {
   visible: T[];
   /** Rows listed below the drawn ones. */
   remaining: number;
+  /** Draws a row to scroll to, with a page on either side: at the very top of the drawn rows the
+   * list would go on to the newest, and at their end a landing row would push it out. */
   show: (index: number) => void;
   showMore: () => void;
 }
@@ -94,12 +96,13 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
       // The layout effect's own scroll is noted already, with what is still to be made up.
       if (box?.scrollTop !== held.current?.scrollTop) hold();
     };
+    // Not at the top itself: `settle` ends it there, once the newest rows are drawn.
+    const leaveTop = (): void => {
+      if (box?.scrollTop) toTopUntil.current = 0;
+    };
     const onPress = ({ target }: PointerEvent): void => {
       isPressedInside.current = isInside(target);
-      toTopUntil.current = 0;
-    };
-    const onWheel = (): void => {
-      toTopUntil.current = 0;
+      leaveTop();
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       const { defaultPrevented, key, metaKey, target } = event;
@@ -107,7 +110,7 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
       // Without a focus, keys scroll the box that was pressed last.
       const isForList =
         target === document.body ? isPressedInside.current : isInside(target);
-      toTopUntil.current = 0;
+      leaveTop();
       // Moving the list would stop the browser on its way there.
       if (isToTop && isForList && !defaultPrevented && box?.scrollTop)
         goToTop();
@@ -115,13 +118,13 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
     box?.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("pointerdown", onPress);
-    window.addEventListener("wheel", onWheel, { passive: true });
+    window.addEventListener("wheel", leaveTop, { passive: true });
 
     return () => {
       box?.removeEventListener("scroll", onScroll);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerdown", onPress);
-      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("wheel", leaveTop);
     };
   });
 
@@ -204,12 +207,15 @@ export function useVisibleRows<T>({
     setDrawn({ from: 0, to: pageSize });
   }
 
-  const show = useCallback((index: number): void => {
-    setDrawn(({ from, to }) => ({
-      from: Math.min(from, index),
-      to: Math.max(to, index + 1),
-    }));
-  }, []);
+  const show = useCallback(
+    (index: number): void => {
+      setDrawn(({ from, to }) => ({
+        from: Math.min(from, Math.max(0, index - pageSize)),
+        to: Math.max(to, index + 1 + pageSize),
+      }));
+    },
+    [pageSize],
+  );
   const showMore = useCallback((): void => {
     setDrawn(({ from, to }) => ({ from: from, to: to + pageSize }));
   }, [pageSize]);

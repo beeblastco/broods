@@ -1054,7 +1054,8 @@ export function TracingPanel({
     // oxlint-disable-next-line react/set-state-in-effect -- selection follows router ?trace=
     setSelectedTaskKey(spanKey(target.root));
     if (target !== groups[index]) openStack(groups[index]);
-    if (index < visibleFrom || index >= visibleTo) {
+    const isFirstDrawn = visibleFrom > 0 && index === visibleFrom;
+    if (isFirstDrawn || index < visibleFrom || index >= visibleTo) {
       show(index);
 
       return;
@@ -1150,10 +1151,7 @@ export function TracingPanel({
           : (rows[at + (event.key === "j" ? 1 : -1)] ?? rows[at]);
       if (!next) return;
       const index = groups.indexOf(next.parent ?? next.group);
-      // A page on either side: a row that lands before the scroll below must not push it out, and
-      // the very top of the drawn rows jumps to the newest ones.
-      show(Math.max(0, index - PAGE_SIZE));
-      show(index + PAGE_SIZE);
+      show(index);
       const { root } = next.group;
       pickTask(root);
       requestAnimationFrame(() =>
