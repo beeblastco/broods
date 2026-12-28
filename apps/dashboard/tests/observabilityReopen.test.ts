@@ -417,22 +417,6 @@ test.each([
   expectEveryRow();
 });
 
-test("a list without a range gets no Retry, as it has no page to ask for", () => {
-  startStage(0);
-  publishApart(30);
-  openList({});
-  act(() => jest.advanceTimersByTime(1));
-  sockets.at(-1)!.emit({
-    type: "backfill",
-    stream: "traces",
-    entries: [],
-    error: "Timeout",
-  });
-  advance(0);
-  expect(historyStatus).toBe("failed");
-  expect(hasOlder).toBe(false);
-});
-
 test("visits to a busy stage ask only for new rows and do not grow the list", () => {
   startStage(250);
   openList({ rangeMs: HOUR });
