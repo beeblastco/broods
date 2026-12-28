@@ -88,6 +88,8 @@ export const CONFIGURED_SIZE_PROVIDERS: ReadonlySet<SandboxProvider> = new Set([
 ]);
 
 const DEFAULT_SIZE: SandboxSize = "xsmall";
+// What a workdir host gives for each part of the size its create leaves out.
+const WORKDIR_DEFAULT_SIZE: SandboxSize = "small";
 
 const WORKDIR_CPU_CHOICES: readonly number[] = [0.5, 1, 2, 4];
 
@@ -100,11 +102,12 @@ export function resolveSandboxSpecs(input: {
   const base = SANDBOX_SIZES[DEFAULT_SIZE];
   if (input.provider === "sandbox") {
     const resources = workdirResources(input);
+    const given = SANDBOX_SIZES[WORKDIR_DEFAULT_SIZE];
 
     return {
-      vcpu: resources?.cpu ?? base.vcpu,
-      memoryMb: resources?.memoryMb ?? base.memoryMb,
-      storageGb: resources?.diskGb ?? base.storageGb,
+      vcpu: resources?.cpu ?? given.vcpu,
+      memoryMb: resources?.memoryMb ?? given.memoryMb,
+      storageGb: resources?.diskGb ?? given.storageGb,
     };
   }
   if (input.provider === "lambda") {
@@ -160,7 +163,7 @@ function workdirSizeResources(size: SandboxSize): {
   return { cpu: cpu, memoryMb: specs.memoryMb, diskGb: specs.storageGb };
 }
 
-function positiveNumber(value: unknown): number | undefined {
+export function positiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? value
     : undefined;

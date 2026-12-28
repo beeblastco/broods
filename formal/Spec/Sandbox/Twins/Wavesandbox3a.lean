@@ -189,6 +189,7 @@ private def refreshBuildingSnapshots (_call : Json) : Prog Json := do
 
 /-- `DEFAULT_SIZE` in `sandbox-sizes.ts`. -/
 private def defaultSize : String := "xsmall"
+private def workdirDefaultSize : String := "small"
 
 /-- `resolveSandboxSpecs`. -/
 private def resolveSandboxSpecs (call : Json) : Prog Json := do
@@ -198,10 +199,11 @@ private def resolveSandboxSpecs (call : Json) : Prog Json := do
   let base := field sizes defaultSize
   if provider == "sandbox" then
     let resources ← Prog.effect "workdirResources" [input]
+    let given := field sizes workdirDefaultSize
     return obj
-      [("vcpu", orElse (field resources "cpu") (field base "vcpu")),
-       ("memoryMb", orElse (field resources "memoryMb") (field base "memoryMb")),
-       ("storageGb", orElse (field resources "diskGb") (field base "storageGb"))]
+      [("vcpu", orElse (field resources "cpu") (field given "vcpu")),
+       ("memoryMb", orElse (field resources "memoryMb") (field given "memoryMb")),
+       ("storageGb", orElse (field resources "diskGb") (field given "storageGb"))]
   if provider == "lambda" then return Twin.moduleValue call "MICROVM_SPECS"
   if provider == "worker" then return Twin.moduleValue call "WORKER_SPECS"
   let size := field input "size"
@@ -283,8 +285,9 @@ private def workdirInstanceInfo (call : Json) : Prog Json := do
         Prog.fail error)
 
 /-- `workdirRecordError`. -/
-private def workdirRecordError (call : Json) : Prog Json :=
-  Prog.effect "configString" [field (Twin.field (Twin.callArg call 0) "data") "error"]
+private def workdirRecordError (call : Json) : Prog Json := do
+  let record ← Prog.effect "workdirRecord" [Twin.callArg call 0]
+  Prog.effect "configString" [field record "error"]
 
 /-- Both harness sessions' `runCommand`: spawn, then the process collects its own output. -/
 private def runCommand (call : Json) : Prog Json := do

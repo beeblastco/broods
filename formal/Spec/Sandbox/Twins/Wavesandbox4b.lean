@@ -157,8 +157,10 @@ private def workdirResume (call : Json) : Prog Json := do
   let plane := field cfg "controlPlane"
   ignoring "saveSandboxInstance"
     [jsStr "sandbox", key, externalId, accountOf cfg, field plane "releaseAfterIdleSeconds"]
+  let specs ← Prog.effect "workdirSpecs" [sandbox]
   Prog.spawn "queueMirrorUpsert"
-    [Tools.mirrorUpsert plane (jsStr "sandbox") key externalId (field request "metadata") none]
+    [Tools.mirrorUpsert plane (jsStr "sandbox") key externalId (field request "metadata")
+      (some [("specs", specs)])]
   harnessGuard request
   return sandbox
 
