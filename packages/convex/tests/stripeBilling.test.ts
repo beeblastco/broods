@@ -469,6 +469,10 @@ describe("owner billing", () => {
       params: {
         line_items: [{ price: "price_pro", quantity: 1 }],
         allow_promotion_codes: true,
+        billing_address_collection: "required",
+        customer_update: { address: "auto", name: "auto" },
+        name_collection: { business: { enabled: true } },
+        tax_id_collection: { enabled: true },
         custom_text: {
           submit: {
             message: expect.stringMatching(
