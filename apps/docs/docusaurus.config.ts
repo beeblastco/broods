@@ -186,6 +186,15 @@ const presetOptions: Preset.Options = {
 };
 
 const themeConfig: Preset.ThemeConfig = {
+  image: "https://broods.app/og.png",
+  metadata: [
+    {
+      name: "description",
+      content:
+        "Documentation for Broods: write an AI agent in TypeScript, run it in a sandbox, connect channels, and deploy to the cloud.",
+    },
+    { property: "og:site_name", content: "Broods Docs" },
+  ],
   navbar: {
     logo: {
       alt: "Broods Logo",
@@ -210,6 +219,11 @@ const themeConfig: Preset.ThemeConfig = {
         position: "left",
       },
       {
+        href: "https://broods.app/",
+        label: "Home",
+        position: "right",
+      },
+      {
         href: "https://dashboard.broods.app/",
         label: "Dashboard",
         position: "right",
@@ -225,6 +239,7 @@ const themeConfig: Preset.ThemeConfig = {
 
 const config: Config = {
   title: "Broods Docs",
+  tagline: "Write an AI agent in TypeScript and deploy it with broods deploy.",
   favicon: "img/broods-favicon.ico",
 
   url: "https://docs.broods.app",
