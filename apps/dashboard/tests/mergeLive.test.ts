@@ -193,6 +193,8 @@ test("a full list keeps a task that still waits for the user, with every run it 
 
   expect(keepNewest(listed, 1, [])).toEqual([newest, asks, helper, first]);
   expect(keepNewest(listed, 1, ["asked"])).toEqual(listed);
+  // Tokens Usage shows no waiting task: it opens nothing, so it keeps none either.
+  expect(keepNewest(listed, 1)).toEqual([newest]);
 
   // A resumed subagent is a new run and a new task: only its conversation is the same.
   const asking = {

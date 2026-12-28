@@ -64,7 +64,7 @@ interface UseObservabilityStreamOptions {
   /** Trace history comes from dreams alone; live rows are still every run's. */
   dreams?: boolean;
   /** What the viewer reads or has open, as trace ids or log `entryKey`s: new rows never push it
-   * out. */
+   * out, nor a task that waits. Left out, a full list drops both. */
   open?: RefObject<readonly string[]>;
   /** The caller hides rows from before this, so no older page is offered or asked for them. */
   shownFrom?: number;
@@ -342,7 +342,10 @@ export function useObservabilityStream(
   const flushLive = useCallback(() => {
     if (commitTimerRef.current !== null) clearTimeout(commitTimerRef.current);
     commitTimerRef.current = null;
-    const known = new Set(entriesRef.current.map(runKey));
+    // Without live rows this only trims, up to 20 times in the second after a page.
+    const known = new Set(
+      liveRef.current.length > 0 ? entriesRef.current.map(runKey) : [],
+    );
     const range = historyRangeRef.current;
     const isInRange = (
       entry: ObservabilityLogEntry | ObservabilitySpanRow,
@@ -364,9 +367,7 @@ export function useObservabilityStream(
     const isPaging = Date.now() - pagedAtRef.current < PAGE_GAP_MS;
     const isPageDue = historyBusyRef.current && !traceFetchRef.current;
     const kept =
-      isPageDue || isPaging
-        ? listed
-        : keepNewest(listed, limit, open?.current ?? []);
+      isPageDue || isPaging ? listed : keepNewest(listed, limit, open?.current);
     if (isPaging && listed.length > limit)
       commitTimerRef.current = setTimeout(flushLive, STREAM_COMMIT_MS);
     if (batch.length === 0 && kept.length === listed.length) return;
@@ -787,10 +788,10 @@ export function mergeBackfill<
  * each task kept: its first row names it. */
 export function keepNewest<
   T extends ObservabilityLogEntry | ObservabilitySpanRow,
->(listed: T[], limit: number, open: readonly string[]): T[] {
+>(listed: T[], limit: number, open?: readonly string[]): T[] {
   if (listed.length <= limit) return listed;
   const taskOf = tasksByRun(listed);
-  const kept = new Set(open.map(taskOf));
+  const kept = new Set(open?.map(taskOf));
   const answered = new Set<string>();
   const heldFrom = Date.now() - RUNNING_HELD_MS;
   listed.forEach((entry, index) => {
@@ -804,7 +805,7 @@ export function keepNewest<
     // or of the same conversation for a subagent: each of its runs is a task of its own.
     const chat = entry.conversationKey ?? entry.traceId;
     const asked = entry.kind === "subtask" ? chat : task;
-    if (WAITING_STATUSES.has(entry.status) && !answered.has(asked))
+    if (open && WAITING_STATUSES.has(entry.status) && !answered.has(asked))
       kept.add(task);
     answered.add(asked);
     answered.add(chat);

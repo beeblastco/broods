@@ -62,6 +62,8 @@ let sent = 0;
 let sockets: FakeSocket[] = [];
 let subscribes: ObservabilitySubscribeMessage[] = [];
 let stageKey = 0;
+// Steps that only history has: an older page brings them with their run.
+let storedSteps: ObservabilitySpanRow[] = [];
 let held: ObservabilitySpanRow[] = [];
 let hasOlder = false;
 let fetchTrace = (_traceId: string): boolean => false;
@@ -145,7 +147,10 @@ class FakeSocket {
       type: "backfill",
       stream: "traces",
       range: message.range,
-      entries: page.map(({ row }) => row),
+      entries: page.flatMap(({ row }) => [
+        row,
+        ...storedSteps.filter((step) => step.traceId === row.traceId),
+      ]),
       ...(page.length < stored.length ? { nextTo: page[0].at } : {}),
     });
   }
@@ -340,6 +345,17 @@ test("a list that dropped a row outside its range loads in full again, also afte
   openList({ rangeMs: HOUR });
   advance(1_000);
   expect(subscribes.at(-1)).not.toHaveProperty("afterSeq");
+});
+
+test("a live step of a listed run is taken, also when it started before the range", () => {
+  startStage(1);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  const { traceId } = published[0].row;
+  const step = { ...spanRow("late", 2 * HOUR), traceId: traceId };
+  sockets.at(-1)!.emit({ type: "span", entry: step, seq: "2" });
+  advance(100);
+  expect(held.map(({ spanId }) => spanId)).toContain(step.spanId);
 });
 
 test("visits to a busy stage ask only for new rows and do not grow the list", () => {
@@ -852,6 +868,7 @@ test("a dropped run that began before the loaded page comes back with the next o
     kind: "model",
     name: "model.step",
   };
+  storedSteps = [step];
   publish(1, -2);
   advance(10);
   publishApart(49);
@@ -863,11 +880,13 @@ test("a dropped run that began before the loaded page comes back with the next o
   publish(5_000);
   advance(6_000);
   expect(held).toHaveLength(5_050);
+  expect(held.some(({ spanId }) => spanId === step.spanId)).toBe(false);
   expect(endNote).toBeUndefined();
   expect(hasOlder).toBe(true);
   act(() => loadOlder());
   advance(2 * PAGE_MS);
   expectEveryRow();
+  expect(held.some(({ spanId }) => spanId === step.spanId)).toBe(true);
 });
 
 test("a last page that ends in its own message leaves no list over its limit", () => {
@@ -1047,6 +1066,7 @@ function startStage(rows: number): void {
   jest.useFakeTimers({ now: NOW });
   stageKey += 1;
   published = [];
+  storedSteps = [];
   sent = 0;
   sockets = [];
   subscribes = [];
