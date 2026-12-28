@@ -5011,6 +5011,7 @@ describe("MicroVM capacity refusal", () => {
       budgets: {
         get: async () => ({
           enforced: true,
+          extraUsage: "off",
           plan: "free",
           month: "2026-09",
           usedPercent: 100,
