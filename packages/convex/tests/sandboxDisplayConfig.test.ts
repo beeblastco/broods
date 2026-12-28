@@ -116,4 +116,57 @@ describe("mergeCanvasSandboxConfig", () => {
       });
     }
   });
+
+  test("moves to custom without stored secrets or what custom refuses", () => {
+    const stored = {
+      ...open,
+      envVars: { API_KEY: "secret" },
+      size: "large",
+      timeout: 60,
+    };
+    const sent = {
+      ...open,
+      provider: "custom",
+      options: { endpoint: "https://sandbox.example.com" },
+    };
+
+    expect(mergeCanvasSandboxConfig(stored, open, sent)).toEqual({
+      ...sent,
+      timeout: 60,
+    });
+  });
+
+  test("drops a refused setting also when the edit before left the config invalid", () => {
+    const reserved = { ...closed, persistent: true };
+    const moved = { ...reserved, provider: "e2b" };
+    const between = mergeCanvasSandboxConfig(
+      { ...reserved, onCreate: ["make"] },
+      reserved,
+      moved,
+    );
+    const sent = { ...moved, network: open.network };
+
+    expect(mergeCanvasSandboxConfig(between, moved, sent)).toEqual(sent);
+  });
+
+  test("drops only the option a snapshot rules out", () => {
+    const shown = { ...open, provider: "daytona" };
+    const stored = { ...shown, options: { image: "python", region: "eu" } };
+    const sent = { ...shown, snapshot: "snap-1" };
+
+    expect(mergeCanvasSandboxConfig(stored, shown, sent)).toEqual({
+      ...sent,
+      options: { region: "eu" },
+    });
+  });
+
+  test("keeps a provider when the card clears everything", () => {
+    const shown = { provider: "daytona", permissionMode: "bypass" };
+    const stored = { ...shown, timeout: 60 };
+
+    expect(mergeCanvasSandboxConfig(stored, shown, {})).toEqual({
+      provider: "lambda",
+      timeout: 60,
+    });
+  });
 });

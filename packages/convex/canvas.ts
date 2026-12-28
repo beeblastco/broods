@@ -38,6 +38,7 @@ import { appendAuditEvent, auditDetailsJson } from "./model/auditEvents";
 import { resolveProjectStage } from "./model/projectScope";
 import { hasReservation } from "./model/cliSyncResources";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
+import { sandboxScope } from "./model/sandboxRules";
 import { assertComputerNameFree } from "./model/registeredComputers";
 import {
   mergeCanvasSandboxConfig,
@@ -674,27 +675,49 @@ function freeCardPosition(nodes: CanvasNode[]): CanvasNode["position"] {
   );
 }
 
-/** The row's config with the card's edits in it, or an empty one when the card changed nothing. */
+/** The config the row has after its card is saved, unset when it has none that can be read. */
 async function editedSandboxConfig(
   ctx: MutationCtx,
   row: Doc<"sandboxConfigs">,
-  previous: Record<string, unknown>,
+  previous: Record<string, unknown> | undefined,
   sent: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  if (stableJson(previous) === stableJson(sent) || !hasEncryptionSecret()) {
-    return {};
+): Promise<Record<string, unknown> | undefined> {
+  if (!hasEncryptionSecret()) return undefined;
+  // A card that never drew this row replaces its settings, or takes them when it has none.
+  if (!previous && Object.keys(sent).length > 0) {
+    await assertSnapshotInScope(
+      ctx,
+      row.accountId,
+      sandboxScope(row),
+      sent.snapshot,
+    );
+
+    return sent;
   }
   const stored = await decryptSandboxConfig(
     row,
     await accountCipherForWrite(ctx, row.accountId),
   );
-  if (row.encryptedConfig && Object.keys(stored).length === 0) {
+  const readable = Object.keys(stored).length > 0;
+  if (!previous || stableJson(previous) === stableJson(sent)) {
+    return readable ? stored : undefined;
+  }
+  if (row.encryptedConfig && !readable) {
     throw new ClientError(
       `The stored settings of sandbox ${row.name} cannot be read, so its card cannot change them.`,
     );
   }
+  const next = mergeCanvasSandboxConfig(stored, previous, sent);
+  if (next.snapshot !== stored.snapshot) {
+    await assertSnapshotInScope(
+      ctx,
+      row.accountId,
+      sandboxScope(row),
+      next.snapshot,
+    );
+  }
 
-  return mergeCanvasSandboxConfig(stored, previous, sent);
+  return next;
 }
 
 /** Null without a config or the encryption secret: the save goes on without one. */
@@ -823,44 +846,15 @@ async function materializeSandboxNode(
   if (existing && existing.accountId === account._id) {
     const codeManaged =
       existing.managedBy === "cli" || existing.managedBy === "api";
-    if (!codeManaged && changed) {
-      // Even an unchanged snapshot: the canvas copy can be older than the row.
-      await assertSnapshotInScope(
-        ctx,
-        account._id,
-        { projectId: projectId, stageId: stageId },
-        sandboxConfig.snapshot,
-      );
-      if (name !== existing.name) {
-        await assertComputerNameFree(ctx, account._id, name, existing._id);
-      }
-      await ctx.db.patch(existing._id, {
-        projectId: projectId,
-        stageId: stageId,
-        name: name,
-        ...(description === previousData.description
-          ? {}
-          : { description: description }),
-        managedBy: "dashboard",
-        updatedAt: now,
-        ...(await encryptSandboxConfigFields(
-          ctx,
-          account._id,
-          await editedSandboxConfig(
-            ctx,
-            existing,
-            parseOr(configObject, previousData.config, {}),
-            sandboxConfig,
-          ),
-        )),
-      });
-    }
+    const drawnConfig = codeManaged ? previousData.config : data.config;
 
     return sandboxLayoutNode(
       node,
       data,
       existing._id,
-      codeManaged ? previousData.config : data.config,
+      !codeManaged && changed
+        ? await saveSandboxCard(ctx, options, existing)
+        : drawnConfig,
     );
   }
 
@@ -890,6 +884,44 @@ async function materializeSandboxNode(
   });
 
   return sandboxLayoutNode(node, data, createdId, data.config);
+}
+
+/**
+ * Writes only what the card changed, as the API can have changed the rest of the row since, and
+ * returns the config the row then has, for the card to show.
+ */
+async function saveSandboxCard(
+  ctx: MutationCtx,
+  options: MaterializeNodeOptions,
+  row: Doc<"sandboxConfigs">,
+): Promise<unknown> {
+  const { data, name, description, previousData } = options;
+  const drawn = previousData.resourceId === row._id;
+  const renamed = !drawn || name !== nodeName(previousData);
+  if (renamed && name !== row.name) {
+    await assertComputerNameFree(ctx, row.accountId, name, row._id);
+  }
+  const edited = await editedSandboxConfig(
+    ctx,
+    row,
+    drawn ? parseOr(configObject, previousData.config, {}) : undefined,
+    parseOr(configObject, data.config, {}),
+  );
+  await ctx.db.patch(row._id, {
+    projectId: options.projectId,
+    stageId: options.stageId,
+    ...(renamed ? { name: name } : {}),
+    ...(description === previousData.description
+      ? {}
+      : { description: description }),
+    managedBy: "dashboard",
+    updatedAt: options.now,
+    ...(edited
+      ? await encryptSandboxConfigFields(ctx, row.accountId, edited)
+      : null),
+  });
+
+  return edited ?? data.config;
 }
 
 async function materializeWorkspaceNode(
