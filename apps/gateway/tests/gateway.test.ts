@@ -2900,50 +2900,33 @@ test("a traces backfill closes with the count of lookups Tempo could not serve",
 });
 
 test("an unsubscribe cancels the traces backfill still streaming for it", async () => {
-  const originalFetch = globalThis.fetch;
-  const originalTempoUrl = process.env.TEMPO_URL;
-  process.env.TEMPO_URL = "http://tempo.example";
-  const { socket, sent } = observabilitySocket();
-  const searchHits = tempoSearchHits(25);
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const answer = tempoFetch(tempoSearchHits(25));
   let lookups = 0;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = requestUrl(input);
-    if (url.includes("/api/search")) return json({ traces: searchHits });
-    lookups += 1;
-    await Bun.sleep(10);
+  const client = tracesClient({
+    tempo: (async (input: RequestInfo | URL): Promise<Response> => {
+      if (requestUrl(input).includes("/api/traces/")) {
+        lookups += 1;
+        reached.resolve();
+        await release.promise;
+      }
 
-    return json({
-      batches: [
-        tempoBatch({
-          traceId: url.slice(url.lastIndexOf("/") + 1),
-          spanId: "root",
-        }),
-      ],
-    });
-  }) as unknown as typeof fetch;
+      return answer(input);
+    }) as typeof fetch,
+  });
+  await client.subscribe(idleNats, { backfill: 100 });
+  await reached.promise;
+  await handleObservabilityMessage(
+    client.socket,
+    JSON.stringify({ type: "unsubscribe", stream: "traces" }),
+    idleNats,
+  );
+  release.resolve();
+  await settleMicrotasks();
 
-  openObservabilitySocket(socket);
-  try {
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 100 }),
-      idleNats,
-    );
-    await waitForCondition(() => lookups > 0);
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "unsubscribe", stream: "traces" }),
-      idleNats,
-    );
-    await Bun.sleep(150);
-
-    expect(lookups).toBe(12);
-    expect(sent.filter((message) => message.type === "backfill")).toEqual([]);
-  } finally {
-    cleanupObservabilitySocket(socket);
-    globalThis.fetch = originalFetch;
-    process.env.TEMPO_URL = originalTempoUrl;
-  }
+  expect(lookups).toBe(12);
+  expect(client.seen).toEqual([]);
 });
 test("a traces backfill that fails after an unsubscribe sends no error closer", async () => {
   const originalFetch = globalThis.fetch;
@@ -3379,30 +3362,38 @@ test("a list closed after any frame goes on where it was, and gets each row of t
         next.seen.includes("closer") && replayed(next).at(-1) === left.at(-1),
     );
 
-    expect(replayed(next)).toEqual(left);
+    expect([...replayed(first), ...replayed(next)]).toEqual(ids);
   }
 });
 
 test.each([
-  { during: "the search", held: "/api/search", lookups: 0 },
-  { during: "its first lookups", held: "/api/traces/", lookups: 12 },
+  { during: "its search", found: 36, held: "/api/search", lookups: 0 },
+  { during: "a search to widen", found: 0, held: "/api/search", lookups: 0 },
+  {
+    during: "its first lookups",
+    found: 36,
+    held: "/api/traces/",
+    lookups: 12,
+  },
 ])(
-  "a list replaced during $during asks Tempo for no further trace",
-  async ({ held, lookups }) => {
+  "a list replaced during $during asks Tempo for nothing more",
+  async ({ found, held, lookups }) => {
     const reached = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const hits = tempoSearchHits(36);
+    const hits = tempoSearchHits(found);
     let looked = 0;
+    let searched = 0;
     const client = tracesClient({
       tempo: (async (input: RequestInfo | URL): Promise<Response> => {
         const url = requestUrl(input);
-        if (url.includes("/api/traces/")) looked += 1;
+        const isSearch = url.includes("/api/search");
+        if (isSearch) searched += 1;
+        else looked += 1;
         if (url.includes(held)) {
           reached.resolve();
           await release.promise;
         }
-        if (url.includes("/api/traces/"))
-          return new Response(null, { status: 503 });
+        if (!isSearch) return new Response(null, { status: 503 });
 
         // The next list finds nothing.
         return json({ traces: hits.splice(0) });
@@ -3416,6 +3407,8 @@ test.each([
     await waitForCondition(() => client.seen.includes("closer"));
 
     expect(looked).toBe(lookups);
+    // One, and the next list's hour, day and week.
+    expect(searched).toBe(1 + 3);
     expect(client.seen).toEqual(["closer"]);
   },
 );

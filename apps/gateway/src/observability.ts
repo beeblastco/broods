@@ -1012,6 +1012,7 @@ export async function* fetchTempoBackfill(
   let newestComplete: typeof summaries | undefined;
   let summaries: Array<{ traceID: string; startTimeUnixNano?: string }> = [];
   while (true) {
+    if (isReplaced()) return;
     url.searchParams.set("start", String(pageStart));
     url.searchParams.set("limit", String(searchLimit));
     let body: { traces?: typeof summaries };
