@@ -106,6 +106,7 @@ const budgetUsageValidator = v.object({
   shares: resourceCapsValidator,
   orgShares: resourceCapsValidator,
   level: v.union(v.literal("ok"), v.literal("warning"), v.literal("exhausted")),
+  counted: usageAmountsValidator,
   totals: usageAmountsValidator,
   days: v.array(v.object({ day: v.string(), ...usageAmountsFields })),
   projects: v.optional(

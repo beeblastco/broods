@@ -6,6 +6,8 @@ import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
 import { Button } from "@/app/components/ui/button";
+import { useSteadyScroll, useVisibleRows } from "@/app/hooks/useLiveList";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { useNow } from "@/app/hooks/useNow";
 import {
   entryKey,
@@ -30,7 +32,14 @@ import {
 } from "@/app/lib/queryTokens";
 import { LOG_VIEW } from "@/app/lib/urlState";
 import { ArrowRight } from "lucide-react";
-import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   emptyStreamMessage,
   ObservabilityToolbar,
@@ -81,6 +90,8 @@ export function SandboxLogsPanel({
 }: Props): React.JSX.Element {
   const { navigate } = useRouteIntent();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const steady = useSteadyScroll(selectedKey);
+  const openRef = useRef<readonly string[]>([]);
   const {
     query: search,
     setQuery: setSearch,
@@ -95,6 +106,10 @@ export function SandboxLogsPanel({
     () => agentIdsFor(parseQuery(deferredSearch, QUERY_FIELDS), agents),
     [deferredSearch, agents],
   );
+  const bounds = useMemo(
+    () => effectiveWindow(timeWindow, range, now),
+    [timeWindow, range, now],
+  );
   const {
     entries,
     status,
@@ -102,9 +117,8 @@ export function SandboxLogsPanel({
     error,
     refresh,
     hasOlder,
+    isCut,
     loadOlder,
-    newCount,
-    showNew,
   } = useObservabilityStream({
     stream: "logs",
     projectSlug: scope.projectSlug,
@@ -115,18 +129,16 @@ export function SandboxLogsPanel({
     window: timeWindow,
     minLevel: "DEBUG",
     allSandboxes: true,
+    open: openRef,
+    shownFrom: bounds.from,
   });
-  const bounds = useMemo(
-    () => effectiveWindow(timeWindow, range, now),
-    [timeWindow, range, now],
-  );
   const ordered = useMemo(() => entries.toSorted(newestFirst), [entries]);
   const filtered = useMemo(
     () =>
       ordered.filter(
         (entry) =>
           entry.ts >= bounds.from &&
-          entry.ts <= bounds.to &&
+          entry.ts < bounds.to &&
           matchesQuery(entry, query),
       ),
     [ordered, query, bounds],
@@ -140,23 +152,32 @@ export function SandboxLogsPanel({
     [filtered, selectedKey],
   );
 
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
-  const viewSignature = `${search}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
-  const [prevViewSignature, setPrevViewSignature] = useState(viewSignature);
-  if (viewSignature !== prevViewSignature) {
-    setPrevViewSignature(viewSignature);
-    setVisibleCount(PAGE_SIZE);
-  }
-  const visible = filtered.slice(0, visibleCount);
-  const remaining = filtered.length - visible.length;
+  const { visible, remaining, showMore } = useVisibleRows({
+    rows: filtered,
+    keyOf: entryKey,
+    pageSize: PAGE_SIZE,
+    view: `${scope.stageSlug}|${deferredSearch}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
+    steady: steady,
+  });
+  // While someone reads or filters, a full list keeps the drawn lines too.
+  const keepsDrawn = steady.reading || deferredSearch !== "";
+  const openKeys = useMemo(
+    () => [
+      ...(selectedKey ? [selectedKey] : []),
+      ...(keepsDrawn ? visible.map(entryKey) : []),
+    ],
+    [selectedKey, keepsDrawn, visible],
+  );
+  useLatestRef(openRef, openKeys);
   const loadMore = useCallback((): void => {
-    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    if (remaining > 0) showMore();
     else loadOlder();
-  }, [remaining, loadOlder]);
+  }, [remaining, loadOlder, showMore]);
   const end = historyEnd({
     status: status,
     history: history,
     hasOlder: hasOlder,
+    isCut: isCut,
     remaining: remaining,
   });
 
@@ -193,16 +214,6 @@ export function SandboxLogsPanel({
         refreshTitle={error ?? "Refresh logs"}
         isError={status === "error"}
       />
-      {newCount > 0 && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="cursor-pointer"
-          onClick={showNew}
-        >
-          Show {newCount} new lines
-        </Button>
-      )}
       {error && history === "failed" && entries.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -210,6 +221,7 @@ export function SandboxLogsPanel({
       )}
       <DetailSplit
         flush
+        scroller={steady.scroller}
         detail={
           selected && (
             <JobDetail
@@ -286,6 +298,7 @@ export function SandboxLogsPanel({
           failed={end.failed}
           loading={end.loading}
           label={filtered.length === 0 ? "" : "Loading older logs…"}
+          note={end.note}
           onLoad={loadMore}
         />
       </DetailSplit>
@@ -416,6 +429,7 @@ const LineRow = memo(function LineRow({
 
   return (
     <DataTableRow
+      data-row-key={entryKey(entry)}
       selected={isSelected}
       onClick={() => onSelect(entryKey(entry))}
       className="align-baseline"
