@@ -1,5 +1,5 @@
 diff --git a/dist/bridge/index.mjs b/dist/bridge/index.mjs
-index 2a705360a1254b115548d8ff8e6e3fb982c5da36..7884207c1dc18b3ad8ba98666bfc1f2a17baf661 100644
+index 2a705360a1254b115548d8ff8e6e3fb982c5da36..393c493b108083ca39675c5fee58a10d4de5e3db 100644
 --- a/dist/bridge/index.mjs
 +++ b/dist/bridge/index.mjs
 @@ -785,10 +785,15 @@ async function runBridge(options) {
@@ -71,11 +71,11 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..7884207c1dc18b3ad8ba98666bfc1f2a
  		}
  	};
 -	let resumeInput = { messages: [{
-+	let resumeInput = { ...start.skillsChanged === true && start.skillsPaths?.length ? { skillsMetadata: null } : {}, messages: [{
++	let resumeInput = { ...start.skillsPaths?.length ? { skillsMetadata: null } : {}, messages: [{
  		role: "user",
  		content: typeof start.prompt === "string" ? start.prompt : start.prompt.map((part) => {
  			switch (part.type) {
-@@ -2105,7 +2110,7 @@ await runBridge({
+@@ -2105,11 +2110,12 @@ await runBridge({
  		}
  	},
  	onStop: async () => {
@@ -84,8 +84,41 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..7884207c1dc18b3ad8ba98666bfc1f2a
  		await saveMemorySaver({
  			path: conversationCheckpointPath,
  			saver: checkpointer
+ 		});
++		if (currentTurn?.abortSignal.aborted) await endCommands().catch(() => {});
+ 		return {};
+ 	},
+ 	onDestroy: async () => {
+@@ -2127,6 +2133,27 @@ async function loadMcpTools({ mcpServers }) {
+ 	});
+ 	return mcpClient.getTools();
+ }
++async function endCommands() {
++	const statOf = (id) => readFile(`/proc/${id}/stat`, "utf8").then((stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" "), () => []);
++	const [, , group] = await statOf(pid);
++	const launchers = /* @__PURE__ */ new Set();
++	for (let id = String(pid); id;) {
++		launchers.add(id);
++		const [, parent, itsGroup] = await statOf(id);
++		id = itsGroup === group ? parent : void 0;
++	}
++	for (let round = 0, found = true; found && round < 100; round++) {
++		found = false;
++		for (const id of (await readdir("/proc")).filter((name) => /^\d+$/.test(name) && !launchers.has(name))) {
++			const [state, , itsGroup] = await statOf(id);
++			if (itsGroup !== group || state === "Z") continue;
++			found = true;
++			try {
++				process.kill(Number(id), "SIGKILL");
++			} catch {}
++		}
++	}
++}
+ async function closeMcpClient() {
+ 	const client = mcpClient;
+ 	mcpClient = void 0;
 diff --git a/dist/index.js b/dist/index.js
-index a6be6f885e39b5acabf1949749e858e28a08f0c2..aa57befcab74645f2346d49829d823106db85692 100644
+index a6be6f885e39b5acabf1949749e858e28a08f0c2..499a2d4e43e3df8a64d5fb608988439dd53e558e 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1,3 +1,6 @@
@@ -146,7 +179,7 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..aa57befcab74645f2346d49829d82310
  			const channel = new SandboxChannel({
  				connect: createBridgeWebSocketConnect({
  					endpoint: bridgeEndpoint,
-@@ -438,11 +451,23 @@ function createDeepAgents(settings = {}) {
+@@ -438,9 +451,20 @@ function createDeepAgents(settings = {}) {
  				mcpServers: settings.mcpServers,
  				headers: startOpts.headers
  			});
@@ -166,19 +199,8 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..aa57befcab74645f2346d49829d82310
 +}
  function createSession({ sessionId, channel, proc, thinking, effort, bridgePort, bridgePrivateKey, sandboxId, sandboxCredentialEnvironment, isResume, sandbox, homeDir, skillsPaths, permissionMode, builtinToolFiltering, recursionLimit, mcpServers, headers }) {
  	let stopped = false;
-+	let turnStopped = false;
  	const wireTurn = (turnOpts) => {
- 		let pendingResolve;
- 		let pendingReject;
-@@ -504,6 +529,7 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
- 		channel.onClose(onClose);
- 		const onAbort = () => {
- 			if (isSettled) return;
-+			turnStopped = true;
- 			try {
- 				channel.send({ type: "abort" });
- 			} catch {}
-@@ -644,11 +670,15 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
+@@ -644,11 +668,14 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
  		doStop: async () => {
  			if (stopped) throw new Error(`deepagents session ${sessionId} is already stopped; cannot stop.`);
  			stopped = true;
@@ -194,17 +216,17 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..aa57befcab74645f2346d49829d82310
 +				channel.close();
 +				throw error;
 +			}
-+			if (turnStopped) await Promise.resolve(proc?.kill()).catch(() => {});
 +			await teardown({ channel, proc }).catch(() => {});
  			return {
  				type: "resume-session",
  				harnessId: "deepagents",
-@@ -667,10 +697,29 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
+@@ -667,10 +694,30 @@ function createSession({ sessionId, channel, proc, thinking, effort, bridgePort,
  		}
  	};
  }
 +async function saveAndStop({ channel, proc, sessionId }) {
 +	const { promise, resolve, reject } = Promise.withResolvers();
++	promise.catch(() => {});
 +	const fail = (why) => reject(/* @__PURE__ */ new Error(`deepagents session ${sessionId} was not saved: ${why}`));
 +	const timer = setTimeout(() => fail("no answer to stop within 30s"), 3e4);
 +	const unsubscribe = channel.on("bridge-stop", ({ data }) => {
@@ -230,7 +252,7 @@ index a6be6f885e39b5acabf1949749e858e28a08f0c2..aa57befcab74645f2346d49829d82310
  	} catch {}
  	let stopTimer;
  	try {
-@@ -680,9 +729,7 @@ async function teardown({ channel, proc, operation }) {
+@@ -680,9 +727,7 @@ async function teardown({ channel, proc, operation }) {
  		})]);
  	} finally {
  		if (stopTimer) clearTimeout(stopTimer);

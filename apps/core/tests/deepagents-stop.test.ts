@@ -1,12 +1,13 @@
 import { createDeepAgents } from "@ai-sdk/harness-deepagents";
 import { describe, expect, it } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HarnessShellProcess } from "../src/harness/sandbox/harness-shell-process.ts";
 
-// The patched adapter against a stand-in bridge.
+// The patched adapter against a stand-in bridge, and further down against its own.
 describe("stopping a Deep Agents session it picked up", () => {
   it("waits until the bridge has saved the chat, and no longer", async () => {
     let answered = 0;
@@ -123,58 +124,29 @@ describe("a Deep Agents bridge it started", () => {
     expect(await session.doStop()).toMatchObject({ type: "resume-session" });
   });
 
-  it.each([
-    ["ends with a turn that was cut off", true],
-    ["goes on after a turn that ended by itself", false],
-  ])("a command it runs %s", async (_what, isStopped) => {
-    const dir = await mkdtemp(join(tmpdir(), "deepagents-stop-"));
-    const run = new AbortController();
-    try {
-      await using bridge = standInBridge(async (socket, type) => {
-        if (type === "start" && !isStopped)
-          socket.send(JSON.stringify(FINISHED_TURN));
-        if (type !== "stop") return;
-        await Bun.write(`${dir}/saved`, "");
-        socket.send(JSON.stringify({ type: "bridge-stop", data: {} }));
-      });
-      let savedAtKill: boolean | undefined;
-      const session = await startSession(
-        { abortSignal: run.signal },
-        {
-          spawn: async () => {
-            const process = await HarnessShellProcess.start({
-              executor: { exec: shell },
-              command: `until_there() { for i in $(seq 500); do [ -e $1 ] && return; sleep 0.01; done; false; }; (until_there stopped && touch finished) & echo '{"type":"bridge-ready","port":4321}'; until_there saved`,
-              workingDirectory: dir,
-            });
-            const kill = process.kill.bind(process);
-            process.kill = async (): Promise<void> => {
-              savedAtKill ??= await Bun.file(`${dir}/saved`).exists();
-              await kill();
-            };
+  it("fails to stop, and nothing else, when the bridge died during the turn", async () => {
+    await using bridge = standInBridge((socket, type, server) => {
+      if (type !== "start") return;
+      void server.stop(true);
+      socket.terminate();
+      process.exit(137);
+    });
+    const process = bridgeProcess(() => {});
+    const session = await startSession(
+      {},
+      { spawn: process.spawn, getPortEndpoint: endpointOf(bridge.port) },
+      { reconnect: { maxElapsedMs: 200 } },
+    );
+    const turn = await session.doPromptTurn({
+      prompt: "go on",
+      skills: [],
+      emit: (): void => {},
+    } as never);
 
-            return process;
-          },
-          getPortEndpoint: endpointOf(bridge.port),
-        },
-      );
-      const turn = await session.doPromptTurn({
-        prompt: "go on",
-        skills: [],
-        emit: (): void => {},
-        abortSignal: run.signal,
-      } as never);
-      if (isStopped) run.abort(new Error("stopped by the user"));
-      await Promise.allSettled([turn.done]);
-      await session.doStop();
-      await Bun.write(`${dir}/stopped`, "");
-      await Bun.sleep(300);
-
-      expect(await Bun.file(`${dir}/finished`).exists()).toBe(!isStopped);
-      expect(savedAtKill).toBe(true);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+    await expect(turn.done).rejects.toThrow("closed before the turn finished");
+    // Bun fails a test on a rejection nobody listens to.
+    await expect(session.doStop()).rejects.toThrow("channel is closed");
+    await Bun.sleep(10);
   });
 
   it("is ended before a start that fails after its launch does", async () => {
@@ -195,11 +167,107 @@ describe("a Deep Agents bridge it started", () => {
   });
 });
 
-const FINISHED_TURN = {
-  type: "finish",
-  finishReason: { unified: "stop" },
-  totalUsage: { inputTokens: {}, outputTokens: {} },
-};
+// The bridge itself on stand-in libraries, whose turns run `command` and note their input.
+// skip: needs setsid and /proc, which macOS does not have.
+describe.skipIf(!Bun.which("setsid"))("the real Deep Agents bridge", () => {
+  it.each([
+    ["ends with a turn that was cut off", true, false],
+    ["ends with a cut off turn of a bridge it picked up", true, true],
+    ["goes on after a turn that ended by itself", false, false],
+  ])("a command it runs %s", async (_what, isStopped, isPickedUp) => {
+    await using machine = await realBridge(
+      `(until [ -e stopped ]; do sleep 0.01; done; touch finished) & touch running; ${isStopped ? "sleep 60" : "true"}`,
+    );
+    const run = new AbortController();
+    let session = await machine.start({ abortSignal: run.signal });
+    if (isPickedUp) {
+      session = await machine.start({
+        abortSignal: run.signal,
+        resumeFrom: await session.doDetach(),
+      });
+    }
+    const turn = await session.doPromptTurn({
+      prompt: "go on",
+      skills: [],
+      emit: (): void => {},
+      abortSignal: run.signal,
+    } as never);
+    const ended = Promise.allSettled([turn.done]);
+    await until(() => Bun.file(`${machine.home}/running`).exists());
+    if (isStopped) run.abort(new Error("stopped by the user"));
+    await ended;
+    // Its reply comes after core saw it exit.
+    if (!isPickedUp) machine.holdReplies();
+    await session.doStop();
+    await Bun.write(`${machine.home}/stopped`, "");
+    await Bun.sleep(300);
+
+    expect(await Bun.file(`${machine.home}/finished`).exists()).toBe(
+      !isStopped,
+    );
+    expect(await machine.hasSavedChat()).toBe(true);
+  });
+
+  it("has the skills read again on every turn", async () => {
+    await using machine = await realBridge("true");
+    for (const prompt of ["one", "two"]) {
+      const session = await machine.start({});
+      const turn = await session.doPromptTurn({
+        prompt: prompt,
+        skills: [{ name: "alpha", description: "one", content: "one" }],
+        emit: (): void => {},
+      } as never);
+      await turn.done;
+      await session.doStop();
+    }
+    const inputs = await Bun.file(`${machine.home}/inputs`).text();
+
+    expect(
+      inputs
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
+    ).toEqual(
+      ["one", "two"].map((prompt) => ({
+        messages: [{ role: "user", content: prompt }],
+        skillsMetadata: null,
+      })),
+    );
+  });
+});
+
+const LIBRARIES = [
+  "@langchain/anthropic",
+  "@langchain/core",
+  "@langchain/langgraph",
+  "@langchain/mcp-adapters",
+  "@vscode/ripgrep",
+  "deepagents",
+  "langchain",
+  "zod",
+];
+// In place of each of LIBRARIES.
+const LIBRARY = `import { spawn } from "node:child_process";
+import { appendFileSync } from "node:fs";
+class Unused {}
+export { Unused as AIMessage, Unused as ChatAnthropic, Unused as Command, Unused as CompositeBackend, Unused as FilesystemBackend, Unused as LocalShellBackend, Unused as MultiServerMCPClient, Unused as Overwrite, Unused as StateBackend, Unused as ToolMessage, Unused as z };
+export class MemorySaver { storage = {}; writes = {}; }
+export const rgPath = "rg";
+const none = () => ({});
+export { none as createMemoryMiddleware, none as createMiddleware, none as createSkillsMiddleware, none as tool, none as toolStrategy };
+export const createDeepAgent = () => ({
+  getState: async () => ({}),
+  streamEvents: async (input, { signal }) => {
+    appendFileSync(process.env.HOME + "/inputs", JSON.stringify(input) + "\\n");
+    const command = spawn(process.env.COMMAND, { shell: true, cwd: process.env.HOME, stdio: "ignore" });
+    await new Promise((resolve, reject) => {
+      command.on("exit", resolve);
+      signal.addEventListener("abort", () => reject(signal.reason));
+    });
+    return (async function* () {})();
+  },
+});
+`;
 
 type BridgeSocket = Bun.ServerWebSocket<undefined>;
 type BridgeServer = Bun.Server<undefined>;
@@ -230,6 +298,101 @@ function bridgeProcess(onKill: () => void): {
           kill();
         },
       };
+    },
+  };
+}
+
+interface RealBridge extends AsyncDisposable {
+  hasSavedChat: () => Promise<boolean>;
+  holdReplies: () => void;
+  home: string;
+  start: (options: StartOptions) => ReturnType<DeepAgents["doStart"]>;
+}
+
+type StartOptions = Partial<Parameters<DeepAgents["doStart"]>[0]>;
+
+/** A machine whose bridge is the adapter's own, and whose turns run `command`. */
+async function realBridge(command: string): Promise<RealBridge> {
+  const home = await mkdtemp(join(tmpdir(), "deepagents-bridge-"));
+  const root = `${home}/.ai-sdk-harness/.harness-bootstrap/deepagents`;
+  const adapter = dirname(
+    Bun.resolveSync("@ai-sdk/harness-deepagents", import.meta.dir),
+  );
+  await Bun.write(
+    `${root}/bridge.mjs`,
+    Bun.file(`${adapter}/bridge/index.mjs`),
+  );
+  for (const name of LIBRARIES) {
+    await Bun.write(
+      `${root}/node_modules/${name}/package.json`,
+      '{"type":"module","exports":{".":"./index.js","./*":"./index.js"}}',
+    );
+    await Bun.write(`${root}/node_modules/${name}/index.js`, LIBRARY);
+  }
+  const utils = Bun.resolveSync("@ai-sdk/harness/utils", adapter);
+  await symlink(
+    dirname(Bun.resolveSync("ws/package.json", dirname(utils))),
+    `${root}/node_modules/ws`,
+  );
+  const env = { COMMAND: command, HOME: home };
+  const started: HarnessShellProcess[] = [];
+  let held: Promise<unknown> = Promise.resolve();
+  let port = 0;
+  const relay = createServer((core) => {
+    const bridge = connect(port, "127.0.0.1");
+    core.pipe(bridge);
+    bridge.on("data", (data) => void held.then(() => core.write(data)));
+    bridge.on("close", () => void held.then(() => core.end()));
+    for (const socket of [core, bridge]) socket.on("error", () => {});
+  });
+  await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve));
+  const relayPort = (relay.address() as AddressInfo).port;
+  const id = crypto.randomUUID();
+
+  return {
+    home: home,
+    hasSavedChat: async () =>
+      (
+        await shell(
+          `ls ${home}/.ai-sdk-harness/.agent-runs/*/bridge/*.checkpoint`,
+        )
+      ).exitCode === 0,
+    holdReplies: (): void => {
+      held = started.at(-1)!.wait();
+    },
+    start: async (options) => {
+      port = await freePort();
+
+      return startSession(options, {
+        id: id,
+        ports: [port],
+        getPortEndpoint: endpointOf(relayPort),
+        run: ({ command: line }: { command: string }) => shell(line, env),
+        readTextFile: async (file: { path: string }) => {
+          const text = Bun.file(file.path);
+
+          return (await text.exists()) ? text.text() : null;
+        },
+        writeTextFile: async (file: { path: string; content: string }) => {
+          await Bun.write(file.path, file.content);
+        },
+        spawn: async (options: { command: string; env: typeof env }) => {
+          const process = await HarnessShellProcess.start({
+            command: options.command,
+            env: { ...options.env, ...env },
+            executor: { exec: (line, given) => shell(line, given?.env) },
+            workingDirectory: home,
+          });
+          started.push(process);
+
+          return process;
+        },
+      });
+    },
+    [Symbol.asyncDispose]: async (): Promise<void> => {
+      await Promise.allSettled(started.map((process) => process.kill()));
+      relay.close();
+      await rm(home, { recursive: true, force: true });
     },
   };
 }
@@ -336,14 +499,31 @@ async function stopPickedUpSession(
 
 async function shell(
   command: string,
+  env: Record<string, string> = {},
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const result = await Bun.$`bash -c ${command}`.quiet().nothrow();
+  const result = await Bun.$`bash -c ${command}`
+    .env({ ...process.env, ...env })
+    .quiet()
+    .nothrow();
 
   return {
     exitCode: result.exitCode,
     stdout: result.stdout.toString(),
     stderr: result.stderr.toString(),
   };
+}
+
+async function until(isDone: () => Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 500 && !(await isDone()); i++) await Bun.sleep(10);
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  await new Promise((resolve) => server.close(resolve));
+
+  return port;
 }
 
 function endpointOf(port: number | undefined) {

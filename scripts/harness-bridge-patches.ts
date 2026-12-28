@@ -127,18 +127,43 @@ const DEEPAGENTS_STOP_REPLY_FIX: [string, string][] = [
     "\tonStop: async () => {\n\t\tawait closeMcpClient().catch(() => {});\n",
   ],
 ];
+// A command shares the process group of the bridge and would outlive it. What a turn that ended by
+// itself left running goes on.
+const DEEPAGENTS_COMMANDS_FIX: [string, string][] = [
+  [
+    "\t\t\tsaver: checkpointer\n\t\t});\n\t\treturn {};\n",
+    "\t\t\tsaver: checkpointer\n\t\t});\n\t\tif (currentTurn?.abortSignal.aborted) await endCommands().catch(() => {});\n\t\treturn {};\n",
+  ],
+  [
+    "async function closeMcpClient() {\n",
+    `async function endCommands() {
+\tconst statOf = (id) => readFile(\`/proc/\${id}/stat\`, "utf8").then((stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" "), () => []);
+\tconst [, , group] = await statOf(pid);
+\tconst launchers = /* @__PURE__ */ new Set();
+\tfor (let id = String(pid); id;) {
+\t\tlaunchers.add(id);
+\t\tconst [, parent, itsGroup] = await statOf(id);
+\t\tid = itsGroup === group ? parent : void 0;
+\t}
+\tfor (let round = 0, found = true; found && round < 100; round++) {
+\t\tfound = false;
+\t\tfor (const id of (await readdir("/proc")).filter((name) => /^\\d+$/.test(name) && !launchers.has(name))) {
+\t\t\tconst [state, , itsGroup] = await statOf(id);
+\t\t\tif (itsGroup !== group || state === "Z") continue;
+\t\t\tfound = true;
+\t\t\ttry {
+\t\t\t\tprocess.kill(Number(id), "SIGKILL");
+\t\t\t} catch {}
+\t\t}
+\t}
+}
+async function closeMcpClient() {
+`,
+  ],
+];
 const DEEPAGENTS_STOP_FIX: [string, string][] = [
   ...LAUNCH_FIX,
   endBridgeFix("function createSession("),
-  // The command of a stopped turn outlives the bridge, which exits as soon as it has saved.
-  [
-    "\tlet stopped = false;\n\tconst wireTurn",
-    "\tlet stopped = false;\n\tlet turnStopped = false;\n\tconst wireTurn",
-  ],
-  [
-    '\t\t\tif (isSettled) return;\n\t\t\ttry {\n\t\t\t\tchannel.send({ type: "abort" });',
-    '\t\t\tif (isSettled) return;\n\t\t\tturnStopped = true;\n\t\t\ttry {\n\t\t\t\tchannel.send({ type: "abort" });',
-  ],
   [
     '\t\t\tawait teardown({\n\t\t\t\tchannel,\n\t\t\t\tproc,\n\t\t\t\toperation: "stop"\n\t\t\t});\n',
     `\t\t\ttry {
@@ -148,7 +173,6 @@ const DEEPAGENTS_STOP_FIX: [string, string][] = [
 \t\t\t\tchannel.close();
 \t\t\t\tthrow error;
 \t\t\t}
-\t\t\tif (turnStopped) await Promise.resolve(proc?.kill()).catch(() => {});
 \t\t\tawait teardown({ channel, proc }).catch(() => {});
 `,
   ],
@@ -156,6 +180,7 @@ const DEEPAGENTS_STOP_FIX: [string, string][] = [
     "async function teardown({ channel, proc, operation }) {\n\tchannel.beginClose();\n\ttry {\n\t\tif (!channel.isClosed())",
     `async function saveAndStop({ channel, proc, sessionId }) {
 \tconst { promise, resolve, reject } = Promise.withResolvers();
+\tpromise.catch(() => {});
 \tconst fail = (why) => reject(/* @__PURE__ */ new Error(\`deepagents session \${sessionId} was not saved: \${why}\`));
 \tconst timer = setTimeout(() => fail("no answer to stop within 30s"), 3e4);
 \tconst unsubscribe = channel.on("bridge-stop", ({ data }) => {
@@ -183,8 +208,8 @@ async function teardown({ channel, proc, operation }) {
     "\t\tawait endBridge(proc);\n",
   ],
 ];
-// The library reads the skills again only when its saved list is null, and a new bridge has no
-// agent yet to reset it with.
+// The library reads the skills again only when its saved list is null. The files can be newer than
+// that list also without a change this turn: the turn that changed them may not have been saved.
 const DEEPAGENTS_SKILLS_FIX: [string, string][] = [
   [
     "\t\tif (agent != null && start.skillsChanged === true) await agent.updateState(config, { skillsMetadata: new Overwrite([]) });\n",
@@ -192,13 +217,14 @@ const DEEPAGENTS_SKILLS_FIX: [string, string][] = [
   ],
   [
     "\tlet resumeInput = { messages: [{\n",
-    "\tlet resumeInput = { ...start.skillsChanged === true && start.skillsPaths?.length ? { skillsMetadata: null } : {}, messages: [{\n",
+    "\tlet resumeInput = { ...start.skillsPaths?.length ? { skillsMetadata: null } : {}, messages: [{\n",
   ],
 ];
 const BRIDGE_FIXES: Record<string, [string, string][]> = {
   "@ai-sdk/harness-deepagents": [
     ...DEEPAGENTS_MEMORY_FIX,
     ...DEEPAGENTS_STOP_REPLY_FIX,
+    ...DEEPAGENTS_COMMANDS_FIX,
     ...DEEPAGENTS_SKILLS_FIX,
   ],
   "@ai-sdk/harness-opencode": OPENCODE_ENGINE_FIX,
