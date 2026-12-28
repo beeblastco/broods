@@ -467,6 +467,13 @@ describe("harness shell process", () => {
         isHarnessLook(script) ? stdout : stdout.replace(/\n.*/, "\n"),
       break: "",
     },
+    {
+      name: "the size of a large output is cut",
+      command: "seq 1 60000",
+      spoil: (script: string, stdout: string): string =>
+        isHarnessLook(script) ? stdout : stdout.slice(0, 4),
+      break: "",
+    },
   ])("fails a command that ended well when $name", async (row) => {
     const process = await HarnessShellProcess.start({
       executor: {
@@ -527,6 +534,34 @@ describe("harness shell process", () => {
 
   // skip: needs `setsid`, which macOS lacks; CI runs it.
   test.skipIf(!Bun.which("setsid"))(
+    "leaves a stream that failed out of the later looks",
+    async () => {
+      const looks: string[] = [];
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (script) {
+            if (isHarnessLook(script)) looks.push(script);
+            else if (script.includes("tail -c")) throw new Error("read lost");
+
+            return bash.exec(script);
+          },
+        },
+        command: "seq 1 60000; sleep 0.5",
+        workingDirectory: "/",
+      });
+      await expect(readHarnessStream(process.stdout, "stdout")).rejects.toThrow(
+        "read lost",
+      );
+      looks.length = 0;
+
+      expect(await process.wait()).toEqual({ exitCode: 0 });
+      expect(looks.length).toBeGreaterThan(0);
+      expect(looks.join()).not.toMatch(/tail -c \+\d+ '[^']*\.stdout'/);
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
     "reads on when a reply was cut while the command still ran",
     async () => {
       let cut = 0;
@@ -534,11 +569,12 @@ describe("harness shell process", () => {
         executor: {
           exec: async function (script) {
             const result = await bash.exec(script);
-            if (cut > 0 || !result.stdout.startsWith("running\n6\n"))
+            const hello = result.stdout.indexOf("aGVsbG8K");
+            if (cut > 0 || hello < 0 || !result.stdout.startsWith("running"))
               return result;
             cut += 1;
 
-            return { ...result, stdout: result.stdout.slice(0, -10) };
+            return { ...result, stdout: result.stdout.slice(0, hello + 4) };
           },
         },
         command: "echo hello; sleep 0.5; echo end",

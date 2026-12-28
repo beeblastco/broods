@@ -456,7 +456,8 @@ function processFileStream(
                 spool.offset,
               );
               const bytes = chunk?.bytes ?? new Uint8Array();
-              const size = Number.parseInt(chunk?.stamp ?? "", 10);
+              // With the space after it: a size that is cut itself would pass for a smaller one.
+              const size = Number(/^(\d+) /.exec(chunk?.stamp ?? "")?.[1]);
               if (state !== "running")
                 assertWhole(
                   bytes,
@@ -476,6 +477,8 @@ function processFileStream(
           }
         } catch (error) {
           if (!spool.cancelled) controller.error(error);
+          // Later looks leave its bytes out, or they come again each time.
+          spool.cancelled = true;
           completed.resolve();
         }
       })();
