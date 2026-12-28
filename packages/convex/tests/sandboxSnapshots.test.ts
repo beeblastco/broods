@@ -344,7 +344,7 @@ test("a dashboard canvas save cannot point a stage's sandbox at another stage's 
     baseImage: "sandbox",
     externalImageId: "img_prod",
   });
-  const save = (stageId: Id<"stages">): Promise<unknown> =>
+  const save = (stageId: Id<"stages">, snapshot?: string): Promise<unknown> =>
     caller.mutation(api.canvas.saveLayout, {
       projectId: projectId,
       stageId: stageId,
@@ -355,19 +355,26 @@ test("a dashboard canvas save cannot point a stage's sandbox at another stage's 
           position: { x: 0, y: 0 },
           data: {
             label: "box",
-            config: { provider: "sandbox", snapshot: "img_prod" },
+            config: { provider: "sandbox", snapshot: snapshot },
           },
         },
       ],
       edges: [],
     });
 
-  await expect(save(dev)).rejects.toThrow("snapshot taken on another stage");
-  await save(prod);
+  await expect(save(dev, "img_prod")).rejects.toThrow(
+    "snapshot taken on another stage",
+  );
+  await save(prod, "img_prod");
   const rows = await t.run(async (ctx) =>
     ctx.db.query("sandboxConfigs").collect(),
   );
   expect(rows.map((row) => row.stageId)).toEqual([prod]);
+
+  await save(dev);
+  await expect(save(dev, "img_prod")).rejects.toThrow(
+    "snapshot taken on another stage",
+  );
 });
 
 test("re-capturing a snapshot keeps the image it replaced locked to its stage", async () => {
