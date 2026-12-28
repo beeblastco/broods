@@ -640,8 +640,9 @@ Auth comes from the environment, same as the SDK. Prefer a role session
 (BROODS_SESSION_TOKEN) so the role's policy bounds what the agent can reach;
 BROODS_ACCOUNT_SECRET (the account key) is the full-tenant fallback. Mint a
 session with the assume-role tool, or with the account key from another
-client. With only a stored \`broods login\`, the org, project and stage tools
-and the run, log, trace, usage, bill and audit reads still register.
+client. With neither set, the stored \`broods login\` is used: the agent can do
+what your org role allows, except rotate the account key, run code in a sandbox
+or open its terminal.
 
 rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
