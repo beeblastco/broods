@@ -12,6 +12,7 @@ import {
 } from "react";
 import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { observeResize } from "@/app/lib/observeResize";
+import { SCROLL_NEAREST } from "@/app/lib/scrollNearest";
 
 // Newer rows are drawn this far before the top of the drawn ones scrolls into view: a fast scroll
 // that hits the top jumps to the newest row.
@@ -47,6 +48,9 @@ interface SteadyScroll {
   /** The list goes to its newest row: from now on, and until that is drawn, no row is held. */
   goToTop: () => void;
   isGoingToTop: () => boolean;
+  /** Scrolls to a row in the commit that opens and draws it: later, a landing row or the top of
+   * the list could take it away again. */
+  jumpTo: (rowKey: string) => void;
   /** Runs after each render, before paint. The held row goes back to its place when the drawn rows
    * or the open one changed, and only then. */
   settle: (rowsChanged: boolean) => void;
@@ -61,9 +65,9 @@ interface VisibleRows<T> extends RowWindow {
   visible: T[];
   /** Rows listed below the drawn ones. */
   remaining: number;
-  /** Draws a row to scroll to, with a page on either side: at the very top of the drawn rows the
-   * list would go on to the newest, and at their end a landing row would push it out. */
-  show: (index: number) => void;
+  /** Opens the list at a row, with a page on either side: at the very top of the drawn rows the
+   * list would go on to the newest. `rowKey` is its `data-row-key`, or that of a row inside it. */
+  show: (index: number, rowKey: string) => void;
   showMore: () => void;
 }
 
@@ -74,6 +78,7 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
   const boxRef = useRef<HTMLDivElement>(null);
   const held = useRef<HeldRow | null>(null);
   const [reading, setReading] = useState(false);
+  const [jump, setJump] = useState<{ rowKey: string } | null>(null);
   const toTopUntil = useRef(0);
   const isPressedInside = useRef(false);
   const goToTop = useCallback((): void => {
@@ -83,6 +88,10 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
     (): boolean => performance.now() < toTopUntil.current,
     [],
   );
+  const jumpTo = useCallback((rowKey: string): void => {
+    setJump({ rowKey: rowKey });
+    setReading(true);
+  }, []);
   const hold = useCallback((): void => {
     const box = boxRef.current;
     held.current = box && rowToHold(box, openKey);
@@ -145,12 +154,16 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
   });
 
   const settledKeyRef = useRef(openKey);
+  const settledJumpRef = useRef(jump);
   const settle = useCallback(
     (rowsChanged: boolean): void => {
       const box = boxRef.current;
       const before = held.current;
       let short = 0;
-      if (box && before?.row.isConnected) {
+      if (box && jump && settledJumpRef.current !== jump) {
+        toTopUntil.current = 0;
+        rowIn(box, jump.rowKey)?.scrollIntoView(SCROLL_NEAREST);
+      } else if (box && before?.row.isConnected) {
         short = topIn(box, before.row) - before.top;
         if (
           (rowsChanged || settledKeyRef.current !== openKey) &&
@@ -163,6 +176,7 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
         }
       }
       settledKeyRef.current = openKey;
+      settledJumpRef.current = jump;
       hold();
       // The browser rounds a scroll to whole pixels: carried over, or it adds up with every row.
       const after = held.current;
@@ -171,7 +185,7 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
       // Not when the scroll gets there: only this commit draws the rows hidden above.
       if (box?.scrollTop === 0) toTopUntil.current = 0;
     },
-    [hold, isGoingToTop, openKey],
+    [hold, isGoingToTop, jump, openKey],
   );
 
   return {
@@ -180,6 +194,7 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
     reading: reading,
     goToTop: goToTop,
     isGoingToTop: isGoingToTop,
+    jumpTo: jumpTo,
     settle: settle,
   };
 }
@@ -191,7 +206,7 @@ export function useVisibleRows<T>({
   keyOf,
   pageSize,
   view,
-  steady: { boxRef, goToTop, isGoingToTop, reading, settle },
+  steady: { boxRef, goToTop, isGoingToTop, jumpTo, reading, settle },
 }: VisibleRowsOptions<T>): VisibleRows<T> {
   const [drawn, setDrawn] = useState<RowWindow>({ from: 0, to: pageSize });
   const [previous, setPrevious] = useState({
@@ -217,13 +232,14 @@ export function useVisibleRows<T>({
   }
 
   const show = useCallback(
-    (index: number): void => {
+    (index: number, rowKey: string): void => {
+      jumpTo(rowKey);
       setDrawn(({ from, to }) => ({
         from: Math.min(from, Math.max(0, index - pageSize)),
         to: Math.max(to, index + 1 + pageSize),
       }));
     },
-    [pageSize],
+    [jumpTo, pageSize],
   );
   const showMore = useCallback((): void => {
     setDrawn(({ from, to }) => ({ from: from, to: to + pageSize }));
@@ -329,12 +345,7 @@ function rowToHold(box: HTMLElement, openKey: string | null): HeldRow | null {
 
     return bottom > viewTop && top < view.bottom;
   };
-  const open =
-    openKey === null
-      ? null
-      : box.querySelector<HTMLElement>(
-          `[data-row-key="${CSS.escape(openKey)}"]`,
-        );
+  const open = openKey === null ? null : rowIn(box, openKey);
   const row =
     open && isInView(open)
       ? open
@@ -362,6 +373,10 @@ function firstEndingBelow(
   }
 
   return rows[from];
+}
+
+function rowIn(box: HTMLElement, rowKey: string): HTMLElement | null {
+  return box.querySelector(`[data-row-key="${CSS.escape(rowKey)}"]`);
 }
 
 function topIn(box: HTMLElement, row: HTMLElement): number {

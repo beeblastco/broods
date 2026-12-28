@@ -854,8 +854,6 @@ export function TracingPanel({
   const listView = `${stageSlug}|${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
   const {
     visible: visibleGroups,
-    from: visibleFrom,
-    to: visibleTo,
     remaining,
     show,
     showMore,
@@ -1050,31 +1048,23 @@ export function TracingPanel({
 
       return;
     }
+    // A filter just cleared still has its list to come, which starts at the top again.
+    if (filter !== deferredFilter) return;
     const target = groupByTrace.get(focusTraceId) ?? groups[index];
     // oxlint-disable-next-line react/set-state-in-effect -- selection follows router ?trace=
     setSelectedTaskKey(spanKey(target.root));
     if (target !== groups[index]) openStack(groups[index]);
-    const isFirstDrawn = visibleFrom > 0 && index === visibleFrom;
-    if (isFirstDrawn || index < visibleFrom || index >= visibleTo) {
-      show(index);
-
-      return;
-    }
-    // A subagent's row exists once its stack opens, on the re-run (listRows is a dep).
-    const element = document.getElementById(`task-${target.root.traceId}`);
-    if (!element) return;
+    show(index, spanKey(target.root));
     focusedRef.current = focusKey;
     setOpenings((count) => count + 1);
-    element.scrollIntoView(SCROLL_NEAREST);
   }, [
     focusTraceId,
     refocusNonce,
     groups,
     allGroups,
     groupByTrace,
-    listRows,
-    visibleFrom,
-    visibleTo,
+    filter,
+    deferredFilter,
     show,
     history,
     status,
@@ -1151,14 +1141,9 @@ export function TracingPanel({
           : (rows[at + (event.key === "j" ? 1 : -1)] ?? rows[at]);
       if (!next) return;
       const index = groups.indexOf(next.parent ?? next.group);
-      show(index);
       const { root } = next.group;
+      show(index, spanKey(root));
       pickTask(root);
-      requestAnimationFrame(() =>
-        document
-          .getElementById(`task-${root.traceId}`)
-          ?.scrollIntoView(SCROLL_NEAREST),
-      );
     }
     window.addEventListener("keydown", onKeyDown);
 

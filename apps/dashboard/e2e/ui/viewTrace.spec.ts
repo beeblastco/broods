@@ -225,6 +225,33 @@ test("the next run opens in view, also when 300 newer rows are hidden above", as
   await expect(page.locator(`#task-${traceId(1_300)}`)).toHaveCount(0);
 });
 
+test("a link opens an older run in view while another run is open at the top", async ({
+  page,
+}) => {
+  await page.goto("/ui-gallery?tab=tracing&range=30d");
+  const rows = page
+    .locator("[data-scroll-pane]")
+    .first()
+    .locator("[data-row-key]");
+  const open = page.locator(`#task-${traceId(3)}`);
+  await open.click();
+  await expect(open).toHaveAttribute("aria-current", "true");
+  await expect(rows).toHaveCount(TARGET_TASK);
+
+  await page.evaluate(
+    (trace) =>
+      window.history.pushState(
+        null,
+        "",
+        `?tab=tracing&range=30d&trace=${trace}`,
+      ),
+    traceId(TASKS - 2),
+  );
+  const linked = page.locator(`#task-${traceId(TASKS - 2)}`);
+  await expect(linked).toHaveAttribute("aria-current", "true");
+  await expect(linked).toBeInViewport();
+});
+
 test("refreshing during a lookup by id asks for the trace again", async ({
   page,
 }) => {
