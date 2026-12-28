@@ -253,6 +253,13 @@ export declare const api: {
             sandboxHours: number;
             storageGb: number;
           } | null;
+          counted: {
+            egressGb: number;
+            hostedMcpHours: number;
+            ingressGb: number;
+            sandboxHours: number;
+            storageGb: number | null;
+          };
           days: Array<{
             day: string;
             egressGb: number;

@@ -193,6 +193,7 @@ function fixtureBudget(usage: ResourceUsage): BudgetUsage {
     shares: shares,
     orgShares: shares,
     level: "ok",
+    counted: totals,
     totals: totals,
     days: days,
   };

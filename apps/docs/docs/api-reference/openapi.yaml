@@ -7722,7 +7722,9 @@ components:
                   type: string,
                   enum: [sandboxHours, hostedMcpHours, storageGb, egressGb],
                 }
-              used: { type: [number, "null"] }
+              used:
+                type: [number, "null"]
+                description: What counts against the cap. On Pro only use made while on Pro, on Hobby the whole month. Storage is the current size.
               cap:
                 {
                   type: [number, "null"],
