@@ -55,13 +55,12 @@ const HARNESS_CANCEL_TIMEOUT_MS = 10_000;
 const HARNESS_LEASE_RENEWAL_FAILURE_LIMIT = 3;
 // An unshared machine frees after a day idle, not the default week: abandoned tasks hold none.
 const ISOLATED_SANDBOX_RELEASE_SECONDS = 24 * 60 * 60;
-const NOTHING_WAITS = /has no unfinished turn to continue/;
 const NOTHING_WAITS_TEXT =
   "Nothing is waiting for an answer any more. Send a message to continue.";
 // The SDK continues a waiting turn only with every tool the turn began with.
 const TOOL_MISSING = /cannot continue turn because tool .* is no longer/;
 const TOOL_MISSING_TEXT =
-  "A tool this conversation was using is not available. Try again later, or send /clear to start over.";
+  "A tool this conversation was using is not available. Send your answer again once it is back, or send a message to start over.";
 const TURN_LOST_TEXT =
   "The last turn was interrupted and cannot go on. Your files are still there, but the agent no longer remembers this conversation. Send any message to continue; your last one is included.";
 export const MID_TURN_STEERING_UNSUPPORTED = new Set<AiSdkHarnessType>();
@@ -430,10 +429,23 @@ export async function prepareHarnessTurn(
   ) {
     stopLeaseMonitor();
     // Saved first: a run that lost the conversation is refused here and must touch nothing.
-    await session.saveHarnessSession({ ...stored, resumeState: null });
+    await session
+      .saveHarnessSession({ ...stored, resumeState: null })
+      .catch(async (error: unknown): Promise<never> => {
+        await nativeSession.detach().catch(() => {});
+        throw error;
+      });
     // A stopped session would leave the turn and its bridge on the machine.
     await destroyHarnessSession(harnessSession, true);
     throw new Error(TURN_LOST_TEXT);
+  }
+  if (
+    turnContext.messages.at(-1)?.role === "tool" &&
+    !("runId" in nativeSession) &&
+    !(nativeSession.hasUnfinishedTurn() && asksApproval(turnContext.messages))
+  ) {
+    await dispose();
+    throw new Error(NOTHING_WAITS_TEXT);
   }
   let environment: string;
   try {
@@ -519,12 +531,8 @@ export async function streamHarnessTurn(
           abortSignal: abortSignal,
         })
         .catch((error: unknown): never => {
-          const message = toErrorMessage(error);
-          if (TOOL_MISSING.test(message)) {
-            throw new Error(TOOL_MISSING_TEXT, { cause: error });
-          }
-          throw NOTHING_WAITS.test(message)
-            ? new Error(NOTHING_WAITS_TEXT, { cause: error })
+          throw TOOL_MISSING.test(toErrorMessage(error))
+            ? new Error(TOOL_MISSING_TEXT, { cause: error })
             : error;
         }),
       openApprovals: (): string[] => [],
@@ -615,6 +623,15 @@ function answerApprovals(
         },
     ),
   };
+}
+
+// The history keeps the request its last message answers, unless /compact removed it.
+function asksApproval(messages: ModelMessage[]): boolean {
+  return messages.some(
+    ({ content }) =>
+      typeof content !== "string" &&
+      content.some((part) => part.type === "tool-approval-request"),
+  );
 }
 
 // A sandbox session handed to createSession() stays ours to stop and destroy.

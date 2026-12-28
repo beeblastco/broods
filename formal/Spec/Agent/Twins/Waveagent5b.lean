@@ -234,8 +234,7 @@ def createChildTurnContext (call : Json) : Prog Json := do
       [arr ((if inherited then parentMessages else []) ++ incoming), ephemeral]
   let _ ← Prog.effect "childSession.persistModelMessages" [arr incoming]
   if isTrue (field task "resuming") || !inherited then
-    let context ← Prog.effect "childSession.createTurnContext" [ephemeral]
-    return setKey context "openApprovalIds" (arr [])
+    return ← Prog.effect "childSession.createTurnContext" [ephemeral]
   Prog.effect "childSession.createEphemeralTurnContext"
     [arr (parentMessages ++ incoming), ephemeral]
 

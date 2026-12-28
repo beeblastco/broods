@@ -86,6 +86,7 @@ import {
 import {
   applySteering,
   DEFAULT_CONVERSATION_LEASE_TTL_MS,
+  DEFAULT_INGRESS_STATUS_TTL_MS,
   releaseIngressOwner,
   renewIngressOwner,
   settleIngress,
@@ -192,7 +193,7 @@ export interface StepBoundary {
 export interface TurnContextSnapshot {
   channelContextCursor?: string;
   messages: ModelMessage[];
-  // Asked for in the history and unanswered there. `messages` leaves these requests out.
+  // Asked for in the history and still answerable by a person. `messages` leaves them out.
   openApprovalIds?: string[];
   system: SystemModelMessage[];
   // Also inside `system`; kept apart so a prepareStep rebuild does not drop them.
@@ -1011,7 +1012,11 @@ export class Session {
 
     return {
       messages: messages,
-      openApprovalIds: openApprovalIds(history.entries),
+      // Nobody can answer on a channel, and a subagent, which has no delivery, answers to a parent.
+      openApprovalIds:
+        this.delivery && this.delivery.kind !== "channel"
+          ? openApprovalIds(history.entries)
+          : [],
       system: system,
       ephemeralSystem: ephemeralSystem,
       systemContextSnapshot: systemContextSnapshot,
@@ -2241,9 +2246,14 @@ function missingHarnessRole(
 }
 
 function openApprovalIds(entries: StoredConversationEntry[]): string[] {
+  const oldest = new Date(
+    Date.now() - DEFAULT_INGRESS_STATUS_TTL_MS,
+  ).toISOString();
   const open = new Set<string>();
-  for (const { event } of entries) {
-    if (typeof event.message.content === "string") continue;
+  for (const { createdAt, event } of entries) {
+    if (createdAt < oldest || typeof event.message.content === "string") {
+      continue;
+    }
     for (const part of event.message.content) {
       if (part.type === "tool-approval-request") open.add(part.approvalId);
       else if (part.type === "tool-approval-response") {

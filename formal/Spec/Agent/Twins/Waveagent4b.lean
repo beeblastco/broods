@@ -878,28 +878,44 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   if truthy storedSession && isNewMessage && isOlderHarness then
     if truthy (← Prog.effect "nativeSession.hasUnfinishedTurn") then
       let _ ← Prog.effect "stopLeaseMonitor"
-      let _ ← Prog.effect "session.saveHarnessSession"
-        [storedSession.setObjVal! "resumeState" Json.null]
+      match ← Prog.attempt "session .saveHarnessSession"
+          [storedSession.setObjVal! "resumeState" Json.null] with
+      | .ok _ => pure ()
+      | .threw error _ => do
+        let _ ← Prog.attempt "nativeSession.detach"
+        throw error
+      | .pending => Prog.unsupported "the save never settled"
       let _ ← Prog.effect "destroyHarnessSession" [harnessSession, toJson true]
       return ← Prog.throwError "Error" "The last turn was interrupted and cannot go on. Your files are still there, but the agent no longer remembers this conversation. Send any message to continue; your last one is included."
+  let dispose : Prog Unit := do
+    let _ ← Prog.effect "stopLeaseMonitor"
+    if truthy storedSession then
+      let parked := [
+        ("agent", field runtime "agent"), ("broodsSession", session),
+        ("isStored", toJson true), ("machine", machine),
+        ("reservationKey", reservationKey), ("settled", toJson false),
+        ("successful", toJson false), ("type", type)]
+      let outcome ←
+        if isOlderHarness then
+          Prog.attempt "parkAiSdkHarnessSession"
+            [parked.foldl (fun (acc : Json) entry => acc.setObjVal! entry.1 entry.2) harnessSession]
+        else Prog.attempt "sandboxSession.stop"
+      if let .threw parkError _ := outcome then
+        let _ ← Prog.effect "toErrorMessage" [parkError]
+    else
+      let _ ← Prog.effect "destroyHarnessSession" [harnessSession, toJson false]
+    pure ()
+  if field newest "role" == toJson "tool" && isOlderHarness then
+    let unfinished ← Prog.effect "nativeSession.hasUnfinishedTurn"
+    let waits ← if truthy unfinished then do
+        pure (truthy (← Prog.effect "asksApproval" [field (field options "turnContext") "messages"]))
+      else pure false
+    if !waits then
+      dispose
+      return ← Prog.throwError "Error" "Nothing is waiting for an answer any more. Send a message to continue."
   let environment ← Prog.catchFail (turnEnvironment session sandbox compute runtime shared)
     (fun error => do
-      let _ ← Prog.effect "stopLeaseMonitor"
-      if truthy storedSession then
-        let parked := [
-          ("agent", field runtime "agent"), ("broodsSession", session),
-          ("isStored", toJson true), ("machine", machine),
-          ("reservationKey", reservationKey), ("settled", toJson false),
-          ("successful", toJson false), ("type", type)]
-        let outcome ←
-          if isOlderHarness then
-            Prog.attempt "parkAiSdkHarnessSession"
-              [parked.foldl (fun (acc : Json) entry => acc.setObjVal! entry.1 entry.2) harnessSession]
-          else Prog.attempt "sandboxSession.stop"
-        if let .threw parkError _ := outcome then
-          let _ ← Prog.effect "toErrorMessage" [parkError]
-      else
-        let _ ← Prog.effect "destroyHarnessSession" [harnessSession, toJson false]
+      dispose
       throw error)
   let extras := [
     ("dispose", Json.mkObj [("$fn", toJson "dispose")]), ("environment", environment),

@@ -2137,6 +2137,10 @@ async function applyHarnessSteeringBeforeTurn(
   if (steeringEventCount === 0) {
     return;
   }
+  const answers = approvalAnswers(turnContext.messages);
+  turnContext.openApprovalIds = turnContext.openApprovalIds?.filter(
+    (id) => !answers.some(({ approvalId }) => approvalId === id),
+  );
   const refreshed = await session.loadRefreshedSystemPromptParts({
     systemContextSnapshot: turnContext.systemContextSnapshot,
     ephemeralSystem: turnContext.ephemeralSystem,

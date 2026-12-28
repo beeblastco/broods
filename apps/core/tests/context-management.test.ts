@@ -24,6 +24,7 @@ import type {
   StoredConversationEventPage,
   TurnContextSnapshot,
 } from "../src/harness/session.ts";
+import type { AsyncToolDelivery } from "../src/harness/async-tool-result.ts";
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
 import * as actualS3 from "../src/shared/s3.ts";
 
@@ -1988,20 +1989,30 @@ describe("harness turn history", () => {
     ],
   ];
 
-  it("names only the approvals a harness conversation can still answer", async (): Promise<void> => {
-    const ask = row({ role: "user", content: "delete the branch" });
-    const request = row({
-      role: "assistant",
-      content: [
-        toolCall("pending"),
-        {
-          type: "tool-approval-request",
-          approvalId: "approval",
-          toolCallId: "pending",
-        },
-      ],
+  it("names only the approvals a person can still answer", async (): Promise<void> => {
+    const at = (
+      daysAgo: number,
+      message: ModelMessage,
+    ): StoredConversationEventPage["page"][number] => ({
+      ...row(message),
+      cursor: new Date(Date.now() - daysAgo * 86_400_000).toISOString(),
     });
-    const denial = row({
+    const ask = at(9, { role: "user", content: "delete the branch" });
+    const request = (
+      daysAgo: number,
+    ): StoredConversationEventPage["page"][number] =>
+      at(daysAgo, {
+        role: "assistant",
+        content: [
+          toolCall("pending"),
+          {
+            type: "tool-approval-request",
+            approvalId: "approval",
+            toolCallId: "pending",
+          },
+        ],
+      });
+    const denial = at(3, {
       role: "tool",
       content: [
         {
@@ -2011,37 +2022,47 @@ describe("harness turn history", () => {
         },
       ],
     });
-    const summary = row({
+    const summary = at(2, {
       role: "system",
       content:
         "<session-compaction-summary>\nEarlier.\n</session-compaction-summary>",
     });
-    const refused = row({ role: "user", content: "never mind" });
-    const next = row({ role: "user", content: "still there?" });
+    const refused = at(1, { role: "user", content: "never mind" });
+    const next = at(0, { role: "user", content: "still there?" });
     const open = async (
-      ...rows: StoredConversationEventPage["page"]
+      rows: StoredConversationEventPage["page"],
+      delivery?: AsyncToolDelivery,
     ): Promise<TurnContextSnapshot> =>
       (
         await turnFromStore(
           rows,
           { harness: { type: "opencode" }, skills: { enabled: false } },
           false,
+          [],
+          delivery,
         )
       ).turn;
+    const api: AsyncToolDelivery = { kind: "async" };
+    const waiting = [ask, request(4), refused, next];
 
-    const waiting = await open(ask, request, refused, next);
-    expect(waiting.openApprovalIds).toEqual(["approval"]);
+    const turn = await open(waiting, api);
+    expect(turn.openApprovalIds).toEqual(["approval"]);
     // What a turn that starts over sends: nothing said since the last reply is lost.
     expect(
-      harnessInput(waiting.messages).map((message) => message.content),
+      harnessInput(turn.messages).map((message) => message.content),
     ).toEqual(["delete the branch", "never mind", "still there?"]);
-    expect((await open(ask, request, denial, refused)).openApprovalIds).toEqual(
-      [],
-    );
-    expect((await open(ask, refused)).openApprovalIds).toEqual([]);
-    expect(
-      (await open(ask, request, summary, refused)).openApprovalIds,
-    ).toEqual([]);
+
+    for (const [rows, delivery] of [
+      [[ask, request(4), denial, refused], api],
+      [[ask, refused], api],
+      [[ask, request(4), summary, refused], api],
+      [[ask, request(8), refused], api],
+      [waiting, { kind: "channel", channelName: "slack", source: {} }],
+      // A subagent: its parent cannot answer.
+      [waiting, undefined],
+    ] as const) {
+      expect((await open([...rows], delivery)).openApprovalIds).toEqual([]);
+    }
   });
 
   it.each(cases)(
@@ -2735,6 +2756,7 @@ describe("conversation summary", () => {
 async function newSession(
   agentConfig: AgentConfig,
   conversationKey: string = "conversation",
+  delivery?: AsyncToolDelivery,
 ): Promise<Session> {
   const { Session } = await import("../src/harness/session.ts");
 
@@ -2744,6 +2766,7 @@ async function newSession(
     accountId: "acct",
     agentId: "agent",
     agentConfig: agentConfig,
+    ...(delivery ? { delivery: delivery } : {}),
   });
 }
 
@@ -2831,6 +2854,7 @@ async function turnFromStore(
   config: AgentConfig,
   ignoreBounds: boolean,
   systemReadOnly: StoredConversationEventPage["page"] = [],
+  delivery?: AsyncToolDelivery,
 ): Promise<{ served: number; turn: TurnContextSnapshot }> {
   const { runtime } = await import("../src/shared/convex/runtime.ts");
   const originalQuery = runtime.query.bind(runtime);
@@ -2853,7 +2877,7 @@ async function turnFromStore(
     return page;
   }) as typeof runtime.query;
   try {
-    const session = await newSession(config);
+    const session = await newSession(config, "conversation", delivery);
     const turn = await session.createTurnContext();
 
     return { served: served, turn: turn };

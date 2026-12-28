@@ -1908,30 +1908,6 @@ describe("SubagentCoordinator", () => {
     }
   });
 
-  it("does not hold a parent's next message for an approval only a person could give", async () => {
-    const { SubagentCoordinator } = await import("../src/harness/subagents.ts");
-    const internals = new SubagentCoordinator(
-      parentSession(),
-      { subagent: { enabled: true, mode: "persistent" } },
-      Date.now() + 1_000,
-      { lifecycle: { emit: mock(async () => {}) } as never },
-    ) as unknown as CoordinatorInternals;
-
-    expect(
-      await internals.createChildTurnContext(
-        {
-          createTurnContext: async () => ({
-            messages: [],
-            openApprovalIds: ["approval"],
-          }),
-          persistModelMessages: async () => [],
-        },
-        { ...persistentChildTask(), resuming: true },
-        [],
-      ),
-    ).toEqual({ messages: [], openApprovalIds: [] });
-  });
-
   it("settles and releases an admitted child when turn context creation fails", async () => {
     const originalMutation = runtime.mutate.bind(runtime);
     const mutations: string[] = [];

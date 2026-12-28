@@ -336,6 +336,7 @@ private def applySteering : Nat → Json → Json → Json → Nat → Prog Json
     let steering ← Prog.effect "session.applySteeringIngress"
     if !truthy steering then
       if count == 0 then return Twin.undefinedJson
+      let _ ← Prog.effect "approvalAnswers" [field context "messages"]
       let _ ← Prog.effect "session.loadRefreshedSystemPromptParts" [obj [
         ("systemContextSnapshot", field context "systemContextSnapshot"),
         ("ephemeralSystem", field context "ephemeralSystem")]]
@@ -343,9 +344,10 @@ private def applySteering : Nat → Json → Json → Json → Nat → Prog Json
     let _ ← Prog.effect "hooks.setStartedBy" [← Prog.effect "session.steeredBy" [steering]]
     let events := field steering "events"
     let ephemeral ← Prog.effect "session.appendIngressEvents" [events]
-    let _ ← Prog.effect "steeringModelMessages" [events, config, member session "accountId"]
-    let next := obj ((props context).filter (fun (k,_) => k != "ephemeralSystem") ++
-      [("ephemeralSystem", toJson (items (field context "ephemeralSystem") ++ items ephemeral))])
+    let added ← Prog.effect "steeringModelMessages" [events, config, member session "accountId"]
+    let next := obj ((props context).filter (fun (k,_) => k != "ephemeralSystem" && k != "messages") ++
+      [("ephemeralSystem", toJson (items (field context "ephemeralSystem") ++ items ephemeral)),
+       ("messages", toJson (items (field context "messages") ++ items added))])
     applySteering fuel session next config (count + (items (field steering "contributingEventIds")).length)
 
 private def createAgentHookDispatcher (call : Json) : Prog Json := do

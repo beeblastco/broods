@@ -490,21 +490,32 @@ describe("prepareHarnessTurn", () => {
     expect(machine.destroy).not.toHaveBeenCalled();
   });
 
+  const request = {
+    role: "assistant" as const,
+    content: [
+      {
+        type: "tool-approval-request" as const,
+        approvalId: "approval-1",
+        toolCallId: "call-1",
+      },
+    ],
+  };
+  const answer = {
+    role: "tool" as const,
+    content: [
+      {
+        type: "tool-approval-response" as const,
+        approvalId: "approval-1",
+        approved: true,
+      },
+    ],
+  };
+
   it("refuses a new message while a harness-v1 approval can be answered, and still takes the answer", async () => {
     const { native, open, options, save } = storedTurn("opencode", {
       ...RESUME_STATE,
       continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
     } as never);
-    const answer = {
-      role: "tool" as const,
-      content: [
-        {
-          type: "tool-approval-response" as const,
-          approvalId: "approval-1",
-          approved: true,
-        },
-      ],
-    };
     const message = { role: "user" as const, content: "never mind" };
 
     options.turnContext.openApprovalIds = ["approval-1"];
@@ -515,7 +526,7 @@ describe("prepareHarnessTurn", () => {
     expect(open).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
 
-    options.turnContext.messages = [message, answer];
+    options.turnContext.messages = [request, message, answer];
     await prepareHarnessTurn(options);
     expect(open).toHaveBeenCalledTimes(1);
     expect(native.destroy).not.toHaveBeenCalled();
@@ -567,29 +578,36 @@ describe("prepareHarnessTurn", () => {
     "takes an approval's answer first when a message follows at once: %s gets %p",
     async (type, taken) => {
       const { native, options } = storedTurn(type, waitingState);
-      options.turnContext.messages = [
-        {
-          role: "tool",
-          content: [
-            {
-              type: "tool-approval-response",
-              approvalId: "approval-1",
-              approved: true,
-            },
-          ],
-        },
-      ];
+      options.turnContext.messages = [request, answer];
       options.applySteering = async (): Promise<void> => {
         options.turnContext.messages.push({ role: "user", content: "and?" });
       };
 
       await prepareHarnessTurn(options);
       expect(
-        options.turnContext.messages.map(({ role }) =>
-          role === "tool" ? "answer" : "message",
-        ),
+        options.turnContext.messages
+          .slice(1)
+          .map(({ role }) => (role === "tool" ? "answer" : "message")),
       ).toEqual([...taken]);
       expect(native.destroy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["the session has no unfinished turn", false, [request, answer]],
+    ["the history no longer asks for it", true, [answer]],
+  ])(
+    "says that nothing waits for a harness-v1 answer when %s",
+    async (_why, unfinished, messages) => {
+      const { machine, native, options } = storedTurn("opencode", waitingState);
+      native.hasUnfinishedTurn = (): boolean => unfinished;
+      options.turnContext.messages = messages;
+
+      await expect(prepareHarnessTurn(options)).rejects.toThrow(
+        "Nothing is waiting for an answer any more.",
+      );
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+      expect(machine.destroy).not.toHaveBeenCalled();
     },
   );
 
@@ -601,6 +619,7 @@ describe("prepareHarnessTurn", () => {
     };
 
     await expect(prepareHarnessTurn(options)).rejects.toThrow("stale owner");
+    expect(native.detach).toHaveBeenCalledTimes(1);
     expect(native.destroy).not.toHaveBeenCalled();
     expect(machine.stop).not.toHaveBeenCalled();
   });
@@ -736,6 +755,7 @@ describe("prepareHarnessTurn", () => {
       sessionId: "native-session",
       ...(type === "codex" ? { runId: "run-1" } : {}),
       destroy: mock(async (): Promise<void> => {}),
+      detach: mock(async (): Promise<void> => {}),
       hasUnfinishedTurn: (): boolean => true,
       stop: async () => resumeState,
     };
@@ -1003,12 +1023,8 @@ describe("streamHarnessTurn on harness-v1", () => {
       "HarnessAgent cannot continue turn because tool 'crm__find' is no longer available.",
       "A tool this conversation was using is not available.",
     ],
-    [
-      "Harness session abc has no unfinished turn to continue.",
-      "Nothing is waiting for an answer any more. Send a message to continue.",
-    ],
     ["bridge down", "bridge down"],
-  ])("puts the SDK's dead ends in plain words: %s", async (thrown, shown) => {
+  ])("names a way out only for a missing tool: %s", async (thrown, shown) => {
     const streamed = streamHarnessTurn({
       abortSignal: new AbortController().signal,
       agent: {
