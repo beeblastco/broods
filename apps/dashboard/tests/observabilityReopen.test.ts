@@ -505,49 +505,37 @@ test("dropping looked-up runs from before the range leaves its older pages", () 
   expect(hasOlder).toBe(true);
 });
 
-test("once the rows a full list cut are out of the range, its older pages load again", () => {
+test("rows that came while nobody looked are in the older pages of a full list", () => {
   startStage(0);
   publishApart(2_950);
   openList({ rangeMs: HOUR });
   advance(4_000);
   unmount();
-  // Published while nobody looked, and out of the replay by the time someone does.
+  // Out of the replay by the time someone looks.
   later(5 * MINUTE);
   publishApart(100);
-  const missed = published.slice(-100);
   later(35 * MINUTE);
   publishApart(3_000);
   openList({ backfill: 500, rangeMs: HOUR });
   advance(6_000);
-  expect(endNote).toBeDefined();
-  expect(hasOlder).toBe(false);
+  expect(endNote).toBeUndefined();
+  pageBack({ backfill: 500, rangeMs: HOUR });
+  expectEveryRow();
+});
 
-  later(22 * MINUTE);
+test("the note of a full list goes once the rows it cut are out of the range", () => {
+  startStage(0);
+  publishApart(100);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  publish(5_200);
+  advance(6_000);
+  expect(endNote).toBeDefined();
+  later(61 * MINUTE);
   publish(1);
   advance(1_000);
   expect(endNote).toBeUndefined();
-  expect(hasOlder).toBe(true);
-  switchTo({ backfill: 500, rangeMs: HOUR, endInView: true });
-  for (let page = 0; hasOlder && page < 20; page++) advance(PAGE_MS);
-  expect(missing(missed)).toEqual([]);
-});
-
-test("a late row that was cut and then left the range does not end the list", () => {
-  startStage(0);
-  publishApart(100);
-  later(40 * MINUTE);
-  publishApart(4_999);
-  openList({ rangeMs: HOUR });
-  advance(6_000);
-  publish(1, 45 * MINUTE);
-  publish(1);
-  advance(2_000);
-  expect(endNote).toBeDefined();
-
-  later(16 * MINUTE);
-  switchTo({ rangeMs: HOUR });
-  expect(endNote).toBeUndefined();
-  expect(hasOlder).toBe(true);
+  expect(hasOlder).toBe(false);
 });
 
 test("a chosen range keeps its own rows, however many the list held before", () => {
@@ -621,6 +609,32 @@ test("a longer range has as much room for new rows as the list it came from", ()
   advance(5_000);
   expect(endNote).toBeUndefined();
   expect(hasOlder).toBe(true);
+});
+
+test("a reopened long list makes room and still pages back through every row", () => {
+  startStage(0);
+  for (let row = 0; row < 5_600; row++) {
+    publish(1);
+    later(1);
+  }
+  openList({ backfill: 200, rangeMs: HOUR });
+  advance(6_500);
+  pageBack({ backfill: 200, rangeMs: HOUR });
+  expectEveryRow();
+  unmount();
+  openList({ backfill: 200, rangeMs: HOUR });
+  advance(5_000);
+  publish(1);
+  advance(1_000);
+  expect(held.length).toBeLessThan(5_600);
+  expect(endNote).toBeUndefined();
+
+  pageBack({ backfill: 200, rangeMs: HOUR });
+  expectEveryRow();
+  const asked = subscribes.length;
+  publishApart(20);
+  advance(1_000);
+  expect(subscribes).toHaveLength(asked);
 });
 
 test("no older page is asked for between a cut and its render", () => {
@@ -754,6 +768,12 @@ function openList(view: View): void {
     act(() => root.unmount());
     unmount = (): void => {};
   };
+}
+
+// Scrolls to the end of the list until it has no older page.
+function pageBack(view: View): void {
+  switchTo({ ...view, endInView: true });
+  for (let page = 0; hasOlder && page < 30; page++) advance(PAGE_MS);
 }
 
 function publish(count: number, startedAgo = 0): void {

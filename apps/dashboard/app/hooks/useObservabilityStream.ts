@@ -217,6 +217,8 @@ export function useObservabilityStream(
   const entriesRef = useRef(entries);
   // `cutAt` before its render: an older page asked for in between would leave a gap.
   const cutAtRef = useRef(NOTHING_CUT);
+  // Older pages start here: a row dropped from before it comes back with them.
+  const nextToRef = useRef<number | undefined>(undefined);
   // Rows history has added since the list opened: they are not cut for live ones.
   const loadedRef = useRef(0);
   const historyBusyRef = useRef(false);
@@ -270,6 +272,7 @@ export function useObservabilityStream(
     entriesRef.current = cached?.entries ?? [];
     loadedRef.current = Math.min(loadedRef.current, sharedRows);
     cutAtRef.current = NOTHING_CUT;
+    nextToRef.current = undefined;
     cursorRef.current = cached?.cursor ? { ...cached.cursor } : null;
 
     return () => {
@@ -359,7 +362,10 @@ export function useObservabilityStream(
     if (kept.length < listed.length && range) {
       const left = new Set(kept);
       const newest = listed.find(
-        (entry) => !left.has(entry) && isInRange(entry),
+        (entry) =>
+          !left.has(entry) &&
+          isInRange(entry) &&
+          entryTime(entry) >= (nextToRef.current ?? 0),
       );
       if (newest) {
         cutAtRef.current = Math.max(cutAtRef.current, entryTime(newest));
@@ -416,6 +422,7 @@ export function useObservabilityStream(
     historyErrorRef.current = undefined;
     if (!keepsHistory) {
       setNextTo(undefined);
+      nextToRef.current = undefined;
       cutAtRef.current = NOTHING_CUT;
       setCutAt(NOTHING_CUT);
     }
@@ -516,7 +523,10 @@ export function useObservabilityStream(
             setHistory(msg.error ? "failed" : "loaded");
             historyBusyRef.current = false;
             pagedAtRef.current = Date.now();
-            if (!msg.error) setNextTo(msg.nextTo);
+            if (!msg.error) {
+              nextToRef.current = msg.nextTo;
+              setNextTo(msg.nextTo);
+            }
             if (cursorRef.current) cursorRef.current.historyLoaded = !msg.error;
           }
           if (msg.error) setError(msg.error);

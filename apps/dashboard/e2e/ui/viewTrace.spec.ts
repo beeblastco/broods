@@ -125,6 +125,36 @@ test("a linked trace leaves the list loading its older runs", async ({
   await expect(page.locator(`#task-${traceId(3)}`)).toBeVisible();
 });
 
+for (const isPicked of [false, true]) {
+  test(`the ${isPicked ? "picked" : "newest"} run stays open when an older page brings its first run`, async ({
+    page,
+  }) => {
+    const attributes = { "task.root_id": "task-asked" };
+    const resumed = { ...spanRow(LIVE_TASK, NOW_MS), attributes: attributes };
+    const asked = spanRow(OLD_TASK, NOW_MS - 7_200_000);
+    await answerObservabilitySocket(page, {
+      traces: [resumed, ...spanRows()],
+      older: [{ ...asked, attributes: { "task.id": "task-asked" } }],
+    });
+    await page.goto("/ui-gallery?tab=tracing&range=30d");
+    const newest = page.locator(`#task-${traceId(LIVE_TASK)}`);
+    if (isPicked) await newest.click();
+    await expect(newest).toHaveAttribute("aria-current", "true");
+
+    const whole = page.locator(`#task-${traceId(OLD_TASK)}`);
+    await expect(async () => {
+      await page
+        .locator("[data-scroll-pane]")
+        .first()
+        .evaluate((pane) => pane.scrollTo(0, pane.scrollHeight));
+      await expect(whole).toHaveAttribute("aria-current", "true", {
+        timeout: 500,
+      });
+    }).toPass();
+    await expect(newest).toHaveCount(0);
+  });
+}
+
 test("refreshing during a lookup by id asks for the trace again", async ({
   page,
 }) => {

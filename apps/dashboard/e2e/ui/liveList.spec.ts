@@ -132,6 +132,29 @@ for (const { name, pageSize, pane, path, row } of LISTS) {
     await expect(rows.first()).toContainText("row 339");
   });
 
+  test(`${name}: Home reaches the newest row in one press`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 700 });
+    const history = Array.from({ length: 40 }, (_, index) => row(index));
+    const send = await answerObservabilitySocket(page, {
+      logs: history.filter((entry) => "ts" in entry),
+      traces: history.filter((entry) => "spanId" in entry),
+    });
+    await page.goto(path);
+    const list = page.locator(pane).first();
+    const rows = list.locator("[data-row-key]");
+    await expect(rows).toHaveCount(40);
+    await list.evaluate((box) => box.scrollTo(0, 600));
+    await rows.filter({ hasText: "row 19" }).getByText("row 19").click();
+    for (let id = 40; id < 340; id += 1) send(row(id));
+    await expect(rows).not.toHaveCount(40);
+
+    await page.keyboard.press("Home");
+    await expect(rows.first()).toContainText("row 339");
+    await expect.poll(async () => scrollTop(list)).toBe(0);
+  });
+
   test(`${name}: the very top goes on showing the newest rows while a row further down is open`, async ({
     page,
   }) => {
@@ -210,8 +233,7 @@ for (const { name, pageSize, pane, path, row } of LISTS) {
             : { ...entry, startTimeMs: at, endTimeMs: at },
         );
       }
-      await expect(rows).not.toHaveCount(40);
-      await page.waitForTimeout(1_000);
+      await expect(list).toContainText("Choose a time range to see older rows");
     });
     await expect(rows.filter({ hasText: /row 0\b/ }).first()).toBeAttached();
   });

@@ -899,7 +899,9 @@ export function TracingPanel({
       (group) => [group, ...group.subagents],
     );
     const find = (key: string | null): SpanGroup | undefined =>
-      candidates.find((group) => groupKey(group) === key);
+      candidates.find((group) =>
+        taskRuns(group).some((run) => spanKey(run) === key),
+      );
 
     return (
       find(selectedTaskKey) ??
@@ -914,6 +916,14 @@ export function TracingPanel({
     (shownKey !== shown.key || listView !== shown.view)
   ) {
     setShown({ key: shownKey, view: listView });
+  }
+  // An older page can bring the first run of the open task, which then names it.
+  if (
+    shownKey !== selectedTaskKey &&
+    selectedGroup &&
+    taskRuns(selectedGroup).some((run) => spanKey(run) === selectedTaskKey)
+  ) {
+    setSelectedTaskKey(shownKey);
   }
   // While someone reads or filters, a full list keeps the drawn tasks too: one trace names its
   // whole task.
