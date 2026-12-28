@@ -14,7 +14,7 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
+  type RefCallback,
 } from "react";
 
 const HANDLE_WIDTH_PX = 1;
@@ -41,7 +41,7 @@ interface DetailSplitProps {
   detail: ReactNode;
   flush?: boolean;
   /** The table's scroller, for a live list that keeps its own place (`useSteadyScroll`). */
-  scroller?: RefObject<HTMLDivElement | null>;
+  scroller?: RefCallback<HTMLDivElement>;
   tableMinWidth?: number;
 }
 

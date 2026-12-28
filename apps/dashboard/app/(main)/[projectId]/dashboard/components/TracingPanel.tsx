@@ -102,7 +102,7 @@ import {
   useState,
   type MouseEvent,
   type ReactNode,
-  type RefObject,
+  type RefCallback,
 } from "react";
 import {
   emptyStreamMessage,
@@ -589,7 +589,7 @@ interface ListRow {
 
 interface TaskListPaneProps {
   rail: boolean;
-  scroller: RefObject<HTMLDivElement | null>;
+  scroller: RefCallback<HTMLDivElement>;
   rows: ListRow[];
   agentNames: ReadonlyMap<string, string> | undefined;
   now: number;

@@ -7,8 +7,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type RefCallback,
   type RefObject,
 } from "react";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { observeResize } from "@/app/lib/observeResize";
 
 // Newer rows are drawn this far before the top of the drawn ones scrolls into view: a fast scroll
@@ -37,7 +39,9 @@ interface VisibleRowsOptions<T> {
 }
 
 interface SteadyScroll {
-  scroller: RefObject<HTMLDivElement | null>;
+  scroller: RefCallback<HTMLDivElement>;
+  /** What `scroller` is on now. */
+  boxRef: RefObject<HTMLDivElement | null>;
   /** The list is scrolled, or the open row is in view. */
   reading: boolean;
   /** The list goes to its newest row: from now on, and until that is drawn, no row is held. */
@@ -67,7 +71,7 @@ interface VisibleRows<T> extends RowWindow {
  * which is the open row, or else the first one in view of a scrolled list. Put `scroller` on an
  * `overflow-anchor: none` box and `data-row-key` on each row, and hand it to `useVisibleRows`. */
 export function useSteadyScroll(openKey: string | null): SteadyScroll {
-  const scroller = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const held = useRef<HeldRow | null>(null);
   const [reading, setReading] = useState(false);
   const toTopUntil = useRef(0);
@@ -80,16 +84,28 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
     [],
   );
   const hold = useCallback((): void => {
-    const box = scroller.current;
+    const box = boxRef.current;
     held.current = box && rowToHold(box, openKey);
     const next = held.current !== null || (box?.scrollTop ?? 0) > 0;
     if (next !== reading) setReading(next);
   }, [openKey, reading]);
+  const holdRef = useRef(hold);
+  useLatestRef(holdRef, hold);
+  // Another height can bring the open row into view, or take the held one out of it.
+  const scroller = useCallback((box: HTMLDivElement): (() => void) => {
+    boxRef.current = box;
+    const stop = observeResize(box, () => holdRef.current());
+
+    return () => {
+      boxRef.current = null;
+      stop();
+    };
+  }, []);
 
   // After every render: a list that could not open at first gets its box later.
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- DOM scroll and key listeners
   useEffect(() => {
-    const box = scroller.current;
+    const box = boxRef.current;
     const isInside = (target: EventTarget | null): boolean =>
       target instanceof Node && box !== null && box.contains(target);
     const onScroll = (): void => {
@@ -128,18 +144,10 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
     };
   });
 
-  // Another height can bring the open row into view, or take the held one out of it.
-  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- ResizeObserver
-  useEffect(() => {
-    const box = scroller.current;
-
-    return box ? observeResize(box, hold) : undefined;
-  }, [hold]);
-
   const settledKeyRef = useRef(openKey);
   const settle = useCallback(
     (rowsChanged: boolean): void => {
-      const box = scroller.current;
+      const box = boxRef.current;
       const before = held.current;
       let short = 0;
       if (box && before?.row.isConnected) {
@@ -168,6 +176,7 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
 
   return {
     scroller: scroller,
+    boxRef: boxRef,
     reading: reading,
     goToTop: goToTop,
     isGoingToTop: isGoingToTop,
@@ -182,7 +191,7 @@ export function useVisibleRows<T>({
   keyOf,
   pageSize,
   view,
-  steady: { goToTop, isGoingToTop, reading, scroller, settle },
+  steady: { boxRef, goToTop, isGoingToTop, reading, settle },
 }: VisibleRowsOptions<T>): VisibleRows<T> {
   const [drawn, setDrawn] = useState<RowWindow>({ from: 0, to: pageSize });
   const [previous, setPrevious] = useState({
@@ -237,7 +246,7 @@ export function useVisibleRows<T>({
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- DOM scroll listener
   useLayoutEffect(() => {
     if (!newerHidden) return;
-    const box = scroller.current;
+    const box = boxRef.current;
     const showNewer = (): void => {
       const top = box?.scrollTop ?? 0;
       if (top <= 0) goToTop();
@@ -256,7 +265,7 @@ export function useVisibleRows<T>({
     box?.addEventListener("scroll", showNewer, { passive: true });
 
     return () => box?.removeEventListener("scroll", showNewer);
-  }, [newerHidden, scroller, pageSize, goToTop, isGoingToTop]);
+  }, [newerHidden, boxRef, pageSize, goToTop, isGoingToTop]);
 
   return {
     ...drawn,

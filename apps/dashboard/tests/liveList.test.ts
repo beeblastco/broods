@@ -1,11 +1,84 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import { act, createElement, useLayoutEffect } from "react";
+import { createRoot } from "react-dom/client";
 import {
+  useSteadyScroll,
   windowAfter,
   windowNearTop,
   type RowWindow,
 } from "../app/hooks/useLiveList";
 
 const PAGE = 100;
+const STUBBED = [
+  "CSS",
+  "IS_REACT_ACT_ENVIRONMENT",
+  "ResizeObserver",
+  "document",
+  "window",
+] as const;
+
+const originals = STUBBED.map(
+  (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const,
+);
+let resized = (): void => {};
+let watched: FakeBox[] = [];
+let renders: boolean[] = [];
+
+/** A list 100 pixels high with its open row at 150, and what react-dom reads of a node. */
+class FakeBox {
+  readonly nodeType = 1;
+  readonly tagName = "DIV";
+  readonly namespaceURI = "http://www.w3.org/1999/xhtml";
+  readonly style = { getPropertyValue: (): string => "" };
+  readonly scrollTop = 0;
+  height = 100;
+
+  constructor(readonly ownerDocument: object) {}
+
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  appendChild(): void {}
+  removeChild(): void {}
+
+  getBoundingClientRect(): { top: number; bottom: number } {
+    return { top: 0, bottom: this.height };
+  }
+
+  querySelector(): object {
+    return { getBoundingClientRect: () => ({ top: 150, bottom: 170 }) };
+  }
+}
+
+class FakeResizeObserver {
+  constructor(deliver: (entries: object[]) => void) {
+    resized = (): void =>
+      deliver(
+        watched.map((box) => ({
+          target: box,
+          contentRect: { width: 100, height: box.height },
+        })),
+      );
+  }
+
+  observe(box: FakeBox): void {
+    watched.push(box);
+  }
+
+  unobserve(box: FakeBox): void {
+    watched = watched.filter((other) => other !== box);
+  }
+
+  disconnect(): void {
+    watched = [];
+  }
+}
+
+afterEach(() => {
+  for (const [name, descriptor] of originals) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else Reflect.deleteProperty(globalThis, name);
+  }
+});
 
 test("rows landing above a list being read push out no drawn row, and draw one page more", () => {
   let rows = Array.from({ length: 300 }, (_, index) => 300 - index);
@@ -80,3 +153,61 @@ test("a window follows the rows it still draws, and stays put when none is left"
     to: PAGE,
   });
 });
+
+test("a list that appears after the first render is watched for a resize, and let go with it", async () => {
+  const fakeDocument = {
+    nodeType: 9,
+    activeElement: null,
+    addEventListener: (): void => {},
+    removeEventListener: (): void => {},
+    createElement: (): FakeBox => new FakeBox(fakeDocument),
+  };
+  const values = {
+    CSS: { escape: String },
+    IS_REACT_ACT_ENVIRONMENT: true,
+    ResizeObserver: FakeResizeObserver,
+    document: fakeDocument,
+    window: {
+      HTMLIFrameElement: class {},
+      addEventListener: (): void => {},
+      removeEventListener: (): void => {},
+      document: fakeDocument,
+    },
+  };
+  for (const name of STUBBED)
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      value: values[name],
+      writable: true,
+    });
+  const container = new FakeBox(fakeDocument) as unknown as HTMLElement;
+  const root = createRoot(container);
+  const show = (isShown: boolean): Promise<void> =>
+    act(async () => root.render(createElement(LateList, { isShown: isShown })));
+
+  await show(false);
+  for (const _ of ["appears", "comes back"]) {
+    renders = [];
+    await show(true);
+    expect(renders).toEqual([false]);
+    expect(watched).toHaveLength(1);
+
+    // Tall enough for the open row, without a scroll.
+    watched[0]!.height = 200;
+    await act(async () => resized());
+    expect(renders.at(-1)).toBe(true);
+
+    await show(false);
+    expect(watched).toHaveLength(0);
+    expect(renders.at(-1)).toBe(false);
+  }
+  await act(async () => root.unmount());
+});
+
+function LateList({ isShown }: { isShown: boolean }): React.JSX.Element | null {
+  const { reading, scroller, settle } = useSteadyScroll("open");
+  renders.push(reading);
+  useLayoutEffect(() => settle(false));
+
+  return isShown ? createElement("div", { ref: scroller }) : null;
+}
