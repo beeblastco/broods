@@ -1229,19 +1229,30 @@ async function carriedFrom(
   row: Doc<"runtimeIngressEnvelopes">,
 ): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
   const { conversationKey, eventId, sequence } = row;
-  const asked = await asyncToolResultRow(ctx, row.toolResultId);
-  const approvals = asked ? [] : await promptsOwnerAnswers(ctx, eventId);
-  const extended = eventId.replace(HAND_BACK, "");
-  const earlier = approvals.length
-    ? await runWaitingOn(ctx, conversationKey, approvals)
-    : asked || extended !== eventId
-      ? await envelopeRow(ctx, asked?.parentEventId ?? extended)
-      : null;
+  const job = await asyncToolResultRow(ctx, row.toolResultId);
+  const approvals = job ? [] : await promptsOwnerAnswers(ctx, eventId);
+  const root = eventId.replace(HAND_BACK, "");
+  const earlier =
+    (await runWaitingOn(ctx, conversationKey, approvals)) ??
+    (job && (await envelopeRow(ctx, launchingEventId(job)))) ??
+    (root === eventId ? null : await envelopeRow(ctx, root));
 
   return earlier?.conversationKey === conversationKey &&
     earlier.sequence < sequence
     ? earlier
     : null;
+}
+
+// A detached job's parent event id is its run's plus `:<tag>:<resultId>`.
+function launchingEventId({
+  parentEventId,
+  resultId,
+}: Doc<"runtimeAsyncToolResults">): string {
+  const suffix = `:${resultId}`;
+  if (!parentEventId.endsWith(suffix)) return parentEventId;
+  const tagged = parentEventId.slice(0, -suffix.length);
+
+  return tagged.slice(0, tagged.lastIndexOf(":"));
 }
 
 async function envelopeRow(
@@ -1254,11 +1265,13 @@ async function envelopeRow(
     .first();
 }
 
+// A message that joined the waiting run settles with the same result, but never asked.
 async function runWaitingOn(
   ctx: QueryCtx,
   conversationKey: string,
   approvalIds: string[],
 ): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
+  if (approvalIds.length === 0) return null;
   const settled = await ctx.db
     .query("runtimeIngressEnvelopes")
     .withIndex("by_conversationKey_and_status_and_sequence", (q) =>
@@ -1268,8 +1281,10 @@ async function runWaitingOn(
     .take(MAX_CARRIED_RUNS);
 
   return (
-    settled.find(({ result }) =>
-      pausedPromptIds(result)?.some((id) => approvalIds.includes(id)),
+    settled.find(
+      ({ appliedToEventId, eventId, result }) =>
+        appliedToEventId === eventId &&
+        pausedPromptIds(result)?.some((id) => approvalIds.includes(id)),
     ) ?? null
   );
 }

@@ -1539,19 +1539,20 @@ describe("runtime ingress", () => {
         answers?: string;
         asks?: string;
         askedBy?: string;
+        joinedBy?: string;
       }[],
     ): Promise<(eventId: string) => Promise<boolean>> {
       const t = runtimeTest();
       const accountId = await createActiveAccount(t);
       const conversationKey = conversationKeyFor(accountId);
       for (const [index, turn] of turns.entries()) {
-        const { answers, askedBy, asks, eventId } = turn;
+        const { answers, askedBy, asks, eventId, joinedBy } = turn;
         if (askedBy) {
           await t.run(async (ctx) => {
             await ctx.db.insert("runtimeAsyncToolResults", {
               accountId: accountId,
               resultId: "q1",
-              parentEventId: askedBy,
+              parentEventId: `${askedBy}:async-question:q1`,
               conversationKey: conversationKey,
               toolName: "ask_questions",
               toolCallId: "call-1",
@@ -1597,6 +1598,22 @@ describe("runtime ingress", () => {
           ownerEventId: eventId,
           ownerGeneration: ownerGeneration!,
         };
+        if (joinedBy) {
+          await t.mutation(
+            internal.runtimeIngress.accept,
+            admission({
+              accountId: accountId,
+              conversationKey: conversationKey,
+              eventId: joinedBy,
+              mode: "steer",
+            }),
+          );
+          await t.mutation(internal.runtimeIngress.stepBoundary, {
+            ...fence,
+            leaseTtlMs: 60_000,
+            claimSteering: true,
+          });
+        }
         await t.mutation(internal.runtimeIngress.settle, {
           ...fence,
           status: "completed",
@@ -1620,8 +1637,8 @@ describe("runtime ingress", () => {
 
     test("reaches the run its approval started, whatever that one is called", async () => {
       const stop = await chat([
-        { eventId: "other", asks: "a0" },
         { eventId: "run", asks: "a1" },
+        { eventId: "other", asks: "a2" },
         { eventId: "async-uuid", answers: "a1" },
       ]);
 
@@ -1648,15 +1665,109 @@ describe("runtime ingress", () => {
       },
     );
 
-    test("never reaches a run by an id that only starts the same, or came later", async () => {
-      const longer = await chat([
+    test("reaches a nested one, through each run in between", async () => {
+      const stop = await chat([
+        { eventId: "run", asks: "a1" },
+        { eventId: "run:approval", answers: "a1" },
+        { eventId: "next", askedBy: "run:approval" },
+      ]);
+
+      expect(await stop("run:approval")).toBe(true);
+      expect(await stop("run")).toBe(true);
+    });
+
+    test("does not take a message that joined the run for the run itself", async () => {
+      const stop = await chat([
+        { eventId: "run", asks: "a1", joinedBy: "joined" },
+        { eventId: "async-uuid", answers: "a1" },
+      ]);
+
+      expect(await stop("joined")).toBe(false);
+      expect(await stop("run")).toBe(true);
+    });
+
+    test("never reaches a run by an id that only starts the same", async () => {
+      const stop = await chat([
         { eventId: "job" },
         { eventId: "job:approval-step-2" },
       ]);
-      const alone = await chat([{ eventId: "job:approval" }]);
 
-      expect(await longer("job")).toBe(false);
-      expect(await alone("job")).toBe(false);
+      expect(await stop("job")).toBe(false);
+    });
+
+    test("never reaches a run by an id from another chat", async () => {
+      const t = runtimeTest();
+      const accountId = await createActiveAccount(t);
+      const conversationKey = conversationKeyFor(accountId);
+      // The live run is second in its chat, so only the chat tells the two apart.
+      for (const [eventId, key] of [
+        ["job", `${conversationKey}-other`],
+        ["first", conversationKey],
+      ] as const) {
+        const { ownerGeneration } = await t.mutation(
+          internal.runtimeIngress.accept,
+          admission({
+            accountId: accountId,
+            conversationKey: key,
+            eventId: eventId,
+            mode: "reject",
+          }),
+        );
+        const fence = {
+          conversationKey: key,
+          ownerEventId: eventId,
+          ownerGeneration: ownerGeneration!,
+        };
+        await t.mutation(internal.runtimeIngress.settle, {
+          ...fence,
+          status: "completed",
+        });
+        await t.mutation(internal.runtimeIngress.releaseOwner, fence);
+      }
+      await t.mutation(
+        internal.runtimeIngress.accept,
+        admission({
+          accountId: accountId,
+          conversationKey: conversationKey,
+          eventId: "job:approval",
+          mode: "reject",
+        }),
+      );
+
+      expect(
+        await t.mutation(internal.runtimeIngress.stopOwner, {
+          accountId: accountId,
+          agentId: "test-agent",
+          conversationKey: conversationKey,
+          expectedOwnerEventId: "job",
+        }),
+      ).toMatchObject({ stopped: false });
+    });
+
+    test("never reaches a run by an id that a later message picked", async () => {
+      const t = runtimeTest();
+      const accountId = await createActiveAccount(t);
+      const conversationKey = conversationKeyFor(accountId);
+      for (const eventId of ["job:approval", "job"]) {
+        await t.mutation(
+          internal.runtimeIngress.accept,
+          admission({
+            accountId: accountId,
+            conversationKey: conversationKey,
+            eventId: eventId,
+            mode: "followup",
+          }),
+        );
+      }
+
+      expect(
+        await t.mutation(internal.runtimeIngress.stopOwner, {
+          accountId: accountId,
+          agentId: "test-agent",
+          conversationKey: conversationKey,
+          expectedOwnerEventId: "job",
+        }),
+      ).toMatchObject({ stopped: false });
     });
   });
 
