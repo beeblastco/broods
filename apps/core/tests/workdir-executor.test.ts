@@ -431,6 +431,7 @@ describe("WorkdirSandboxExecutor.run", () => {
   it("creates an ephemeral sandbox, execs in the workspace cwd, then deletes it", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
+      network: { mode: "allow-all" },
       options: { workdirUrl: BASE },
     });
 
@@ -900,9 +901,27 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(createBody().startup).toEqual({ network: { egress: "none" } });
   });
 
+  it("refuses a workspace that the host would mount in a sandbox without internet", async () => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE, mountAwsS3Buckets: true },
+    });
+
+    await expect(
+      executor.run({
+        code: "echo lost > note.txt",
+        namespace: "fs-0123456789abcdef0123456789abcdef01234567",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("cannot reach its workspace's bucket");
+    expect(fetchCalls).toEqual([]);
+  });
+
   it("declares a top-level S3 mount and references AWS secret env names (not inline creds)", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
+      network: { mode: "allow-all" },
       options: {
         workdirUrl: BASE,
         mountAwsS3Buckets: true,
@@ -1035,6 +1054,7 @@ describe("WorkdirSandboxExecutor.run", () => {
   it("declares a managed-workspace mount without a role (no storage, no opt-in flag)", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
+      network: { mode: "allow-all" },
       options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
     });
 
@@ -1075,6 +1095,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     const run = async (config: string, image: string): Promise<void> => {
       const executor = await newExecutor({
         provider: "sandbox",
+        network: { mode: "allow-all" },
         persistent: true,
         snapshot: image,
         onCreate: ["echo made"],
