@@ -19,7 +19,7 @@ export interface McpAnswer {
   text: string;
 }
 
-/** A real `broods mcp` process, called one tool at a time. It dies after 90 seconds. */
+/** A real `broods mcp` process, called one tool at a time. Each call times out after 90 seconds. */
 export function startMcp(
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -35,6 +35,7 @@ export function startMcp(
   const lines = createInterface({ input: server.stdout })[
     Symbol.asyncIterator
   ]();
+  let activeTimer: ReturnType<typeof setTimeout> | undefined;
   const call = async (
     name: string,
     args: Record<string, unknown>,
@@ -56,26 +57,33 @@ export function startMcp(
         },
       },
     };
-    server.stdin.write(`${JSON.stringify(request)}\n`);
-    const line = await lines.next();
-    if (line.done) throw new Error(`broods mcp closed before ${name} answered`);
-    const { result } = JSON.parse(line.value) as {
-      result?: { content: Array<{ text: string }>; isError?: boolean };
-    };
+    const timer = setTimeout((): void => {
+      server.kill();
+    }, 90_000);
+    activeTimer = timer;
+    try {
+      server.stdin.write(`${JSON.stringify(request)}\n`);
+      const line = await lines.next();
+      if (line.done)
+        throw new Error(`broods mcp closed before ${name} answered`);
+      const { result } = JSON.parse(line.value) as {
+        result?: { content: Array<{ text: string }>; isError?: boolean };
+      };
 
-    return {
-      ok: result !== undefined && result.isError !== true,
-      text: result?.content[0]?.text ?? line.value,
-    };
+      return {
+        ok: result !== undefined && result.isError !== true,
+        text: result?.content[0]?.text ?? line.value,
+      };
+    } finally {
+      clearTimeout(timer);
+      if (activeTimer === timer) activeTimer = undefined;
+    }
   };
-  const timer = setTimeout((): void => {
-    server.kill();
-  }, 90_000);
 
   return {
     call: call,
     stop: (): void => {
-      clearTimeout(timer);
+      if (activeTimer) clearTimeout(activeTimer);
       server.kill();
     },
   };

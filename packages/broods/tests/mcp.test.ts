@@ -128,7 +128,7 @@ test("a login runs and stops an agent on a ticket for the asked stage", async ()
       baseUrl: baseUrl,
       sessionToken: "bcli_test",
     }),
-    scope: { project: "app", stage: "development" },
+    scope: { project: "my-app", stage: "development" },
   });
 
   const answer = await client.callTool({
@@ -184,6 +184,107 @@ test("a key runs the named agent of the asked stage, never the same name elsewhe
   });
   expect(await ask("helper", "staging")).toContain("No agent is named helper");
   expect(asked.at(-1)?.name).toBe("list_agents");
+});
+
+test("a stage ticket rejects a mismatched scope and still resolves shared or suffixed-slug agents", async (): Promise<void> => {
+  const ticketFor = (projectSlug: string, stageSlug: string): string =>
+    `bdts_${Buffer.from(
+      JSON.stringify({ projectSlug: projectSlug, stageSlug: stageSlug }),
+    ).toString("base64url")}.sig`;
+
+  const prod = runPlane([
+    {
+      id: "agent_production",
+      name: "helper",
+      project: "My App",
+      stage: "production",
+    },
+  ]);
+  const prodClient = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: prod.baseUrl,
+      sessionToken: "bdts_opaque_prod",
+    }),
+    scope: { project: "my-app", stage: "development" },
+  });
+  const wrongOpaque = await prodClient.callTool({
+    name: "agent-run",
+    arguments: { action: "ask", agent: "helper", prompt: "Hi" },
+  });
+  expect(wrongOpaque.isError).toBe(true);
+  expect(resultText(wrongOpaque)).toContain("Stage ticket is for");
+  expect(prod.asked.map(({ name }): string | undefined => name)).toEqual([
+    "list_agents",
+  ]);
+  await openClient?.close();
+  await openPlane?.stop(true);
+
+  const shared = runPlane([{ id: "agent_shared", name: "helper" }]);
+  const wrongSignedClient = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: shared.baseUrl,
+      sessionToken: ticketFor("my-app", "production"),
+    }),
+    scope: { project: "my-app", stage: "development" },
+  });
+  const wrongSigned = await wrongSignedClient.callTool({
+    name: "agent-run",
+    arguments: { action: "ask", agent: "helper", prompt: "Hi" },
+  });
+  expect(wrongSigned.isError).toBe(true);
+  expect(resultText(wrongSigned)).toContain("my-app (production)");
+  expect(shared.asked).toEqual([]);
+  await openClient?.close();
+
+  const matchingSharedClient = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: shared.baseUrl,
+      sessionToken: ticketFor("my-app", "development"),
+    }),
+    scope: { project: "my-app", stage: "development" },
+  });
+  expect(
+    resultText(
+      await matchingSharedClient.callTool({
+        name: "agent-run",
+        arguments: { action: "ask", agent: "helper", prompt: "Hi" },
+      }),
+    ),
+  ).toBe("Hello");
+  expect(shared.asked.at(-1)?.args).toEqual({
+    agent: "agent_shared",
+    prompt: "Hi",
+  });
+  await openClient?.close();
+  await openPlane?.stop(true);
+
+  const suffixed = runPlane([
+    {
+      id: "agent_suffixed",
+      name: "helper",
+      project: "My App",
+      stage: "development",
+    },
+  ]);
+  const suffixedClient = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: suffixed.baseUrl,
+      sessionToken: ticketFor("my-app-1", "development"),
+    }),
+    scope: { project: "my-app-1", stage: "development" },
+  });
+  expect(
+    resultText(
+      await suffixedClient.callTool({
+        name: "agent-run",
+        arguments: { action: "ask", agent: "helper", prompt: "Hi" },
+      }),
+    ),
+  ).toBe("Hello");
+  expect(suffixed.asked.at(-1)?.args).toEqual({
+    agent: "agent_suffixed",
+    prompt: "Hi",
+  });
 });
 
 test("asking by name never picks a different agent whose name only looks the same", async (): Promise<void> => {

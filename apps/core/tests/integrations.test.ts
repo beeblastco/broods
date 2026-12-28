@@ -3675,4 +3675,54 @@ describe("scoped key (auth kind role)", () => {
       (await read("bsu:#key_1:chat_1", undefined, readDenied)).statusCode,
     ).toBe(404);
   });
+
+  it("propagates status and stop handler failures instead of answering 400", async () => {
+    const loader = async ({ runId }: { runId: string }) =>
+      ingressStatus(
+        scopedDirectEventId(TEST_ACCOUNT.accountId, TEST_AGENT.agentId, "one"),
+        "chat_1",
+        TEST_AGENT.agentId,
+        runId,
+      );
+    const authResolver = async (): Promise<AuthContext> => ({
+      kind: "account",
+      account: TEST_ACCOUNT,
+    });
+
+    await expect(
+      routeIncomingEvent(
+        createEvent(
+          undefined,
+          { authorization: "Bearer bsk_account" },
+          { method: "GET", rawPath: `/v1/runs/${TEST_RUN_ID}` },
+        ),
+        createHandlers({
+          handleStatusRequest: async () => {
+            throw new Error("storage offline");
+          },
+        }),
+        { authResolver: authResolver, ingressStatusLoader: loader },
+      ),
+    ).rejects.toThrow("storage offline");
+
+    await expect(
+      routeIncomingEvent(
+        createEvent(
+          { runId: TEST_RUN_ID },
+          { authorization: "Bearer bsk_account" },
+          {
+            method: "POST",
+            rawPath: "/v1/runs/stop",
+            addDefaultAgentId: false,
+          },
+        ),
+        createHandlers({
+          handleStopRequest: async () => {
+            throw new Error("stop backend down");
+          },
+        }),
+        { authResolver: authResolver, ingressStatusLoader: loader },
+      ),
+    ).rejects.toThrow("stop backend down");
+  });
 });

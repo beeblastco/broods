@@ -183,6 +183,7 @@ import agentSkillText from "../../skills/broods/SKILL.md" with { type: "text" };
 import agentSkillOnboardText from "../../skills/broods/scripts/onboard.sh" with { type: "text" };
 
 const VERSION = packageJson.version;
+const RUN_ID_PATTERN = /^run_[0-9a-f]{32}$/;
 const AGENT_SKILL_DIR = join(".agents", "skills", "broods");
 const DEV_SYNC_ATTEMPTS = 3;
 const DEFAULT_SERVICE_REGION = "eu-west-1";
@@ -3419,7 +3420,7 @@ async function runs(args: string[]): Promise<void> {
       sessionToken: auth.token,
     }).openRunSession(configured);
     const stopped = await new BroodsClient(session).stopRun(
-      agent && !id.startsWith("run_")
+      agent && !RUN_ID_PATTERN.test(id)
         ? {
             agentId: await deployedAgentId(auth, configured, agent),
             eventId: id,

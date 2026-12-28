@@ -602,18 +602,18 @@ async function handleHttpRequest(
     const auth = await context.authResolver(headers);
     if (!auth || auth.kind === "admin") return unauthorizedResponse();
 
+    let run: StatusInboundEvent | Response;
     try {
-      const run = await loadRun(request, auth, stopping, context);
-
-      if (run instanceof Response) return run;
-      const answer = stopping
-        ? await handlers.handleStopRequest?.(run)
-        : await handlers.handleStatusRequest?.(run);
-
-      return answer ?? notFoundResponse();
+      run = await loadRun(request, auth, stopping, context);
     } catch (err) {
       return badRequestResponse(err);
     }
+    if (run instanceof Response) return run;
+    const answer = stopping
+      ? await handlers.handleStopRequest?.(run)
+      : await handlers.handleStatusRequest?.(run);
+
+    return answer ?? notFoundResponse();
   }
 
   // A provider console GETs a webhook URL to check it is live; a GET with a query may be a

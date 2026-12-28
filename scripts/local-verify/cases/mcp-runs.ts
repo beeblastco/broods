@@ -13,6 +13,9 @@ import {
 } from "../harness.ts";
 import { type McpAnswer, startMcp } from "../mcp-stdio.ts";
 
+const MAX_CONTINUE_POLLS = 3;
+const STILL_WORKING_RUN_ID = /with runId "(run_[0-9a-f]{32})"/;
+
 /** `broods mcp` on a login runs an agent of its stage, reads the run again and stops it. */
 export async function mcpRuns(context: VerifyContext): Promise<void> {
   const asAdmin = (fn: string, args: Record<string, unknown>): unknown =>
@@ -72,11 +75,14 @@ export async function mcpRuns(context: VerifyContext): Promise<void> {
     const asked = await context.measure(
       "agent-run ask over broods mcp",
       async (): Promise<McpAnswer> =>
-        await call("agent-run", {
-          action: "ask",
-          agent: "helper",
-          prompt: "Say OK.",
-        }),
+        await waitUntilSettled(
+          call,
+          await call("agent-run", {
+            action: "ask",
+            agent: "helper",
+            prompt: "Say OK.",
+          }),
+        ),
     );
     assertStep(
       context.hasModelKey
@@ -104,10 +110,14 @@ export async function mcpRuns(context: VerifyContext): Promise<void> {
       }),
     });
     const { runId } = (await started.json()) as { runId: string };
-    const finished = await call("agent-run", {
-      action: "continue",
-      runId: runId,
-    });
+    const finished = await waitUntilSettled(
+      call,
+      await call("agent-run", {
+        action: "continue",
+        runId: runId,
+      }),
+      runId,
+    );
     assertStep(
       "agent-run continue waits for a run to its end",
       finished.ok === context.hasModelKey &&
@@ -143,4 +153,26 @@ export async function mcpRuns(context: VerifyContext): Promise<void> {
     if (previous) asAdmin("org/orgs:setActive", { orgId: previous._id });
     asAdmin("org/orgs:remove", { orgId: orgId });
   }
+}
+
+async function waitUntilSettled(
+  call: (name: string, args: Record<string, unknown>) => Promise<McpAnswer>,
+  initial: McpAnswer,
+  knownRunId?: string,
+): Promise<McpAnswer> {
+  let answer = initial;
+  let runId = knownRunId;
+  for (
+    let poll = 0;
+    poll < MAX_CONTINUE_POLLS &&
+    answer.ok &&
+    answer.text.includes("Still working");
+    poll += 1
+  ) {
+    runId = answer.text.match(STILL_WORKING_RUN_ID)?.[1] ?? runId;
+    if (!runId) break;
+    answer = await call("agent-run", { action: "continue", runId: runId });
+  }
+
+  return answer;
 }

@@ -51,9 +51,16 @@ test("runs stop sends the run on a stage ticket and says whether anything stoppe
     return stdout.trim();
   };
 
+  const runId = `run_${"a".repeat(32)}`;
   expect(await stop("run_1")).toBe("Stopping at the next model step.");
   answer = { ...answer, stopping: false, status: "queued" };
   expect(await stop("slack:evt-1", "--agent", "support")).toContain(
+    "Not stopped: the run is still queued",
+  );
+  expect(await stop("run_custom", "--agent", "support")).toContain(
+    "Not stopped: the run is still queued",
+  );
+  expect(await stop(runId, "--agent", "support")).toContain(
     "Not stopped: the run is still queued",
   );
   answer = { ...answer, status: "processing", joinedRunId: "run_2" };
@@ -63,6 +70,8 @@ test("runs stop sends the run on a stage ticket and says whether anything stoppe
     [
       { runId: "run_1" },
       { agentId: "agent_1", eventId: "slack:evt-1" },
+      { agentId: "agent_1", eventId: "run_custom" },
+      { runId: runId },
       { runId: "run_1" },
       { runId: "run_1" },
     ].map((body): object => ({ body: body, token: "Bearer bdts_ticket" })),
