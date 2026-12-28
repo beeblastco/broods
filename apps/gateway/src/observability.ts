@@ -132,7 +132,7 @@ const OBS_HISTORY_MAX_WAIT_MS = 2 * 60 * 1000;
 const OBS_REPLAY_HOLD_MS = 2_000;
 // For each tab that opens. Reading the held rows takes a few times their size.
 const OBS_REPLAY_HOLD_BYTES = 16 * 1024 * 1024;
-// All sockets together. Past it a replay goes out as it is read, without its running tasks first.
+// All sockets together. Past it no tab reads further ahead.
 const OBS_HELD_MAX_BYTES = 64 * 1024 * 1024;
 // The rows sent ahead go out again with the replay, and everything else waits for them.
 const OBS_AHEAD_MAX_BYTES = 1024 * 1024;

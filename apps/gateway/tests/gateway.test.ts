@@ -3633,6 +3633,8 @@ describe("all tabs together hold about 64 MB", () => {
 
       const next: TracesClient[] = [];
       while (next.length < 4) next.push(await holdingTab(1));
+      // What was given back twice would leave room for a fifth.
+      expect(await read(await smallTab(), 3)).toEqual(["old", "open", "last"]);
       for (const tab of next) expect(await read(tab, 1)).toEqual(["open"]);
     },
     20_000,
