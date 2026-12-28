@@ -3,7 +3,11 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { MCP_PROTOCOL_VERSION } from "../../../apps/core/src/shared/mcp-protocol.ts";
 import { BroodsAccountClient } from "../src/account.ts";
 import type { BroodsMcpServerOptions } from "../src/mcp.ts";
-import { createBroodsMcpServer, serveBroodsMcp } from "../src/mcp.ts";
+import {
+  createBroodsMcpServer,
+  oneOrgFetch,
+  serveBroodsMcp,
+} from "../src/mcp.ts";
 import { BroodsSyncClient } from "../src/sync.ts";
 import type { McpServer } from "@modelcontextprotocol/server";
 
@@ -24,6 +28,7 @@ const savedEnv = Object.fromEntries(
 );
 
 let openClient: Client | undefined;
+let openPlane: ReturnType<typeof Bun.serve> | undefined;
 
 beforeEach((): void => {
   for (const key of CREDENTIAL_ENV_KEYS) delete process.env[key];
@@ -32,6 +37,8 @@ beforeEach((): void => {
 afterEach(async (): Promise<void> => {
   await openClient?.close();
   openClient = undefined;
+  await openPlane?.stop(true);
+  openPlane = undefined;
   for (const [key, value] of Object.entries(savedEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -74,6 +81,44 @@ test("a login never gets rotate-secret, which the server refuses it", async (): 
   });
 
   expect(await toolNames(client)).not.toContain("rotate-secret");
+});
+
+test("a login moved to another org by another terminal cannot write until the agent selects one", async (): Promise<void> => {
+  const { client, plane } = await connectGuarded();
+  plane.org = "org_b";
+
+  for (const tool of ["create-resource", "create-project"] as const) {
+    const refused = await write(client, tool);
+    expect(refused).toContain("switched to another organization");
+    expect(refused).not.toContain("Cannot reach");
+  }
+  expect(plane.written).toEqual([]);
+
+  await client.callTool({ name: "select-org", arguments: { orgId: "org_b" } });
+  await write(client, "create-resource");
+  expect(plane.written).toEqual(["org_b"]);
+});
+
+test("a login whose org could not be read at startup cannot write until the agent selects one", async (): Promise<void> => {
+  const { client, plane } = await connectGuarded(503);
+  plane.orgStatus = 200;
+  plane.org = "org_b";
+
+  expect(await write(client, "create-resource")).toContain(
+    "Could not check which organization",
+  );
+  expect(plane.written).toEqual([]);
+
+  await client.callTool({ name: "select-org", arguments: { orgId: "org_b" } });
+  await write(client, "create-resource");
+  expect(plane.written).toEqual(["org_b"]);
+});
+
+test("a member's login, which cannot switch org, still writes", async (): Promise<void> => {
+  const { client, plane } = await connectGuarded(403);
+
+  await write(client, "create-resource");
+  expect(plane.written).toEqual(["org_a"]);
 });
 
 test("audit answers to the shell's credential, so a role's policy still bounds it beside a login", async (): Promise<void> => {
@@ -234,6 +279,51 @@ async function connect(
   return client;
 }
 
+// `broods mcp` on a login, against a config plane that has already answered its startup check.
+async function connectGuarded(orgStatus = 200): Promise<{
+  client: Client;
+  plane: { org: string; orgStatus: number; written: string[] };
+}> {
+  const checked = Promise.withResolvers<void>();
+  const plane = { org: "org_a", orgStatus: orgStatus, written: [] as string[] };
+  const server = Bun.serve({
+    port: 0,
+    fetch: async (request): Promise<Response> => {
+      if (new URL(request.url).pathname !== "/v1/account/onboarding") {
+        plane.written.push(plane.org);
+
+        return Response.json({ sandbox: { sandboxId: "sbx_1" } });
+      }
+      if (request.method === "POST") {
+        plane.org = ((await request.json()) as { orgId: string }).orgId;
+      }
+      checked.resolve();
+
+      return Response.json(
+        { currentOrgId: plane.org, orgs: [], projects: [] },
+        { status: plane.orgStatus },
+      );
+    },
+  });
+  openPlane = server;
+  const login = {
+    baseUrl: `http://127.0.0.1:${server.port}`,
+    token: "bcli_test",
+  };
+  const guarded = oneOrgFetch(login);
+  await checked.promise;
+  const client = await connect({
+    cli: new BroodsSyncClient({ ...login, fetch: guarded }),
+    login: new BroodsAccountClient({
+      baseUrl: login.baseUrl,
+      fetch: guarded,
+      sessionToken: login.token,
+    }),
+  });
+
+  return { client: client, plane: plane };
+}
+
 async function connectWithSecret(
   options: BroodsMcpServerOptions,
 ): Promise<Client> {
@@ -262,4 +352,22 @@ async function toolNames(client: Client): Promise<string[]> {
   const result = await client.listTools();
 
   return result.tools.map((tool): string => tool.name).sort();
+}
+
+async function write(
+  client: Client,
+  tool: "create-project" | "create-resource",
+): Promise<string> {
+  return resultText(
+    await client.callTool({
+      name: tool,
+      arguments:
+        tool === "create-project"
+          ? { name: "app" }
+          : {
+              resource: "sandbox",
+              body: { name: "box", config: { provider: "lambda" } },
+            },
+    }),
+  );
 }

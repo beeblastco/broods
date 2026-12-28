@@ -4225,9 +4225,18 @@ async function mcp(): Promise<void> {
   const runtime = loadBroodsRuntimeConfig();
   const auth = readStoredAuth();
   // The org, project and stage tools need a stored login: the CLI router refuses other keys.
-  const { createBroodsMcpServer, serveBroodsMcp } = await import("../mcp.ts");
+  const { createBroodsMcpServer, oneOrgFetch, serveBroodsMcp } =
+    await import("../mcp.ts");
+  // BROODS_TOKEN may hold a key instead, and a key never changes organization.
+  const loginFetch = auth?.token.startsWith("bcli_")
+    ? oneOrgFetch(auth)
+    : undefined;
   const cli = auth
-    ? new BroodsSyncClient({ baseUrl: auth.baseUrl, token: auth.token })
+    ? new BroodsSyncClient({
+        baseUrl: auth.baseUrl,
+        fetch: loginFetch,
+        token: auth.token,
+      })
     : null;
   // Shell-owned only: `.env.local` is writable by the very agent this gate fences.
   const server = createBroodsMcpServer({
@@ -4238,6 +4247,7 @@ async function mcp(): Promise<void> {
     login: auth
       ? new BroodsAccountClient({
           baseUrl: auth.baseUrl,
+          fetch: loginFetch,
           sessionToken: auth.token,
         })
       : null,

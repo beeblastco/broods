@@ -7628,7 +7628,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     ReservationForbidden:
-      description: Reservation does not belong to this account or sandbox config, or the role's policy denies this sandbox
+      description: Reservation does not belong to this account or sandbox config, the role's policy denies this sandbox, or the CLI login may not run this action. On `suspend`, `resume`, `terminate` and `snapshot`, a login the dashboard lent its agent gets the code `read_only_after_logs` once its conversation read logs
       content:
         application/json:
           schema:

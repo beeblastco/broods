@@ -103,7 +103,7 @@ import {
   deleteAccountBundles,
 } from "./cleanup.ts";
 
-// What a `broods login` may do; running code in a sandbox takes a key or a role session.
+// What a `broods login` may do; everything else takes a key or a role session.
 const LOGIN_ACTIONS: ReadonlySet<SandboxLifecycleAction> = new Set([
   "resume",
   "snapshot",

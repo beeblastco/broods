@@ -687,10 +687,17 @@ The server picks its credential once, at startup: a role session or account key 
 | `BROODS_ACCOUNT_SECRET`, the account key | The whole account                                                                                                                                   |
 | Stored `broods login` only               | What your org role allows, except rotating the account key and opening a sandbox terminal. Role, machine and sandbox actions need an owner or admin |
 
+A stored login gives an agent a lot of reach, so prefer a role session when you do not fully trust what it reads:
+
+- It can read logs and then change or delete records, so text in a user's message can steer it.
+- An owner's or admin's agent can create a role and assume it, and that role may run code in a sandbox. The login's own refusal does not stop this.
+- If you meant to pass a role session and the variable is empty, the server uses the login.
+
 The server enforces these guards itself.
 
 - A delete needs `confirm: true` and takes one id.
 - There is no tool that reads env values.
+- With a stored login, a change is refused once `broods org use` in another terminal moved that login to a different organization, and so are `list-runs`, `read-trace` and `read-logs`. `select-org` or a restart picks the organization again. Other reads are not checked.
 - `list-runs` and `read-logs` default to the last hour. Supply epoch-millisecond `from` and `to` for an older range; follow `nextTo` with the same `from` to continue. Empty pages may have older results. `incomplete` means retry the same page.
 - `list-runs`, `read-trace` and `read-logs` need a `broods login`, and open a read-only ticket for that one stage. With a stored login they register even with no account credential in the environment. `read-audit`, `read-bill`, `read-usage` and `read-resource-usage` use the account credential in the environment when there is one, so a role's policy still bounds them, and the stored login otherwise.
 - A stage-scoped resource refuses a call with no scope.
