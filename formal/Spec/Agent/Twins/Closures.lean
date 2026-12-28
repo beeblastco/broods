@@ -533,7 +533,7 @@ private def harnessDispose (call : Json) : Prog Json := do
     ("broodsSession", Twin.moduleValue call "session"),
     ("machine", Twin.moduleValue call "machine"),
     ("reservationKey", Twin.moduleValue call "reservationKey"),
-    ("settled", toJson false),
+    ("settled", toJson true),
     ("type", Twin.moduleValue call "harnessType")]
   let outcome ←
     if undef (field (field harnessSession "nativeSession") "runId") then

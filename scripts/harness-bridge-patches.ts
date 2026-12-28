@@ -142,25 +142,30 @@ const DEEPAGENTS_COMMANDS_FIX: [string, string][] = [
     '\t\t\tcase "stop":\n\t\t\t\tif (activeTurn) turnAbort?.abort();\n',
   ],
   [
-    "\t\t\tsaver: checkpointer\n\t\t});\n\t\treturn {};\n",
-    "\t\t\tsaver: checkpointer\n\t\t});\n\t\tif (currentTurn?.abortSignal.aborted) await endCommands().catch(() => {});\n\t\treturn {};\n",
+    "\t\tawait saveMemorySaver({\n\t\t\tpath: conversationCheckpointPath,\n\t\t\tsaver: checkpointer\n\t\t});\n\t\treturn {};\n",
+    "\t\ttry {\n\t\t\tawait saveMemorySaver({\n\t\t\t\tpath: conversationCheckpointPath,\n\t\t\t\tsaver: checkpointer\n\t\t\t});\n\t\t} finally {\n\t\t\tif (currentTurn?.abortSignal.aborted) await endCommands().catch(() => {});\n\t\t}\n\t\treturn {};\n",
   ],
   [
     "async function closeMcpClient() {\n",
     `async function endCommands() {
-\tconst statOf = (id) => readFile(\`/proc/\${id}/stat\`, "utf8").then((stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" "), () => []);
+\tconst statOf = (id) => readFile(\`/proc/\${id}/stat\`, "utf8").then((stat) => {
+\t\tconst end = stat.lastIndexOf(")");
+\t\treturn end === -1 ? [] : stat.slice(end + 2).split(" ");
+\t}, () => []);
+\tconst isPid = (value) => typeof value === "string" && /^[1-9]\\d*$/.test(value);
 \tconst [, , , session] = await statOf(pid);
+\tif (!isPid(session)) return;
 \tconst launchers = /* @__PURE__ */ new Set();
-\tfor (let id = String(pid); id;) {
+\tfor (let id = String(pid); isPid(id) && !launchers.has(id);) {
 \t\tlaunchers.add(id);
 \t\tconst [, parent, , itsSession] = await statOf(id);
-\t\tid = itsSession === session ? parent : void 0;
+\t\tid = itsSession === session && isPid(parent) ? parent : void 0;
 \t}
 \tfor (let round = 0, found = true; found && round < 100; round++) {
 \t\tfound = false;
 \t\tfor (const id of (await readdir("/proc")).filter((name) => /^\\d+$/.test(name) && !launchers.has(name))) {
 \t\t\tconst [state, , , itsSession] = await statOf(id);
-\t\t\tif (itsSession !== session || state === "Z") continue;
+\t\t\tif (!isPid(itsSession) || itsSession !== session || state === "Z") continue;
 \t\t\tfound = true;
 \t\t\ttry {
 \t\t\t\tprocess.kill(Number(id), "SIGKILL");

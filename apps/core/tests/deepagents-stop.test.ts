@@ -171,14 +171,25 @@ describe("a Deep Agents bridge it started", () => {
 // skip: needs setsid and /proc, which macOS does not have.
 describe.skipIf(!Bun.which("setsid"))("the real Deep Agents bridge", () => {
   it.each([
-    ["ends with a turn that was cut off", "aborted", false],
-    ["ends with a cut off turn of a bridge it picked up", "aborted", true],
-    ["ends with a turn that core gave up", "running", false],
-    ["goes on after a turn that ended by itself", "ended", false],
-  ])("a command it runs %s", async (_what, turnState, isPickedUp) => {
+    ["ends with a turn that was cut off", "aborted", false, false],
+    [
+      "ends with a cut off turn of a bridge it picked up",
+      "aborted",
+      true,
+      false,
+    ],
+    [
+      "ends even when saving the chat fails on a picked up bridge",
+      "aborted",
+      true,
+      true,
+    ],
+    ["ends with a turn that core gave up", "running", false, false],
+    ["goes on after a turn that ended by itself", "ended", false, false],
+  ])("a command it runs %s", async (_what, turnState, isPickedUp, failSave) => {
     const isStopped = turnState !== "ended";
     await using machine = await realBridge(
-      `timeout 60 sh -c 'until [ -e stopped ]; do sleep 0.01; done; touch finished' & touch running; ${isStopped ? "sleep 60" : "true"}`,
+      `timeout 60 sh -c 'until [ -e stopped ]; do sleep 0.01; done; touch finished' & echo $! > child.pid; touch running; ${isStopped ? "sleep 60" : "true"}`,
     );
     const run = new AbortController();
     let session = await machine.start({ abortSignal: run.signal });
@@ -198,9 +209,14 @@ describe.skipIf(!Bun.which("setsid"))("the real Deep Agents bridge", () => {
     await until(() => Bun.file(`${machine.home}/running`).exists());
     if (turnState === "aborted") run.abort(new Error("stopped by the user"));
     if (turnState !== "running") await ended;
+    if (failSave) await machine.blockCheckpointSave();
     // Its reply comes after core saw it exit.
     if (!isPickedUp) machine.holdReplies();
-    await session.doStop();
+    if (failSave) {
+      await expect(session.doStop()).rejects.toThrow("was not saved");
+    } else {
+      await session.doStop();
+    }
     await Bun.write(`${machine.home}/stopped`, "");
     const isFinished = (): Promise<boolean> =>
       Bun.file(`${machine.home}/finished`).exists();
@@ -208,7 +224,7 @@ describe.skipIf(!Bun.which("setsid"))("the real Deep Agents bridge", () => {
 
     expect(await isFinished()).toBe(!isStopped);
     expect(machine.launches()).toBe(1);
-    expect(await machine.hasSavedChat()).toBe(true);
+    expect(await machine.hasSavedChat()).toBe(!failSave);
   });
 
   it("has the skills read again on every turn", async () => {
@@ -306,6 +322,7 @@ function bridgeProcess(onKill: () => void): {
 }
 
 interface RealBridge extends AsyncDisposable {
+  blockCheckpointSave: () => Promise<void>;
   hasSavedChat: () => Promise<boolean>;
   holdReplies: () => void;
   home: string;
@@ -355,10 +372,19 @@ async function realBridge(command: string): Promise<RealBridge> {
 
   return {
     home: home,
+    // A directory at the checkpoint path makes rename fail with EISDIR, even as root.
+    blockCheckpointSave: async (): Promise<void> => {
+      const result = await shell(
+        `for dir in ${home}/.ai-sdk-harness/.agent-runs/*/bridge; do mkdir -p "$dir/conversation.checkpoint"; done`,
+      );
+      if (result.exitCode !== 0) {
+        throw new Error(`failed to block checkpoint save: ${result.stderr}`);
+      }
+    },
     hasSavedChat: async () =>
       (
         await shell(
-          `ls ${home}/.ai-sdk-harness/.agent-runs/*/bridge/*.checkpoint`,
+          `test -f ${home}/.ai-sdk-harness/.agent-runs/*/bridge/conversation.checkpoint`,
         )
       ).exitCode === 0,
     holdReplies: (): void => {
@@ -395,7 +421,27 @@ async function realBridge(command: string): Promise<RealBridge> {
       });
     },
     [Symbol.asyncDispose]: async (): Promise<void> => {
+      await Bun.write(`${home}/stopped`, "").catch(() => {});
       await Promise.allSettled(started.map((process) => process.kill()));
+      const pidText = await Bun.file(`${home}/child.pid`)
+        .text()
+        .catch(() => "");
+      const childPid = Number(pidText.trim());
+      if (Number.isInteger(childPid) && childPid > 0) {
+        for (const target of [-childPid, childPid]) {
+          try {
+            process.kill(target, "SIGKILL");
+          } catch {}
+        }
+        for (let i = 0; i < 50; i++) {
+          try {
+            process.kill(childPid, 0);
+            await Bun.sleep(10);
+          } catch {
+            break;
+          }
+        }
+      }
       relay.close();
       await rm(home, { recursive: true, force: true });
     },

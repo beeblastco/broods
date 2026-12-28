@@ -1,5 +1,6 @@
+import { HarnessAgent, type HarnessAgentAdapter } from "@ai-sdk/harness/agent";
 import { describe, expect, it, jest, mock, spyOn } from "bun:test";
-import type { ModelMessage } from "ai";
+import { jsonSchema, tool, type ModelMessage, type ToolSet } from "ai";
 import type { AiSdkHarnessRuntime } from "../src/harness/ai-sdk-harness/runtime.ts";
 import {
   harnessReservationKey,
@@ -1077,7 +1078,7 @@ describe("parkAiSdkHarnessSession", () => {
       native: native,
       machine: machine,
       save: save,
-      park: (turn: { type: "deepagents" | "opencode" }) =>
+      park: (turn: { settled?: boolean; type: "deepagents" | "opencode" }) =>
         parkAiSdkHarnessSession({
           agent: {} as never,
           broodsSession: {
@@ -1169,6 +1170,33 @@ describe("parkAiSdkHarnessSession", () => {
     await expect(park({ type: "deepagents" })).rejects.toThrow("stale owner");
     expect(machine.destroy).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["drops an answered turn from the row", ended, true],
+    [
+      "keeps a saved checkpoint without a waiting turn",
+      { ...ended, resumeState: RESUME_STATE },
+      false,
+    ],
+    ["leaves another session", { ...ended, sessionId: "other" }, false],
+  ])(
+    "abandons an unsettled harness-v1 turn without calling stop and %s",
+    async (_what, row, dropped) => {
+      const { machine, native, save, park } = parked({
+        load: async () => row,
+      });
+
+      await expect(
+        park({ settled: false, type: "deepagents" }),
+      ).rejects.toThrow("did not end in time");
+      expect(native.stop).not.toHaveBeenCalled();
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+      expect(machine.destroy).not.toHaveBeenCalled();
+      expect(save.mock.calls).toEqual(
+        dropped ? [[{ ...ended, resumeState: RESUME_STATE }]] : [],
+      );
+    },
+  );
 });
 
 describe("parkAiSdkHarnessSession on harness-v2", () => {
@@ -1229,6 +1257,119 @@ describe("streamHarnessTurn on harness-v1", () => {
     });
 
     await expect(streamed).rejects.toThrow(shown);
+  });
+
+  it("abandons a stopped turn when a host tool never resolves instead of hanging in stop()", async () => {
+    const called = Promise.withResolvers<void>();
+    const stopAdapter = mock(async () => RESUME_STATE);
+    const suspendAdapter = mock(async () => ({
+      type: "continue-turn",
+      harnessId: "deepagents",
+      specificationVersion: "harness-v1",
+      data: { threadId: "thread-1" },
+    }));
+    const adapter = {
+      specificationVersion: "harness-v1",
+      harnessId: "deepagents",
+      builtinTools: {},
+      doStart: async () => ({
+        doPromptTurn: async ({
+          abortSignal,
+          emit,
+        }: {
+          abortSignal?: AbortSignal;
+          emit: (event: object) => void;
+        }) => {
+          queueMicrotask(() =>
+            emit({
+              type: "tool-call",
+              toolCallId: "call-1",
+              toolName: "hang",
+              input: "{}",
+            }),
+          );
+
+          return {
+            done: new Promise<void>((_resolve, reject) => {
+              abortSignal?.addEventListener("abort", () =>
+                reject(abortSignal.reason),
+              );
+            }),
+            submitToolResult: async (): Promise<void> => {},
+          };
+        },
+        doStop: stopAdapter,
+        doSuspendTurn: suspendAdapter,
+        doDestroy: async (): Promise<void> => {},
+      }),
+    } as unknown as HarnessAgentAdapter;
+    const agent = new HarnessAgent<HarnessAgentAdapter, ToolSet>({
+      harness: adapter,
+      model: "claude-haiku-5-5",
+      tools: {
+        hang: tool({
+          description: "never resolves",
+          inputSchema: jsonSchema<Record<string, never>>({
+            type: "object",
+            properties: {},
+          }),
+          execute: async (): Promise<string> => {
+            called.resolve();
+
+            return await new Promise<string>(() => {});
+          },
+        }),
+      },
+    });
+    const machine = {
+      id: "sandbox-1",
+      ports: [],
+      run: async () => ({ exitCode: 0, stdout: "/workspace", stderr: "" }),
+      readTextFile: async () => null,
+      writeTextFile: async () => {},
+      stop: mock(async (): Promise<void> => {}),
+    };
+    const nativeSession = await agent.createSession({
+      sessionId: "native-session",
+      sandboxSession: machine as never,
+    });
+    const abort = new AbortController();
+    const turn = await streamHarnessTurn({
+      abortSignal: abort.signal,
+      agent: agent,
+      approvalAnswers: [],
+      messages: [{ role: "user", content: "run hang" }],
+      nativeSession: nativeSession,
+      openApprovals: [],
+    });
+    await called.promise;
+    abort.abort(new Error("stopped by user"));
+    const sleep = spyOn(Bun, "sleep").mockResolvedValue(undefined as never);
+    try {
+      const settled = await turn.settled();
+      expect(settled).toBe(false);
+      await expect(
+        parkAiSdkHarnessSession({
+          agent: agent,
+          broodsSession: {
+            loadHarnessSession: async () => null,
+            saveHarnessSession: mock(async (): Promise<void> => {}),
+          } as never,
+          machine: "workdir:machine",
+          nativeSession: nativeSession,
+          openApprovals: [],
+          reservationKey: "acct:a:agent:b:sandbox",
+          sandboxSession: machine as never,
+          settled: settled,
+          type: "deepagents",
+        }),
+      ).rejects.toThrow("The stopped harness turn did not end in time");
+      expect(stopAdapter).not.toHaveBeenCalled();
+      expect(suspendAdapter).not.toHaveBeenCalled();
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+    } finally {
+      sleep.mockRestore();
+    }
   });
 });
 

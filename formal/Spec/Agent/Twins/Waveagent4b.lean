@@ -894,7 +894,7 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
       let parked := [
         ("agent", field runtime "agent"), ("broodsSession", session),
         ("machine", machine),
-        ("reservationKey", reservationKey), ("settled", toJson false),
+        ("reservationKey", reservationKey), ("settled", toJson true),
         ("type", type)]
       let outcome ←
         if isOlderHarness then

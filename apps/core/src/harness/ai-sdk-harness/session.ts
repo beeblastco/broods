@@ -52,8 +52,7 @@ const APPROVAL_FIRST_TEXT =
 const APPROVAL_SUPERSEDED_REASON =
   "The user did not approve this and sent a new message instead.";
 const HARNESS_CANCEL_RETRY_MS = 100;
-// A stopped turn gets this long to record its end. Past it harness-v2 saves no checkpoint, and
-// harness-v1 suspends the turn and saves the row.
+// A stopped turn gets this long to record its end. Past it neither harness saves a checkpoint.
 const HARNESS_CANCEL_TIMEOUT_MS = 10_000;
 const HARNESS_LEASE_RENEWAL_FAILURE_LIMIT = 3;
 const NOTHING_WAITS_TEXT =
@@ -108,10 +107,7 @@ export interface StreamHarnessTurnOptions {
 export interface HarnessTurnStream {
   stream: Awaited<ReturnType<HarnessAgent["stream"]>>;
   openApprovals: () => string[];
-  /**
-   * Waits for a stopped turn to end. False when it is left in a state that must not be saved;
-   * never for harness-v1, where the SDK suspends a turn that has not ended.
-   */
+  /** Waits for a stopped turn to end; false when it did not end in time or must not be saved. */
   settled: () => Promise<boolean>;
 }
 
@@ -252,6 +248,11 @@ export async function parkAiSdkHarnessSession(
     });
 
     return;
+  }
+  if (!options.settled) {
+    await forgetEndedTurn(options.broodsSession, bound).catch(() => {});
+    await Promise.resolve(sandboxSession.stop()).catch(() => {});
+    throw new Error("The stopped harness turn did not end in time");
   }
   const unfinished = nativeSession.hasUnfinishedTurn();
   const resumeState = await nativeSession
@@ -404,7 +405,7 @@ export async function prepareHarnessTurn(
           broodsSession: session,
           machine: machine,
           reservationKey: reservationKey,
-          settled: false,
+          settled: true,
           type: harnessType,
         });
     } catch (error) {
@@ -544,17 +545,25 @@ export async function streamHarnessTurn(
           : error;
       });
 
+    let ended = false;
+    const end = Promise.resolve(stream.steps).then(
+      (): void => {
+        ended = true;
+      },
+      (): void => {
+        ended = true;
+      },
+    );
+
     return {
       stream: stream,
       openApprovals: (): string[] => [],
-      // Until its steps are in, the SDK suspends the turn where it should stop and save it.
+      // Until its steps are in, `stop()` would wait forever for a stuck host tool.
       settled: async (): Promise<boolean> => {
-        await Promise.race([
-          Promise.allSettled([stream.steps]),
-          Bun.sleep(HARNESS_CANCEL_TIMEOUT_MS),
-        ]);
+        if (!ended)
+          await Promise.race([end, Bun.sleep(HARNESS_CANCEL_TIMEOUT_MS)]);
 
-        return true;
+        return ended;
       },
     };
   }

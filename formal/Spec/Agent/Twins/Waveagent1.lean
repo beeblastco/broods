@@ -1373,6 +1373,10 @@ private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
       [obj (bound ++ [("checkpoint",
         obj [("openApprovals", field opts "openApprovals"), ("state", state)])])]
     return Twin.undefinedJson
+  if !truth (field opts "settled") then
+    let _ ← Prog.attempt "forgetEndedTurn" [field opts "broodsSession", obj bound]
+    let _ ← Prog.attempt "sandboxSession.stop"
+    return ← Prog.throwError "Error" "The stopped harness turn did not end in time"
   let unfinished ← Prog.effect "nativeSession.hasUnfinishedTurn"
   let stopped ← Prog.attempt "nativeSession .stop"
   if let .threw _ _ := stopped then
