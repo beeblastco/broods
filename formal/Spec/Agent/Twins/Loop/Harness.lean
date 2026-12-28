@@ -156,7 +156,7 @@ def capsReachedDecimal (shares : Json) (percent : JsonNumber) : Option (Bool × 
 def storageLimit (plan : Json) : Option String :=
   match plan with
   | .str "free" => some "10 GB of workspaces and files"
-  | .str "pro" => some "50 GB of workspaces and files"
+  | .str "pro" => some "250 GB of workspaces and files"
   | _ => none
 
 /-- `budgetRefusal`. -/
