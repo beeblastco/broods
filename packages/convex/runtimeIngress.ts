@@ -36,6 +36,7 @@ import {
   requireActiveKeyAccount,
 } from "./model/activeAccount";
 import { principalLinkValidator, type PrincipalLink } from "./model/principal";
+import { base64UrlToBytes } from "./model/stageSessionTicket";
 import {
   asyncToolResultDedupeKey,
   subagentResultDedupeKey,
@@ -48,17 +49,12 @@ const MAX_HARNESS_RESUME_STATE_BYTES = 64 * 1_024;
 // Terminal rows keep a stale expiresAt through retention; scanning them rereads every payload.
 const EXPIRABLE_STATUSES = ["queued", "processing"] as const;
 
-// What core and `/mcp` add to a run's event id for the run that carries it on.
-const HAND_BACK =
-  /:(?:approval|async-(?:bg|question|subagent|tools)(?::.*)?)$/s;
-
-// Several of those in a row. Whatever follows an async one belongs to its own id.
-const HAND_BACKS =
-  /^(?::approval)*(?::async-(?:bg|question|subagent|tools)(?::.*)?)?$/s;
-
-const MAX_CARRIED_RUNS = 20;
+const MAX_CARRIED_RUNS = 100;
 
 const MAX_DRAIN_ENVELOPES = 100;
+
+// How many settled runs back an approval reply looks for the one that asked.
+const MAX_WAITING_LOOKBACK = 20;
 
 // Past a lease's end, so core's 30-second recovery sweep promotes the queue before it expires.
 const QUEUED_GRACE_AFTER_LEASE_MS = 2 * 60 * 1_000;
@@ -1212,42 +1208,34 @@ export const takeNext = internalMutation({
   },
 });
 
-// Whether the owner is that run, or went on from it. Past the step limit only the id can tell.
+// Whether the owner is that run, or went on from it.
 async function carriesOn(
   ctx: QueryCtx,
   ownerEventId: string | undefined,
   eventId: string,
 ): Promise<boolean> {
   let current = ownerEventId ? await envelopeRow(ctx, ownerEventId) : null;
-  for (let step = 0; current?.eventId !== eventId; step += 1) {
-    if (!current) return false;
-    if (step === MAX_CARRIED_RUNS) {
-      return (
-        current.eventId.startsWith(eventId) &&
-        HAND_BACKS.test(current.eventId.slice(eventId.length)) &&
-        isOlder(await envelopeRow(ctx, eventId), current)
-      );
-    }
+  for (let step = 0; current && step <= MAX_CARRIED_RUNS; step += 1) {
+    if (current.eventId === eventId) return true;
     current = await carriedFrom(ctx, current);
   }
 
-  return true;
+  return false;
 }
 
-// The run this one went on from: the one that asked, that waits on the approval, or whose id it
-// extends. It must be older, so an id that a caller picked later to look like one never counts.
+// The run this one went on from, by what the runtime stored. A caller picks its own event ids, so
+// how an id is spelled proves nothing.
 async function carriedFrom(
   ctx: QueryCtx,
   row: Doc<"runtimeIngressEnvelopes">,
 ): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
-  const { conversationKey, eventId } = row;
   const job = await asyncToolResultRow(ctx, row.toolResultId);
-  const approvals = job ? [] : await promptsOwnerAnswers(ctx, eventId);
-  const root = eventId.replace(HAND_BACK, "");
-  const earlier =
-    (await runWaitingOn(ctx, conversationKey, approvals)) ??
-    (job && (await envelopeRow(ctx, launchingEventId(job)))) ??
-    (root === eventId ? null : await envelopeRow(ctx, root));
+  const launcher = job
+    ? launchingEventId(job)
+    : subagentParentEventId(row.resultEventId);
+  const earlier = launcher
+    ? await envelopeRow(ctx, launcher)
+    : await runWaitingOn(ctx, row, answeredApprovals(row.events));
 
   return isOlder(earlier, row) ? earlier : null;
 }
@@ -1274,6 +1262,15 @@ function launchingEventId({
   return tagged.slice(0, tagged.lastIndexOf(":"));
 }
 
+// Core puts the parent's event id in a subagent's own: `subagent~<base64url>~<nonce>`.
+function subagentParentEventId(
+  resultEventId: string | undefined,
+): string | undefined {
+  const encoded = resultEventId?.match(/:subagent~([\w-]+)~[^~]+$/)?.[1];
+
+  return encoded && new TextDecoder().decode(base64UrlToBytes(encoded));
+}
+
 async function envelopeRow(
   ctx: QueryCtx,
   eventId: string,
@@ -1287,25 +1284,32 @@ async function envelopeRow(
 // A message that joined the waiting run settles with the same result, but never asked.
 async function runWaitingOn(
   ctx: QueryCtx,
-  conversationKey: string,
+  { conversationKey, sequence }: Doc<"runtimeIngressEnvelopes">,
   approvalIds: string[],
 ): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
   if (approvalIds.length === 0) return null;
-  const settled = await ctx.db
+  const settled = ctx.db
     .query("runtimeIngressEnvelopes")
     .withIndex("by_conversationKey_and_status_and_sequence", (q) =>
-      q.eq("conversationKey", conversationKey).eq("status", "completed"),
+      q
+        .eq("conversationKey", conversationKey)
+        .eq("status", "completed")
+        .lt("sequence", sequence),
     )
-    .order("desc")
-    .take(MAX_CARRIED_RUNS);
+    .order("desc");
+  let looked = 0;
+  for await (const run of settled) {
+    if (
+      run.appliedToEventId === run.eventId &&
+      pausedPromptIds(run.result)?.some((id) => approvalIds.includes(id))
+    ) {
+      return run;
+    }
+    looked += 1;
+    if (looked === MAX_WAITING_LOOKBACK) break;
+  }
 
-  return (
-    settled.find(
-      ({ appliedToEventId, eventId, result }) =>
-        appliedToEventId === eventId &&
-        pausedPromptIds(result)?.some((id) => approvalIds.includes(id)),
-    ) ?? null
-  );
+  return null;
 }
 
 // The approval ids or ask_questions status ids the owner's turn answers, which name the paused run.
@@ -1318,12 +1322,19 @@ async function promptsOwnerAnswers(
   if (toolResult) {
     return toolResult.toolName === "ask_questions" ? [toolResult.resultId] : [];
   }
-  const events = (owner?.events ?? []) as {
-    role: string;
-    content: { type: string; approvalId?: string }[];
-  }[];
 
-  return events.flatMap((event) =>
+  return answeredApprovals(owner?.events ?? []);
+}
+
+function answeredApprovals(
+  events: Doc<"runtimeIngressEnvelopes">["events"],
+): string[] {
+  return (
+    events as {
+      role: string;
+      content: { type: string; approvalId?: string }[];
+    }[]
+  ).flatMap((event) =>
     event.role === "tool"
       ? event.content.flatMap((part) =>
           part.type === "tool-approval-response" && part.approvalId
@@ -1332,6 +1343,18 @@ async function promptsOwnerAnswers(
         )
       : [],
   );
+}
+
+// All that a settled run keeps of its messages, so a stop still finds the run it carried on.
+function approvalReplies(
+  events: Doc<"runtimeIngressEnvelopes">["events"],
+): Doc<"runtimeIngressEnvelopes">["events"] {
+  const replies = answeredApprovals(events).map((approvalId) => ({
+    type: "tool-approval-response",
+    approvalId: approvalId,
+  }));
+
+  return replies.length > 0 ? [{ role: "tool", content: replies }] : [];
 }
 
 // Scheduled: importing `agent/crons` here would load auth into everything that reads this.
@@ -2278,6 +2301,7 @@ async function settleAppliedEnvelopes(
     if (row?.status !== "processing") continue;
     await ctx.db.patch(id, {
       ...RELEASED_PAYLOAD,
+      events: approvalReplies(row.events),
       status: args.status,
       updatedAt: now,
       ...(stoppedByUser ? { stoppedByUser: true } : {}),
