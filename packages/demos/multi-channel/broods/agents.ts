@@ -81,7 +81,7 @@ export const github = defineGitHubConnection({
 
 export const sandbox = defineSandbox({
   name: "lambda-sandbox",
-  provider: "sandbox",
+  provider: "lambda",
   network: { mode: "allow-all" },
   permissionMode: "bypass",
   persistent: true,

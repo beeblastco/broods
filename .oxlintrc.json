@@ -289,7 +289,6 @@
   ],
   "ignorePatterns": [
     ".claude/**",
-    "lambda-sandbox/**",
     "**/.docusaurus/**",
     "**/.next/**",
     "**/.sst/**",

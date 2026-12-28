@@ -41,6 +41,7 @@ import {
   type PrincipalLink,
 } from "../shared/domain/principal.ts";
 import { getHarnessPublicUrl } from "../shared/env.ts";
+import { S3ObjectTooLargeError } from "../shared/errors.ts";
 import {
   workspaceGuidanceEnabled,
   workspaceMemoryHarnessEnabled,
@@ -57,6 +58,7 @@ import {
   channelScopeKeyFromConversation,
   isUserConversationKey,
 } from "../shared/runtime-keys.ts";
+import { isMissingS3Error, readS3TextHead } from "../shared/s3.ts";
 import { getStorage } from "../shared/storage.ts";
 import {
   resolveAgentRuntime,
@@ -102,7 +104,10 @@ import {
   pruneSessionMessages,
   retainsReasoningParts,
 } from "./pruning.ts";
-import { workspaceDisk } from "./sandbox/file-system-mount.ts";
+import {
+  resolveS3ReadTarget,
+  workspaceReadContext,
+} from "./sandbox/s3-mount.ts";
 import type { SandboxRunPrincipal } from "./sandbox/types.ts";
 import { truncateText } from "./sandbox/utils.ts";
 import {
@@ -129,8 +134,7 @@ const MEMORY_INDEX_READ_BYTES = 1_024 * 1_024;
 const MEMORY_INDEX_CUT_NOTE =
   "(index cut at 1 MiB: later entries were not loaded. Shorten it to one line per memory.)";
 // A conversation keeps the index it loaded while its prompt cache is warm (Anthropic's 5-minute
-// TTL), so a memory_save does not rewrite the cached prefix. In-process: a restart or a second pod
-// loads it again.
+// TTL), so a memory_save does not rewrite the cached prefix. In-process: core runs one replica.
 const MEMORY_INDEX_WARM_MS = 5 * 60 * 1_000;
 const MEMORY_INDEX_MAX_AGE_MS = 60 * 60 * 1_000;
 const MEMORY_INDEX_SNAPSHOT_MAX_BYTES = 64 * 1_024;
@@ -392,7 +396,7 @@ export class Session {
   // A later pass reloads pruned history, which drops the load_skill results.
   private readonly loadedSkillPrompts: SystemModelMessage[] = [];
   private subagentMetadataPromise: Promise<SubagentMetadata[]> | undefined;
-  // Read once per run, so a memory_save mid-run never changes the cached prompt.
+  // Read once per run: a memory_save goes through the mount and reaches S3 minutes later.
   private memoryFilesPromise: Promise<MemoryFile[]> | undefined;
   private skillMetadataPromise: Promise<SkillMetadata[]> | undefined;
   private resolvedRuntime: ResolvedAgentRuntime | undefined;
@@ -1512,6 +1516,7 @@ export class Session {
   private async loadMemoryFile(
     workspace: ResolvedWorkspace,
   ): Promise<string | null> {
+    if (workspace.config.storage.provider === "disk") return null;
     const snapshotKey = memoryIndexSnapshotKey(
       this.conversationKey,
       workspace.namespace,
@@ -1532,35 +1537,40 @@ export class Session {
   private async readMemoryIndex(
     workspace: ResolvedWorkspace,
   ): Promise<string | null> {
-    // The file server API, not the mount, so a workspace with no sandbox still serves its memory.
-    const disk = await workspaceDisk(
-      workspace.config.storage,
-      workspace.namespace,
+    // S3 API, not the mount, so a workspace with no sandbox still serves its memory.
+    const target = await resolveS3ReadTarget(
+      workspaceReadContext(workspace.config.storage, workspace.namespace),
     );
-    let head: string | undefined;
+    const key = `${target.prefix}${MEMORY_INDEX_PATH}`;
+
     try {
-      const file = await disk.open(
-        MEMORY_INDEX_PATH,
+      const head = await readS3TextHead(
+        target.bucket,
+        key,
         MEMORY_INDEX_READ_BYTES + 1,
+        target.access,
       );
-      head = await file?.text();
-    } catch (error) {
-      logError("Failed to load the memory index for session prompt", {
-        conversationKey: this.conversationKey,
-        workspace: workspace.name,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      throw error;
-    }
-    if (head !== undefined) {
       if (Buffer.byteLength(head) <= MEMORY_INDEX_READ_BYTES) return head;
 
       return `${head.slice(0, head.lastIndexOf("\n") + 1)}${MEMORY_INDEX_CUT_NOTE}`;
+    } catch (error) {
+      if (error instanceof S3ObjectTooLargeError) return MEMORY_INDEX_CUT_NOTE;
+      if (!isMissingS3Error(error)) {
+        logError("Failed to load the memory index for session prompt", {
+          conversationKey: this.conversationKey,
+          workspace: workspace.name,
+          key: key,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
     }
+
     if (!this.hasLoggedMissingMemoryFile) {
       logDebug("No memory index found for session prompt", {
         conversationKey: this.conversationKey,
         workspace: workspace.name,
+        key: key,
       });
       this.hasLoggedMissingMemoryFile = true;
     }

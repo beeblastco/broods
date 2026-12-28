@@ -1,9 +1,5 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "printWidth": 80,
-  "ignorePatterns": [
-    "**/_generated/**",
-    "lambda-sandbox/**",
-    "verification/lake-manifest.json"
-  ]
+  "ignorePatterns": ["**/_generated/**", "verification/lake-manifest.json"]
 }

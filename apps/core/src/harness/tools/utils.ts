@@ -23,7 +23,6 @@ import {
   type AsyncAgentResultRecord,
 } from "../async-agent-result.ts";
 import { getIngressStatusByEventId } from "../ingress.ts";
-import { withFullNote } from "../sandbox/file-system-session.ts";
 import type { IngressUserMessage } from "../session.ts";
 
 export const SUBAGENT_TOOL_PROPERTIES: Record<string, JSONSchema7> = {
@@ -151,8 +150,7 @@ export async function getOwnedSubagent(
 }
 
 export function isFatalSandboxSetupError(value: string): boolean {
-  // "Disk quota exceeded" is a full workspace, which the command reports itself.
-  return /allocated memory limit|resource limit|(?<!disk )quota exceeded|invalid namespace: must match/i.test(
+  return /allocated memory limit|resource limit|quota exceeded|invalid namespace: must match/i.test(
     value,
   );
 }
@@ -266,9 +264,7 @@ export function toolContentItems(message: ToolModelMessage): ToolContentPart[] {
 
 export const toolError = (value: string): never => {
   throw new Error(
-    isFatalSandboxSetupError(value)
-      ? `Sandbox setup failed: ${value}`
-      : withFullNote(value),
+    isFatalSandboxSetupError(value) ? `Sandbox setup failed: ${value}` : value,
   );
 };
 

@@ -11,15 +11,17 @@ import {
   stringRecord,
   wholeValue,
 } from "./inputSchema";
-import { configObject, parseOr, stringValues } from "./storedJson";
+import { configObject, stringValues } from "./storedJson";
 import { normalizeHeaders } from "./mcp";
 import {
+  MOUNT_FLAG_SANDBOX_PROVIDERS,
   PLATFORM_WORKER_SANDBOX_PROVIDERS,
   SANDBOX_PROVIDERS,
   SNAPSHOT_SANDBOX_PROVIDERS,
   STATELESS_SANDBOX_PROVIDERS,
   type SandboxProvider,
 } from "./sandboxProviders";
+import { assertStorageEndpoint } from "./workspaceRules";
 import { ClientError } from "./clientError";
 
 export {
@@ -84,13 +86,6 @@ const RETIRED_OPTIONS: Partial<
   },
   e2b: { template: BOOT_HINT, templateId: BOOT_HINT },
   vercel: { image: BOOT_HINT, runtime: BOOT_HINT },
-};
-const MOUNT_HINT =
-  "leave it out, workspaces mount through the deployment's file server";
-// A saved config may still hold these: a read ignores them, and only a write is refused.
-const RETIRED_MOUNT_OPTIONS: Readonly<Record<string, string>> = {
-  mountAwsS3Buckets: MOUNT_HINT,
-  s3Endpoint: MOUNT_HINT,
 };
 
 const POSITIVE_INTEGER = z
@@ -298,36 +293,15 @@ export function normalizeCreateSandboxConfigInput(value: unknown): {
   };
 }
 
-/** For a write: a deploy, a canvas save or the config API. */
-export function assertNoRetiredMountOptions(
-  options: Record<string, unknown>,
-): void {
-  assertNoneOf(RETIRED_MOUNT_OPTIONS, options);
-}
-
-/** For a config shown to a caller or merged with its edit: what is read can be sent back. */
-export function withoutRetiredMountOptions<T extends { options?: unknown }>(
-  config: T,
-): T {
-  const options = parseOr(configObject, config.options);
-  if (!options) return config;
-
-  return {
-    ...config,
-    options: Object.fromEntries(
-      Object.entries(options).filter(
-        ([key]) => !Object.hasOwn(RETIRED_MOUNT_OPTIONS, key),
-      ),
-    ),
-  };
-}
-
-/** For a read and a write: ignoring one of these would start another machine than asked for. */
 export function assertNoRetiredOptions(
   provider: SandboxProvider,
   options: Record<string, unknown>,
 ): void {
-  assertNoneOf(RETIRED_OPTIONS[provider] ?? {}, options);
+  for (const [key, hint] of Object.entries(RETIRED_OPTIONS[provider] ?? {})) {
+    if (key in options) {
+      throw new ClientError(`config.options.${key} was removed; ${hint}`);
+    }
+  }
 }
 
 // Mirrors sandboxSnapshotScopeValidator.
@@ -389,7 +363,7 @@ export function normalizeUpdateSandboxConfigInput(
     "config" in input
       ? normalizeSandboxConfig(
           mergeConfigObjects(
-            withoutRetiredMountOptions(existingConfig),
+            existingConfig,
             parseInput(configObject, input.config, "config"),
           ),
           existingConfig,
@@ -495,17 +469,6 @@ function assertNetworkEnforceable(
     throw new ClientError(
       "lambda (MicroVM) cannot enforce per-sandbox allowlists: its egress connector is fixed at deploy time; use config.network.mode deny-all or allow-all",
     );
-  }
-}
-
-function assertNoneOf(
-  retired: Readonly<Record<string, string>>,
-  options: Record<string, unknown>,
-): void {
-  for (const [key, hint] of Object.entries(retired)) {
-    if (key in options) {
-      throw new ClientError(`config.options.${key} was removed; ${hint}`);
-    }
   }
 }
 
@@ -723,10 +686,27 @@ function validateProviderOptions(
       );
     }
   }
+  if ("mountAwsS3Buckets" in options) {
+    if (typeof options.mountAwsS3Buckets !== "boolean") {
+      throw new ClientError(
+        "config.options.mountAwsS3Buckets must be a boolean",
+      );
+    }
+    if (!MOUNT_FLAG_SANDBOX_PROVIDERS.has(provider)) {
+      throw new ClientError(
+        `config.options.mountAwsS3Buckets is only read by the daytona and sandbox providers, not ${provider}; lambda and vercel mount any attached workspace without it`,
+      );
+    }
+  }
   if (provider === "machine" && "cwd" in options) {
     requireString(options.cwd, "config.options.cwd");
   }
-  assertNoRetiredMountOptions(options);
+  if ("s3Endpoint" in options) {
+    assertStorageEndpoint(
+      requireString(options.s3Endpoint, "config.options.s3Endpoint"),
+      "config.options.s3Endpoint",
+    );
+  }
   assertNoRetiredOptions(provider, options);
   if (
     provider === "daytona" &&

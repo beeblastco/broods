@@ -14,10 +14,6 @@ import {
 } from "../model/cliSync";
 import schema from "../schema";
 import { seedOwnerAccount } from "./ownerAccount.fixture";
-import {
-  saveRetiredMountOptions,
-  storedConfig,
-} from "./retiredMountOptions.fixture";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -119,59 +115,6 @@ describe("cli sync sandbox refs", () => {
     ).toEqual([...sandboxNodeIds].sort());
     // Animated edges repaint the canvas every frame.
     expect(edges.filter((edge) => "animated" in edge)).toEqual([]);
-  });
-
-  test("refuses a deploy that still sets a retired mount option, by name", async () => {
-    const tt = t();
-    await seedAccount(tt);
-
-    for (const key of ["mountAwsS3Buckets", "s3Endpoint"]) {
-      await expect(
-        tt.mutation(internal.cli.sync.syncManifestBySecretHash, {
-          secretHash: SECRET_HASH,
-          manifest: {
-            version: 1 as const,
-            project: "sandbox-refs",
-            stage: "development",
-            resources: [
-              {
-                kind: "sandbox",
-                name: "old-sandbox",
-                config: { provider: "daytona", options: { [key]: "x" } },
-              },
-            ],
-          },
-        }),
-      ).rejects.toThrow(`config.options.${key} was removed; leave it out`);
-    }
-  });
-
-  test("syncs back the manifest of a sandbox saved with the retired mount options", async () => {
-    const tt = t();
-    await seedAccount(tt);
-    const scope = { project: "sandbox-refs", stage: "development" };
-    const sync = async (resources: CliResource[]): Promise<unknown> =>
-      await tt.mutation(internal.cli.sync.syncManifestBySecretHash, {
-        secretHash: SECRET_HASH,
-        manifest: { version: 1 as const, ...scope, resources: resources },
-      });
-    const box = { kind: "sandbox" as const, name: "box" };
-    await sync([{ ...box, config: { provider: "daytona" } }]);
-    const sandboxId = await tt.run(
-      async (ctx) => (await ctx.db.query("sandboxConfigs").first())!._id,
-    );
-    const saved = await saveRetiredMountOptions(tt, sandboxId);
-
-    const read = await tt.query(internal.cli.sync.getManifestBySecretHash, {
-      secretHash: SECRET_HASH,
-      ...scope,
-    });
-    const config = { provider: "daytona", options: { region: "eu" } };
-    expect(read?.manifest.resources).toEqual([{ ...box, config: config }]);
-    expect(await storedConfig(tt, sandboxId)).toEqual(saved);
-
-    await sync(read!.manifest.resources);
-    expect(await storedConfig(tt, sandboxId)).toEqual(config);
   });
 
   // Core reads the stored blob verbatim and refuses a config with no provider.

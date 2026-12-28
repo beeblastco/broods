@@ -2,20 +2,18 @@ import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
   resolveWorkspace,
   runSandbox,
-  diskReadNumbered,
-  filesInCore,
+  s3ReadNumbered,
   sandboxRunMetadata,
   toWorkspaceRelative,
   workspaceMediaBytes,
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import { FileSystemFileTooLargeError } from "@broods/convex/model/fileSystem";
+import { S3ObjectTooLargeError } from "../../shared/errors.ts";
 import { contentTypeForPath } from "../../shared/media-types.ts";
 import { acceptsNativeMedia } from "../channel-media.ts";
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
 import type { AgentConfig } from "../../shared/domain/agent-config.ts";
-import { tellNotice } from "../sandbox/file-system-session.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import {
   transcribeAudio,
@@ -57,9 +55,9 @@ Usage notes:
           if (spoken) {
             return spoken;
           }
-          const runner = ws.sandbox;
-          if (!runner || filesInCore(ws)) {
-            return await diskReadNumbered(ws, rel, offset, limit);
+          const runner = ws.sandbox ?? ws.readMount;
+          if (!runner) {
+            return await s3ReadNumbered(ws, rel, offset, limit);
           }
           const q = shellQuote(rel);
           const start = typeof offset === "number" && offset > 0 ? offset : 1;
@@ -75,12 +73,11 @@ Usage notes:
           });
           if (!result.ok) {
             return toolError(
-              `${tellNotice(result)}${result.stderr}${result.stdout}`.trim() ||
-                "Error: read failed",
+              `${result.stderr}${result.stdout}`.trim() || "Error: read failed",
             );
           }
 
-          return `${tellNotice(result)}${result.stdout}`;
+          return result.stdout;
         } catch (cause) {
           // toolError already threw; re-wrapping would prefix a setup error twice.
           throw cause instanceof Error ? cause : new Error(String(cause));
@@ -132,7 +129,7 @@ async function spokenContents(
   // Unreadable: the line reader reports the missing file in the agent's usual words.
   const bytes = await workspaceMediaBytes(ws, rel).catch(
     (cause: unknown): undefined => {
-      if (cause instanceof FileSystemFileTooLargeError) {
+      if (cause instanceof S3ObjectTooLargeError) {
         toolError(
           `Error: ${rel} is over the ${cause.maxBytes / 1024 / 1024} MB of audio the read tool transcribes`,
         );

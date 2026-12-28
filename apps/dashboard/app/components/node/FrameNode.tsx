@@ -143,10 +143,7 @@ function memberStatus(
     return mcpMemberStatus(server, machine);
   }
   if (member.type === "workspace") {
-    return workspaceMemberStatus(
-      infraAnalysis.workspaceStates[member.id],
-      data.config,
-    );
+    return workspaceMemberStatus(infraAnalysis.workspaceStates[member.id]);
   }
 
   return sandboxMemberStatus(

@@ -1,13 +1,14 @@
 import { APICallError } from "@ai-sdk/provider";
+import { type GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   afterAll,
   afterEach,
-  beforeEach,
   describe,
   expect,
   it,
   mock,
   setSystemTime,
+  spyOn,
 } from "bun:test";
 import * as actualAi from "ai";
 import type {
@@ -25,15 +26,10 @@ import type {
 } from "../src/harness/session.ts";
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
 import * as actualS3 from "../src/shared/s3.ts";
-import { workspaceNamespace } from "../src/shared/workspaces.ts";
-import {
-  startFakeFileSystem,
-  type FakeFileSystem,
-} from "./helpers/file-system.ts";
 
-let fileSystem: FakeFileSystem;
 const ORIGINAL_ENV = { ...process.env };
-const WORKSPACE_DISK = workspaceNamespace("acct", "ws_a");
+// Taken before the module mock below replaces it.
+const realReadS3TextHead = actualS3.readS3TextHead;
 const INDEX_LINE = "- [fact](fact.md) - a saved fact\n";
 const MIB = 1024 * 1024;
 
@@ -155,12 +151,7 @@ const compactingAgentConfig = {
 };
 setStorageForTests(testStorage());
 
-beforeEach(() => {
-  fileSystem = startFakeFileSystem();
-});
-
 afterEach(async () => {
-  fileSystem.stop();
   const { forgetMemoryIndexSnapshots } =
     await import("../src/harness/session.ts");
   forgetMemoryIndexSnapshots("conversation");
@@ -330,7 +321,7 @@ describe("session system context", () => {
 
   it("loads existing workspace memory separately from optional harness guidance", async () => {
     process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
-    setMemory("Remember stable project facts.");
+    readS3TextMock.mockResolvedValue("Remember stable project facts.");
 
     const enabledSession = await newSession({
       workspaces: [{ name: "default", workspaceId: "ws_a" }],
@@ -350,8 +341,11 @@ describe("session system context", () => {
     expect(workspacePrompt).toContain("[read-only");
     expect(workspacePrompt).not.toContain("write");
     expect(workspacePrompt).not.toContain("MEMORY.md");
-    expect(fileSystem.requests).toContain(
-      `GET /v1/disks/${WORKSPACE_DISK}/file bytes=0-${MIB}`,
+    expect(readS3TextMock).toHaveBeenCalledWith(
+      "filesystem",
+      expect.stringContaining("/memory/MEMORY.md"),
+      MIB + 1,
+      undefined,
     );
     expect(
       enabledContext.system.some((message) =>
@@ -361,21 +355,36 @@ describe("session system context", () => {
   });
 
   it.each([
+    [2 * 1024 * MIB, Math.floor((MIB + 1) / INDEX_LINE.length), true],
     [INDEX_LINE.length * 3_100, 3_100, false],
     [1.5 * MIB, Math.floor((MIB + 1) / INDEX_LINE.length), true],
   ])(
     "loads a %p byte memory index with one ranged read",
     async (size, lines, cut): Promise<void> => {
-      setMemory(
-        INDEX_LINE.repeat(Math.ceil(size / INDEX_LINE.length)).slice(0, size),
-      );
+      process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+      readS3TextMock.mockImplementation(realReadS3TextHead);
+      const send = spyOn(S3Client.prototype, "send").mockImplementation((async (
+        command: GetObjectCommand,
+      ) => {
+        const range = /^bytes=0-(\d+)$/.exec(command.input.Range ?? "");
+        if (!range) throw new Error("read the index without a range");
+        const length = Math.min(size, Number(range[1]) + 1);
+        const text = INDEX_LINE.repeat(
+          Math.ceil(length / INDEX_LINE.length),
+        ).slice(0, length);
+
+        return {
+          ContentLength: length,
+          Body: { transformToString: async (): Promise<string> => text },
+        };
+      }) as never);
 
       const session = await newSession({
         workspaces: [{ name: "default", workspaceId: "ws_a" }],
       });
-      const context = await session.createEphemeralTurnContext([
-        { role: "user", content: "hello" },
-      ]);
+      const context = await session
+        .createEphemeralTurnContext([{ role: "user", content: "hello" }])
+        .finally(() => send.mockRestore());
       const note = cut
         ? "(index cut at 1 MiB: later entries were not loaded. Shorten it to one line per memory.)"
         : "";
@@ -387,9 +396,6 @@ describe("session system context", () => {
       ).toBe(
         `Current memory index (memory/MEMORY.md) for this conversation:\n\n${`${INDEX_LINE.repeat(lines)}${note}`.trimEnd()}`,
       );
-      expect(
-        fileSystem.requests.filter((request) => request.includes("/file")),
-      ).toEqual([`GET /v1/disks/${WORKSPACE_DISK}/file bytes=0-${MIB}`]);
     },
   );
 
@@ -412,9 +418,9 @@ describe("session system context", () => {
     };
 
     setSystemTime(new Date("2026-11-16T10:00:00Z"));
-    setMemory("- [a](a.md) — first");
+    readS3TextMock.mockResolvedValue("- [a](a.md) — first");
     expect(await indexIn()).toContain("first");
-    setMemory("- [a](a.md) — second");
+    readS3TextMock.mockResolvedValue("- [a](a.md) — second");
     // Each warm use restarts the 5 minutes, as a cache read restarts the TTL.
     setSystemTime(new Date("2026-11-16T10:04:00Z"));
     expect(await indexIn()).toContain("first");
@@ -425,7 +431,7 @@ describe("session system context", () => {
     setSystemTime(new Date("2026-11-16T10:14:00Z"));
     expect(await indexIn()).toContain("second");
 
-    setMemory("- [a](a.md) — third");
+    readS3TextMock.mockResolvedValue("- [a](a.md) — third");
     forgetMemoryIndexSnapshots("conversation");
     expect(await indexIn()).toContain("third");
   });
@@ -439,10 +445,10 @@ describe("session system context", () => {
         ?.content ?? "";
 
     setSystemTime(new Date("2026-11-16T10:00:00Z"));
-    setMemory("- [a](a.md) — first");
+    readS3TextMock.mockResolvedValue("- [a](a.md) — first");
     const longRun = await newSession(config);
     await longRun.createEphemeralTurnContext(prompt);
-    setMemory("- [a](a.md) — second");
+    readS3TextMock.mockResolvedValue("- [a](a.md) — second");
     // Model steps every 4 minutes for 8 minutes keep the snapshot warm.
     setSystemTime(new Date("2026-11-16T10:04:00Z"));
     await longRun.createEphemeralTurnContext(prompt);
@@ -483,7 +489,7 @@ describe("session system context", () => {
             accountId: "acct",
             sandboxId: sandboxId,
             name: "lambda",
-            config: { provider: "sandbox", network: { mode: "deny-all" } },
+            config: { provider: "lambda", network: { mode: "deny-all" } },
             createdAt: "2026-01-01T00:00:00.000Z",
             updatedAt: "2026-01-01T00:00:00.000Z",
           }),
@@ -533,7 +539,7 @@ describe("session system context", () => {
         harness: { memory: { enabled: false } },
       }),
     );
-    setMemory("MUST NOT REACH THE MODEL");
+    readS3TextMock.mockResolvedValue("MUST NOT REACH THE MODEL");
     const optedOut = await newSession(
       {
         sandboxes: ["sb_1"],
@@ -563,7 +569,7 @@ describe("session system context", () => {
 
   it("allows disabling workspace harness guidance without disabling MEMORY.md loading", async () => {
     process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
-    setMemory("Keep this in context.");
+    readS3TextMock.mockResolvedValue("Keep this in context.");
     workspaceHarnessEnabled = false;
     const disabledSession = await newSession({
       workspaces: [{ name: "default", workspaceId: "ws_a" }],
@@ -592,7 +598,7 @@ describe("session system context", () => {
           accountId: "acct",
           sandboxId: sandboxId,
           name: "lambda",
-          config: { provider: "sandbox", network: { mode: "deny-all" } },
+          config: { provider: "lambda", network: { mode: "deny-all" } },
           createdAt: "2026-01-01T00:00:00.000Z",
           updatedAt: "2026-01-01T00:00:00.000Z",
         }),
@@ -1650,8 +1656,9 @@ describe("context prepare", () => {
     const memoryIndex = "# Memory Index\n- [Deploys](deploys.md) — how we ship";
     const skillMarkdown =
       "---\nname: review\ndescription: Review a change\n---\nRead the diff.";
-    readS3TextMock.mockResolvedValue(skillMarkdown);
-    setMemory(memoryIndex);
+    readS3TextMock.mockImplementation(async (_bucket: string, key: string) =>
+      key.endsWith("SKILL.md") ? skillMarkdown : memoryIndex,
+    );
     const history = await stubHistory(userRows(3));
     try {
       const session = await newSession({
@@ -1662,19 +1669,16 @@ describe("context prepare", () => {
 
       expect(turnContext.messages).toHaveLength(3);
       expect(turnContext.timings?.phases.historyRows).toBe(3);
-      // One file server read for the memory index, one S3 read for the skill.
-      expect(readS3TextMock).toHaveBeenCalledTimes(1);
-      expect(
-        fileSystem.requests.filter((request) => request.includes("/file")),
-      ).toHaveLength(1);
+      // One S3 read for the memory index, one for the skill.
+      expect(readS3TextMock).toHaveBeenCalledTimes(2);
 
-      // prepareStep rebuilds the prompt before every step from the same reads.
+      // prepareStep rebuilds the prompt before every step from the same reads, without S3.
       const refreshed = await session.loadRefreshedSystemPromptParts({
         systemContextSnapshot: turnContext.systemContextSnapshot,
         ephemeralSystem: [{ role: "system", content: "Reply in Dutch." }],
       });
 
-      expect(readS3TextMock).toHaveBeenCalledTimes(1);
+      expect(readS3TextMock).toHaveBeenCalledTimes(2);
       expect(refreshed.system).toEqual([
         ...turnContext.system,
         { role: "system", content: "Reply in Dutch." },
@@ -2905,12 +2909,5 @@ function shapeOf(value: unknown): { depth: number; items: number } {
       items: Math.max(shape.items, item.items),
     }),
     { depth: 1, items: Array.isArray(value) ? value.length : 0 },
-  );
-}
-
-function setMemory(text: string): void {
-  fileSystem.disks.set(
-    WORKSPACE_DISK,
-    new Map([["memory/MEMORY.md", new TextEncoder().encode(text)]]),
   );
 }

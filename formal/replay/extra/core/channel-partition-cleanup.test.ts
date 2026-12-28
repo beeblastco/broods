@@ -7,6 +7,7 @@ interface SentCommand {
 }
 
 const sent: SentCommand[] = [];
+let listPages: Record<string, unknown>[] = [];
 
 function commandClass(
   name: string,
@@ -24,6 +25,7 @@ function commandClass(
 class FakeS3Client {
   async send(command: SentCommand): Promise<Record<string, unknown>> {
     sent.push(command);
+    if (command.name === "list") return listPages.shift() ?? {};
 
     return {};
   }
@@ -51,19 +53,11 @@ await mock.module(CLIENT_PATH, () => ({
 
 // The account reserved no machine, so none is released.
 const query = mock(async (name: string): Promise<unknown> =>
-  name === "listFolderReservationKeys"
-    ? []
-    : name === "latestConversationMessage"
-      ? (messages.shift() ?? 1)
-      : null,
+  name === "listAccountSandboxReservations"
+    ? { page: [], cursor: null, isDone: true }
+    : null,
 );
-// What the conversation's latest message is, one answer after the other; 1 from then on.
-let messages: number[] = [];
-let isDelivered = false;
-const mutate = mock(
-  async (name: string): Promise<unknown> =>
-    name === "claimEvent" && !isDelivered,
-);
+const mutate = mock(async (): Promise<unknown> => false);
 const RUNTIME_PATH = import.meta
   .resolve("../../../../apps/core/src/shared/convex/runtime.ts");
 const realRuntime = await import(RUNTIME_PATH);
@@ -79,12 +73,6 @@ const { setStorageForTests } =
   await import("../../../../apps/core/src/shared/storage.ts");
 const { coreRequest } =
   await import("../../../../apps/core/tests/helpers/http.ts");
-const { startFakeFileSystem } =
-  await import("../../../../apps/core/tests/helpers/file-system.ts");
-const { workspaceNamespace } =
-  await import("../../../../apps/core/src/shared/workspaces.ts");
-const { startLegacyImport } =
-  await import("../../../../apps/core/src/shared/legacy-import.ts");
 
 const SECRET = "partition-secret";
 const BUCKET = "managed-bucket";
@@ -92,14 +80,10 @@ const previousBucket = process.env["FILESYSTEM_BUCKET_NAME"];
 process.env["FILESYSTEM_BUCKET_NAME"] = BUCKET;
 process.env["CONVEX_URL"] ??= "https://convex.test";
 process.env["CONVEX_DEPLOY_KEY"] ??= "prod:test|key";
-// Core starts with this look at the bucket, which holds no files from before the file system here.
-await startLegacyImport();
-sent.length = 0;
 
 afterEach((): void => {
   sent.length = 0;
-  messages = [];
-  isDelivered = false;
+  listPages = [];
   query.mockClear();
   mutate.mockClear();
   adminMutation.mockClear();
@@ -124,7 +108,7 @@ function agentConfig(partition: unknown): Record<string, unknown> {
   };
 }
 
-function install(lookups: string[], storage?: Record<string, unknown>): void {
+function install(lookups: string[]): void {
   setStorageForTests({
     sandboxConfigs: { list: async (): Promise<unknown[]> => [] },
     workspaceConfigs: {
@@ -137,9 +121,7 @@ function install(lookups: string[], storage?: Record<string, unknown>): void {
           config: {
             isolation:
               workspaceId === "ws_conversation" ? "conversation" : "agent",
-            ...(storage ? { storage: storage } : {}),
           },
-          fence: 0,
         };
       },
     },
@@ -211,177 +193,13 @@ async function closeIssue(
   return { status: response.status, body: await response.text() };
 }
 
-/** A file server on which the conversation wrote a file; `onDelete` runs before each delete. */
-function startWithFolder(onDelete?: (id: string) => void): {
-  fileSystem: ReturnType<typeof startFakeFileSystem>;
-  disks: () => string[][];
-} {
-  const fileSystem = startFakeFileSystem();
-  fileSystem.before = (method, path): undefined => {
-    const id = path.split("/")[3]?.split("?")[0] ?? "";
-    if (method === "GET" && !fileSystem.disks.has(id))
-      fileSystem.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
-    if (method === "DELETE") onDelete?.(id);
-  };
-
-  return {
-    fileSystem: fileSystem,
-    disks: () =>
-      [...fileSystem.disks.values()].map((files) => [...files.keys()]),
-  };
-}
-
 describe("channel partition cleanup", (): void => {
-  test("a closed issue has the file server delete the files of a disk in the customer's bucket", async (): Promise<void> => {
-    install([], {
-      provider: "s3",
-      bucket: "customer-files",
-      prefix: "agents/",
-      auth: { type: "anonymous" },
-    });
-    const fileSystem = startFakeFileSystem();
-    const purges: (string | null)[] = [];
-    fileSystem.before = (method, path): Response | undefined => {
-      if (method !== "DELETE") return undefined;
-      purges.push(new URL(path, "http://disk").searchParams.get("files"));
-
-      return Response.json({ status: "purging" }, { status: 202 });
-    };
-    try {
-      await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
-
-      expect(purges).toEqual(["1"]);
-    } finally {
-      fileSystem.stop();
-    }
-  });
-
-  test("a closed issue drops the conversation workspace's disk only", async (): Promise<void> => {
+  test("a closed issue deletes the conversation workspace prefix and skips the others", async (): Promise<void> => {
     const lookups: string[] = [];
     install(lookups);
-    const fileSystem = startFakeFileSystem();
-    // The conversation wrote a file before its issue closed.
-    fileSystem.before = (method, path): undefined => {
-      const id = path.split("/")[3]?.split("?")[0];
-      if (
-        method === "GET" &&
-        id &&
-        !fileSystem.disks.has(id) &&
-        !fileSystem.trash.has(id)
-      )
-        fileSystem.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
-    };
-    try {
-      const result = await closeIssue(
-        agentConfig({ by: "conversation", alias: "issue" }),
-      );
-
-      expect(result.status).toBe(200);
-      expect(lookups).toEqual(["ws_conversation", "ws_shared", "ws_missing"]);
-      const base = workspaceNamespace("acct_test", "ws_conversation");
-      const disks = new Set(
-        fileSystem.requests.map(
-          (request) => request.split(" ")[1]?.split("/")[3],
-        ),
-      );
-      expect(disks.size).toBe(1);
-      const [disk = ""] = disks;
-      expect(disk.startsWith(`${base}-`)).toBe(true);
-      expect(fileSystem.requests).toEqual([
-        `GET /v1/disks/${disk}`,
-        `POST /v1/disks/${disk}/revoke`,
-        `DELETE /v1/disks/${disk}`,
-      ]);
-      // Purged, not in the trash: an issue that opens again gets an empty disk, not a 409.
-      expect(fileSystem.disks.has(disk) || fileSystem.trash.has(disk)).toBe(
-        false,
-      );
-      expect(sent).toEqual([]);
-      expect(query).toHaveBeenCalledWith("listFolderReservationKeys", {
-        accountId: "acct_test",
-        namespace: expect.stringContaining(`${base}/issue/fs-`),
-      });
-      expect(mutate.mock.calls.map(([name]) => name)).toEqual(["claimEvent"]);
-    } finally {
-      fileSystem.stop();
-      for (const name of [
-        "FILE_SYSTEM_URL",
-        "FILE_SYSTEM_ADMIN_SECRET",
-        "FILE_SYSTEM_TOKEN_SECRET",
-        "FILE_SYSTEM_MOUNT_ADDRESS",
-      ])
-        delete process.env[name];
-    }
-  });
-
-  test("a closed issue keeps a folder that a new message has again", async (): Promise<void> => {
-    install([]);
-    messages = [1, 2];
-    const { fileSystem, disks } = startWithFolder();
-    try {
-      await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
-
-      expect(disks()).toEqual([["notes/a.txt"]]);
-      expect(
-        fileSystem.requests.map((request) => request.split(" ")[0]),
-      ).toEqual(["GET"]);
-      expect(query).not.toHaveBeenCalledWith(
-        "listFolderReservationKeys",
-        expect.anything(),
-      );
-    } finally {
-      fileSystem.stop();
-    }
-  });
-
-  test("a close delivered again looks at no folder", async (): Promise<void> => {
-    const lookups: string[] = [];
-    install(lookups);
-    isDelivered = true;
-
-    await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
-
-    expect(lookups).toEqual([]);
-  });
-
-  test("a folder that still changes after every pass stays", async (): Promise<void> => {
-    install([]);
-    let writes = 0;
-    const { fileSystem, disks } = startWithFolder((id): void => {
-      fileSystem.disks.get(id)?.set("last.md", new Uint8Array(++writes));
-    });
-    try {
-      await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
-
-      expect(writes).toBe(3);
-      expect(disks()).toEqual([["notes/a.txt", "last.md"]]);
-    } finally {
-      fileSystem.stop();
-    }
-  });
-
-  test("a file server that refuses the look leaves the folder", async (): Promise<void> => {
-    install([]);
-    const fileSystem = startFakeFileSystem();
-    fileSystem.before = (): Response =>
-      Response.json({ error: "down" }, { status: 500 });
-    try {
-      const result = await closeIssue(
-        agentConfig({ by: "conversation", alias: "issue" }),
-      );
-
-      expect(result.status).toBe(200);
-      expect(fileSystem.requests.some((one) => one.startsWith("DELETE"))).toBe(
-        false,
-      );
-    } finally {
-      fileSystem.stop();
-    }
-  });
-
-  test("a closed issue leaves an old disk workspace and its sandboxes alone", async (): Promise<void> => {
-    const lookups: string[] = [];
-    install(lookups, { provider: "disk" });
+    listPages = [
+      { Contents: [{ Key: "a/1" }, { Key: "a/2" }], IsTruncated: false },
+    ];
 
     const result = await closeIssue(
       agentConfig({ by: "conversation", alias: "issue" }),
@@ -389,11 +207,21 @@ describe("channel partition cleanup", (): void => {
 
     expect(result.status).toBe(200);
     expect(lookups).toEqual(["ws_conversation", "ws_shared", "ws_missing"]);
-    expect(query).not.toHaveBeenCalledWith(
-      "listFolderReservationKeys",
-      expect.anything(),
-    );
-    expect(mutate.mock.calls.map(([name]) => name)).toEqual(["claimEvent"]);
+    const listed = sent.filter((command) => command.name === "list");
+    const deleted = sent.filter((command) => command.name === "deleteMany");
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.input["Bucket"]).toBe(BUCKET);
+    expect(String(listed[0]?.input["Prefix"])).toMatch(/\/$/);
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]?.input["Delete"]).toEqual({
+      Objects: [{ Key: "a/1" }, { Key: "a/2" }],
+      Quiet: true,
+    });
+    expect(query).toHaveBeenCalledWith("listAccountSandboxReservations", {
+      accountId: "acct_test",
+      cursor: null,
+    });
+    expect(mutate).not.toHaveBeenCalled();
   });
 
   test("a shared partition cleans nothing", async (): Promise<void> => {

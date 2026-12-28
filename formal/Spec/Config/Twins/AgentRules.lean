@@ -621,29 +621,16 @@ def agentRuntimeRefs : Schema :=
      ("sandboxes", .optional nonEmptyStrings)]
     none
 
-/-- `\p{Cc}`: a control character. -/
-def isControlChar (c : Char) : Bool :=
-  c.toNat < 0x20 || (0x7F ≤ c.toNat && c.toNat ≤ 0x9F)
-
-/-- `resourceName`: a non-empty string whose trimmed text holds no control character. -/
-def resourceName : Schema :=
-  .check nonEmptyString fun value =>
-    match value with
-    | .str s =>
-      if (trim s).toList.any isControlChar then fail [] "must not contain control characters"
-      else .ok (some value)
-    | _ => .ok (some value)
-
 /-- `resourceCreateInput`. -/
 def resourceCreateInput : Schema :=
   .object false
-    [("name", resourceName), ("description", optionalString), ("config", .optional .unknown)]
+    [("name", nonEmptyString), ("description", optionalString), ("config", .optional .unknown)]
     (some "Request body must be an object")
 
 /-- `UPDATE_AGENT_INPUT`. -/
 def updateAgentInput : Schema :=
   .object false
-    [("name", .optional resourceName),
+    [("name", .optional nonEmptyString),
      ("description", .optional (.nullable (.string none))),
      ("config", .optional .unknown),
      ("status", .optional (.enum ["active", "disabled"] none))]

@@ -22,6 +22,9 @@ if (RUNTIME_EGRESS_IPS_RAW && RUNTIME_EGRESS_IPS.length === 0) {
   throw new Error("RUNTIME_EGRESS_IPS is set but lists no IP address");
 }
 
+// The file server's public IPv6 address. Unset = no way to it from closed MicroVM sandboxes.
+// Unsetting it later deletes that network, so first take its connector away from core.
+const FILE_SYSTEM_MOUNT_IPV6 = publicIpv6Env("FILE_SYSTEM_MOUNT_IPV6");
 const FILE_SYSTEM_MOUNT_PORT = 7070;
 
 // A new role's trust policy is not assumable at once: the connector create failed 8s after it.
@@ -110,6 +113,30 @@ function parseBooleanEnv(name: string, defaultValue: boolean): boolean {
   }
 
   throw new Error(`${name} must be a boolean-like value`);
+}
+
+// In the one spelling AWS reads back, or every refresh would show the rules as changed.
+function publicIpv6Env(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    return undefined;
+  }
+
+  const url = `http://[${value}]`;
+  const valid = /^[0-9a-f:]+$/i.test(value) && URL.canParse(url);
+  const address = valid ? new URL(url).hostname.slice(1, -1) : "";
+  if (!/^[23][0-9a-f]{3}:/.test(address)) {
+    throw new Error(`${name} must be one public IPv6 address`);
+  }
+
+  return address;
+}
+
+// The `index`th /64 of the /56 that AWS gives a VPC.
+function ipv6Subnet(vpcRange: string, index: number): string {
+  const [a, b, c = "0", d = "0"] = vpcRange.replace("::/56", "").split(":");
+
+  return `${a}:${b}:${c}:${(parseInt(d, 16) + index).toString(16)}::/64`;
 }
 
 // wrangler, since the Cloudflare provider declares no Worker Loader binding or Container image.
@@ -331,15 +358,14 @@ function createMicrovmConnector(
 
 // The network of a closed MicroVM sandbox with a workspace. Two ways out: the file server's mount
 // port, and the snapshot folder. Not sst.aws.Vpc, which always adds an internet gateway.
-async function createFileSystemNetwork(
+function createFileSystemNetwork(
   aws: typeof import("@pulumi/aws"),
   command: typeof import("@pulumi/command"),
   stage: string,
   region: string,
   mountAddress: string,
   snapshotObjectsArn: string,
-): Promise<$util.Output<string>> {
-  const { ipv6Subnet } = await import("./sst.ipv6");
+): $util.Output<string> {
   const id = "SandboxFileSystem";
   const mountCidr = `${mountAddress}/128`;
   const vpc = new aws.ec2.Vpc(`${id}Vpc`, {
@@ -486,14 +512,10 @@ export default $config({
   run: async function () {
     const aws = await import("@pulumi/aws");
     const command = await import("@pulumi/command");
-    const { publicIpv6Env } = await import("./sst.ipv6");
     const stage = $app.stage;
     const region = awsRegion();
     const isProduction = isProductionStage(stage);
     const enableMicrovmPrereqs = microvmPrereqsEnabled(region);
-    // The file server's public IPv6 address. Unset = no way to it from closed MicroVM sandboxes.
-    // Unsetting it later deletes that network, so first take its connector away from core.
-    const fileSystemMountIpv6 = publicIpv6Env("FILE_SYSTEM_MOUNT_IPV6");
     const useConvexStorage = Boolean(CONVEX_URL && CONVEX_DEPLOY_KEY);
     if (!useConvexStorage) {
       throw new Error(
@@ -776,14 +798,13 @@ export default $config({
       });
     }
 
-    // Deliberately NAT-less: deny-all / restricted sandboxes reach only the managed bucket, over
-    // the free gateway endpoint, and not the file server. A NAT costs per AZ and gives back the
-    // internet.
+    // Deliberately NAT-less: deny-all / restricted sandboxes keep only the workspace S3 mount,
+    // over the free gateway endpoint. A NAT costs per AZ and gives back the internet they remove.
     const sandboxNetwork = enableMicrovmPrereqs
       ? new sst.aws.Vpc("SandboxNetwork", { az: 2 })
       : null;
 
-    // Managed bucket only.
+    // Managed bucket only: a deny-all sandbox on a bring-your-own bucket cannot reach its mount.
     if (sandboxNetwork) {
       new aws.ec2.VpcEndpoint("SandboxS3Endpoint", {
         vpcId: sandboxNetwork.id,
@@ -839,22 +860,16 @@ export default $config({
         : undefined;
 
     const fileSystemConnectorArn =
-      enableMicrovmPrereqs && fileSystemMountIpv6
-        ? await createFileSystemNetwork(
+      enableMicrovmPrereqs && FILE_SYSTEM_MOUNT_IPV6
+        ? createFileSystemNetwork(
             aws,
             command,
             stage,
             region,
-            fileSystemMountIpv6,
+            FILE_SYSTEM_MOUNT_IPV6,
             `${filesystemBucketArn}/sandbox-snapshots/*`,
           )
         : undefined;
-    // No error: every production stage gets the variable, this region's too.
-    if (fileSystemMountIpv6 && !enableMicrovmPrereqs) {
-      console.warn(
-        `FILE_SYSTEM_MOUNT_IPV6 is ignored: ${region} has no MicroVM sandboxes, so no network to the file server either.`,
-      );
-    }
 
     const coreRuntimeUser = new aws.iam.User("CoreRuntimeUser", {
       name: resourceName("core-runtime", stage, region),
@@ -1266,15 +1281,7 @@ export default $config({
             stage,
             region,
             "worker",
-            [
-              "apps/cloudflare-sandbox/src/bearer.ts",
-              "bun.lock",
-              "packages/convex/model/accountSecrets.ts",
-              "packages/convex/model/apiError.ts",
-              "packages/convex/model/fileSystem.ts",
-              "packages/convex/model/clientError.ts",
-              "packages/convex/model/httpJson.ts",
-            ],
+            ["apps/cloudflare-sandbox/src/bearer.ts", "bun.lock"],
           ),
         }
       : undefined;

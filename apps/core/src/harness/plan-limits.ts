@@ -1,4 +1,3 @@
-import type { FileSystemDiskLimits } from "@broods/convex/model/fileSystem";
 import { rateLimitHeaders } from "@broods/convex/model/httpJson";
 import {
   BUDGET_EXHAUSTED,
@@ -6,7 +5,6 @@ import {
   capsReached,
   PLAN_LIMIT_EXCEEDED,
   PLAN_LIMITS,
-  workspaceDiskCaps,
 } from "@broods/convex/model/planLimits";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import { errorResponse } from "../shared/http.ts";
@@ -121,13 +119,6 @@ export async function assertSandboxBudget(accountId: string): Promise<void> {
   ) {
     throw new BudgetExhaustedError(budgetRefusal(status).message);
   }
-}
-
-/** `workspaceDiskCaps` for the account's plan as it is now. */
-export async function workspaceDiskLimits(
-  accountId: string | undefined,
-): Promise<FileSystemDiskLimits | undefined> {
-  return workspaceDiskCaps(accountId ? await budgetFor(accountId) : null);
 }
 
 // 402, not 429 or 403, for a budget: waiting a minute will not help and the key is fine.

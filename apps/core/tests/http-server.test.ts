@@ -1,11 +1,10 @@
-import { afterEach, describe, expect, it, jest, spyOn } from "bun:test";
+import { describe, expect, it, jest } from "bun:test";
 import type { CoreRequest, RequestContext } from "../src/shared/http.ts";
 import { drainInFlight, waitUntil } from "../src/shared/in-flight.ts";
 import {
   createRoute,
   routesToAccountManage,
   toCoreRequest,
-  warnHalfClosedNetwork,
   type CoreRouteHandlers,
 } from "../src/server.ts";
 
@@ -146,44 +145,6 @@ describe("waitUntil drain", () => {
   });
 });
 
-describe("warnHalfClosedNetwork", () => {
-  const CONNECTOR = "MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN";
-  const ADDRESS = "FILE_SYSTEM_CLOSED_MOUNT_ADDRESS";
-  const before = new Map(
-    [CONNECTOR, ADDRESS].map((name) => [name, process.env[name]]),
-  );
-
-  afterEach((): void => {
-    for (const [name, value] of before)
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-  });
-
-  it.each([
-    [[CONNECTOR], [ADDRESS]],
-    [[ADDRESS], [CONNECTOR]],
-    [[], []],
-    [[CONNECTOR, ADDRESS], []],
-  ])("with %j set it names %j as missing", (set, missing): void => {
-    for (const name of [CONNECTOR, ADDRESS]) delete process.env[name];
-    for (const name of set) process.env[name] = "set";
-    const written = spyOn(process.stdout, "write").mockImplementation(
-      (): boolean => true,
-    );
-    try {
-      warnHalfClosedNetwork();
-
-      expect(
-        written.mock.calls.map(
-          ([line]) => (JSON.parse(String(line)) as { missing: string }).missing,
-        ),
-      ).toEqual(missing);
-    } finally {
-      written.mockRestore();
-    }
-  });
-});
-
 describe("createRoute", () => {
   const REQUEST_BUDGET_MS = 60_000;
   const SIGNED_IN = "Bearer known";
@@ -202,25 +163,10 @@ describe("createRoute", () => {
 
           return new Response("account");
         },
-        handleFileSystemFilesRequest: async (request) => {
-          calls.push(`file-system ${await request.text()}`);
-
-          return new Response("file-system");
-        },
         handleMediaRequest: async () => {
           calls.push("media");
 
           return new Response("media");
-        },
-        handleMountTokensRequest: async () => {
-          calls.push("mount-tokens");
-
-          return new Response("mount-tokens");
-        },
-        handleWorkspaceFilesRequest: async (request) => {
-          calls.push(`files ${await request.text()}`);
-
-          return new Response("files");
         },
         harnessHandler: async (_request, ctx) => {
           calls.push("harness");
@@ -231,10 +177,7 @@ describe("createRoute", () => {
         isSignedIn: async (request) =>
           request.headers.authorization === SIGNED_IN,
         readiness: async () => ({ convex: "ok" }),
-        routesToFileSystemFiles: () => false,
         routesToMedia: () => false,
-        routesToMountTokens: () => false,
-        routesToWorkspaceFiles: () => false,
         ...overrides,
       },
       REQUEST_BUDGET_MS,
@@ -265,68 +208,6 @@ describe("createRoute", () => {
       status: "degraded",
     });
     expect(calls).toEqual([]);
-  });
-
-  it("hands a file server call its unread body", async () => {
-    const { route, calls } = routeWith({ routesToFileSystemFiles: () => true });
-
-    await route(
-      new Request("http://core/v1/file-system/v1/disks/d/file?path=a", {
-        method: "PUT",
-        body: "bytes",
-      }),
-      undefined,
-    );
-
-    expect(calls).toEqual(["file-system bytes"]);
-  });
-
-  it("hands a workspace file call its unread body, and refuses a buffered body past 10 MiB", async () => {
-    const { route, calls } = routeWith({
-      routesToWorkspaceFiles: (path) => path.endsWith("/file"),
-    });
-
-    await route(
-      new Request("http://core/v1/workspaces/w/file?path=a", {
-        method: "PUT",
-        body: "bytes",
-      }),
-      undefined,
-    );
-    const large = await route(
-      new Request("http://core/v1/runs", {
-        method: "POST",
-        body: new Uint8Array(10 * 1024 * 1024 + 1),
-      }),
-      undefined,
-    );
-
-    expect(calls).toEqual(["files bytes"]);
-    expect(large.status).toBe(413);
-  });
-
-  it("reads a mount-token body under the same cap as every buffered one", async () => {
-    const bodies: string[] = [];
-    const { route } = routeWith({
-      routesToMountTokens: () => true,
-      handleMountTokensRequest: async (_request, body): Promise<Response> => {
-        bodies.push(body);
-
-        return new Response("mount-tokens");
-      },
-    });
-    const post = (body: Uint8Array | string): Promise<Response> =>
-      route(
-        new Request("http://core/v1/workspaces/w/mount-tokens", {
-          method: "POST",
-          body: body,
-        }),
-        undefined,
-      );
-
-    expect((await post("{}")).status).toBe(200);
-    expect((await post(new Uint8Array(10 * 1024 * 1024 + 1))).status).toBe(413);
-    expect(bodies).toEqual(["{}"]);
   });
 
   it("sends a media path to the media handler", async () => {
@@ -543,28 +424,24 @@ describe("createRoute", () => {
           return await new Promise<boolean>(() => {});
         },
       });
-      // Together past the budget of callers without a login, which must not turn a 408 into a 503.
-      const responses = Array.from({ length: 4 }, () =>
-        route(
-          new Request("http://127.0.0.1/v1/runs", {
-            method: "POST",
-            headers: { authorization: SIGNED_IN },
-            body: new ReadableStream<Uint8Array>({
-              start: function (controller): void {
-                controller.enqueue(new Uint8Array(9 * 1024 * 1024));
-              },
-            }),
+      const response = route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          headers: { authorization: SIGNED_IN },
+          // Past the budget of callers without a login, which must not turn the 408 into a 503.
+          body: new ReadableStream<Uint8Array>({
+            start: function (controller): void {
+              controller.enqueue(new Uint8Array(33 * 1024 * 1024));
+            },
           }),
-          undefined,
-        ),
+        }),
+        undefined,
       );
       for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
-      expect(checks).toEqual(Array(4).fill("/v1/runs"));
+      expect(checks).toEqual(["/v1/runs"]);
       jest.advanceTimersByTime(60_000);
 
-      expect(
-        (await Promise.all(responses)).map(({ status }) => status),
-      ).toEqual([408, 408, 408, 408]);
+      expect((await response).status).toBe(408);
       expect(calls).toEqual([]);
     } finally {
       jest.useRealTimers();

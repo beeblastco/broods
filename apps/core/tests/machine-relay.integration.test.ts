@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,12 +48,10 @@ const ECHO_SERVER = join(
 const servers: Bun.Server<unknown>[] = [];
 const controllers: AbortController[] = [];
 
-// A connected socket still looks up its login while it closes, so the storage stays until the end.
-afterAll((): void => resetStorageForTests());
-
 afterEach(async (): Promise<void> => {
   for (const controller of controllers.splice(0)) controller.abort();
   for (const server of servers.splice(0)) await server.stop(true);
+  resetStorageForTests();
 });
 
 test("the CLI daemon runs bash on this machine through the gateway relay", async () => {

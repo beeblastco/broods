@@ -457,11 +457,7 @@ async function wireAgentWorkspaces(
     );
     if (!normalized) continue;
     const row = await sync.ctx.db.get(normalized);
-    if (
-      !row ||
-      row.deletedAt !== undefined ||
-      !(await adoptResourceRow(sync, row, options.agent.accountId))
-    )
+    if (!row || !(await adoptResourceRow(sync, row, options.agent.accountId)))
       continue;
     const workspaceNode = upsertWiringNode(
       sync,
