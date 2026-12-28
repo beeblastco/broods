@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import {
   chargesExtraUsage,
+  EXTRA_USAGE_EARLY_CHARGE_CENTS,
   extraCents,
   extraQuantities,
   sumCents,
@@ -34,17 +35,30 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-test("the prices past the included amounts are the ones the owner set", async () => {
+test("the included amounts and the prices past them are the ones the owner set", async () => {
   const { EXTRA_USAGE_RATES_EUR } = await vi.importActual<
     typeof import("../model/extraUsageRates")
   >("../model/extraUsageRates");
 
-  expect(EXTRA_USAGE_RATES_EUR).toEqual({
-    sandboxHours: 0.2,
-    hostedMcpHours: 0.1,
-    storageGb: 0.05,
-    egressGb: 0.1,
+  expect(PLAN_LIMITS.free.caps).toEqual({
+    sandboxHours: 9,
+    hostedMcpHours: 16,
+    storageGb: 10,
+    egressGb: 15,
   });
+  expect(PRO).toEqual({
+    sandboxHours: 50,
+    hostedMcpHours: 40,
+    storageGb: 250,
+    egressGb: 40,
+  });
+  expect(EXTRA_USAGE_RATES_EUR).toEqual({
+    sandboxHours: 0.1,
+    hostedMcpHours: 0.05,
+    storageGb: 0.05,
+    egressGb: 0.06,
+  });
+  expect(EXTRA_USAGE_EARLY_CHARGE_CENTS).toBe(2_500);
 });
 
 test("usage inside the included amounts is never extra", () => {

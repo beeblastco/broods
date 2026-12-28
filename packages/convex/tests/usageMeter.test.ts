@@ -763,7 +763,10 @@ describe("budget", () => {
 
     expect(free.usage).toMatchObject({ usedPercent: 100, level: "exhausted" });
     expect(free.budget?.shares.storageGb).toBe(100);
-    expect(pro.usage).toMatchObject({ usedPercent: 20, level: "ok" });
+    expect(pro.usage).toMatchObject({
+      usedPercent: (10 / PLAN_LIMITS.pro.caps.storageGb) * 100,
+      level: "ok",
+    });
   });
 
   test("reaches the dashboard as amounts and percentages with no euro figures", async () => {
