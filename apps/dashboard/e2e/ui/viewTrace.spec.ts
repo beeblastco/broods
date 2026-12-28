@@ -155,13 +155,21 @@ for (const isPicked of [false, true]) {
   });
 }
 
-test("j steps on from an open run that is no longer drawn", async ({
+test("j steps on from an open run that is no longer drawn, through its subagents", async ({
   page,
 }) => {
+  const subagents = [501, 502].map((task): ObservabilitySpanRow => ({
+    ...spanRow(task, NOW_MS - 70 * 60_000 + task),
+    kind: "subtask",
+    attributes: { "parent.trace_id": traceId(70) },
+  }));
   await answerObservabilitySocket(page, {
-    traces: Array.from({ length: 80 }, (_, index) =>
-      spanRow(index + 1, NOW_MS - (index + 1) * 60_000),
-    ),
+    traces: [
+      ...Array.from({ length: 80 }, (_, index) =>
+        spanRow(index + 1, NOW_MS - (index + 1) * 60_000),
+      ),
+      ...subagents,
+    ],
   });
   await page.goto("/ui-gallery?tab=tracing&range=30d");
   const list = page.locator("[data-scroll-pane]").first();
@@ -174,13 +182,15 @@ test("j steps on from an open run that is no longer drawn", async ({
   }).toPass();
   await open.click();
   await expect(open).toHaveAttribute("aria-current", "true");
-  await list.evaluate((pane) => pane.scrollTo(0, 0));
-  await expect(rows).toHaveCount(50);
 
-  await page.keyboard.press("j");
-  const next = page.locator(`#task-${traceId(71)}`);
-  await expect(next).toHaveAttribute("aria-current", "true");
-  await expect(next).toBeInViewport();
+  for (const task of [501, 502, 71]) {
+    await list.evaluate((pane) => pane.scrollTo(0, 0));
+    await expect(rows).toHaveCount(50);
+    await page.keyboard.press("j");
+    const next = page.locator(`#task-${traceId(task)}`);
+    await expect(next).toHaveAttribute("aria-current", "true");
+    await expect(next).toBeInViewport();
+  }
 });
 
 test("refreshing during a lookup by id asks for the trace again", async ({

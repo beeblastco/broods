@@ -960,16 +960,7 @@ export function TracingPanel({
     }
   }, [selectedGroup, selectedTaskKey, openings, selectedKey, toggled, reveal]);
   const listRows = useMemo<ListRow[]>(
-    () =>
-      visibleGroups.flatMap((group): ListRow[] => [
-        { group: group, parent: null },
-        ...(isStackOpen(group, selectedGroup, stackChoices)
-          ? group.subagents.map((subagent): ListRow => ({
-              group: subagent,
-              parent: group,
-            }))
-          : []),
-      ]),
+    () => stackedRows(visibleGroups, selectedGroup, stackChoices),
     [visibleGroups, selectedGroup, stackChoices],
   );
   // The open task too, also when newer ones pushed it out of the drawn rows.
@@ -1145,39 +1136,35 @@ export function TracingPanel({
       ) {
         return;
       }
-      const step = event.key === "j" ? 1 : -1;
-      const isOpen = (group: SpanGroup): boolean =>
-        selectedGroup !== null &&
-        (group === selectedGroup || group.subagents.includes(selectedGroup));
-      const listed = listRows.findIndex((row) => row.group === selectedGroup);
-      const index =
-        listed !== -1 ? listed : listRows.findIndex((row) => isOpen(row.group));
-      const nextIndex = index + step;
-      // The next task may not be drawn, and neither may the open one.
-      let undrawn = -1;
-      if (index === -1) {
-        const at = groups.findIndex(isOpen);
-        if (at !== -1)
-          undrawn = Math.min(groups.length - 1, Math.max(0, at + step));
-      } else if (nextIndex < 0) undrawn = visibleFrom - 1;
-      else if (nextIndex >= listRows.length) undrawn = visibleTo;
       event.preventDefault();
-      if (groups[undrawn]) show(undrawn);
+      const rows = stackedRows(groups, selectedGroup, stackChoices);
+      // The last match: an open stack lists the subagent itself after its task.
+      const at = rows.findLastIndex(
+        ({ group }) =>
+          selectedGroup !== null &&
+          (group === selectedGroup || group.subagents.includes(selectedGroup)),
+      );
       const next =
-        groups[undrawn] ??
-        listRows[Math.min(listRows.length - 1, Math.max(0, nextIndex))]?.group;
+        at === -1
+          ? listRows[0]
+          : (rows[at + (event.key === "j" ? 1 : -1)] ?? rows[at]);
       if (!next) return;
-      pickTask(next.root);
+      const index = groups.indexOf(next.parent ?? next.group);
+      show(index);
+      // A row that lands before the scroll below must not push it out again.
+      show(index + PAGE_SIZE);
+      const { root } = next.group;
+      pickTask(root);
       requestAnimationFrame(() =>
         document
-          .getElementById(`task-${next.root.traceId}`)
+          .getElementById(`task-${root.traceId}`)
           ?.scrollIntoView(SCROLL_NEAREST),
       );
     }
     window.addEventListener("keydown", onKeyDown);
 
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [groups, listRows, selectedGroup, visibleFrom, visibleTo, show, pickTask]);
+  }, [groups, listRows, selectedGroup, stackChoices, show, pickTask]);
 
   const toggle = (key: string): void => {
     setToggled((current) => flipped(current, key));
@@ -2085,6 +2072,23 @@ function spanTokens(span: ObservabilitySpanRow): number | undefined {
     numericAttribute(span, "usage.total_tokens") ??
     numericAttribute(span, "model.total_tokens")
   );
+}
+
+/** Each task, followed by its subagents while its stack is open. */
+function stackedRows(
+  groups: readonly SpanGroup[],
+  selected: SpanGroup | null,
+  choices: ReadonlyMap<string, boolean>,
+): ListRow[] {
+  return groups.flatMap((group): ListRow[] => [
+    { group: group, parent: null },
+    ...(isStackOpen(group, selected, choices)
+      ? group.subagents.map((subagent): ListRow => ({
+          group: subagent,
+          parent: group,
+        }))
+      : []),
+  ]);
 }
 
 // Null with no `status:` token (the All tab); undefined when tokens disagree or name an

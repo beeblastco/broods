@@ -87,7 +87,6 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
     const isInside = (target: EventTarget | null): boolean =>
       target instanceof Node && box !== null && box.contains(target);
     const onScroll = (): void => {
-      if (box?.scrollTop === 0) toTopUntil.current = 0;
       // The layout effect's own scroll is noted already, with what is still to be made up.
       if (box?.scrollTop !== held.current?.scrollTop) hold();
     };
@@ -154,6 +153,8 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
       const after = held.current;
       if (after && after.row === before?.row && Math.abs(short) < 1)
         after.top -= short;
+      // Not when the scroll gets there: only this commit draws the rows hidden above.
+      if (box?.scrollTop === 0) toTopUntil.current = 0;
     },
     [hold, isGoingToTop, openKey],
   );
