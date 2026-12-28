@@ -27,16 +27,17 @@ flowchart TB
   GW ---|"/v1/machines/ws"| DAEMON["machine: broods machine daemon"]
   REG -->|"POST :endpoint/exec"| CUSTOM["custom: account server"]
 
-  MVM -->|"mount-s3"| S3[("workspace bucket")]
-  WD -->|"mount-s3"| S3
-  DAY -->|"mount-s3"| S3
+  WD -->|"file-system mount"| FS[("The file server")]
+  DAY -->|"file-system mount"| FS
+  VER -->|"file-system mount"| FS
+  DAEMON -->|"file-system mount"| FS
 
   MVM -.->|"guest stdout, stderr"| CW["CloudWatch<br/>/broods/:stage/microvms"]
   CW -.->|"subscription filter"| FWD["apps/lambda<br/>sandbox-log-forwarder.mjs"]
   FWD -.->|"OTLP"| COL["OTLP collector"] -.-> LOKI[("Loki")]
 ```
 
-- `lambda` is the provider string for the AWS Lambda MicroVM backend. Its guest image is the Rust server in the sibling repo `../lambda-sanbdox`.
+- `lambda` is the provider string for the AWS Lambda MicroVM backend. Its guest image is the Rust server in the `lambda-sandbox` submodule (`beeblastco/lambda-sanbdox`).
 - Only MicroVM guest logs take the CloudWatch path. The forwarder labels a line by tenant only when core signed its stream name, see [observability](observability.md#sandbox-output).
 
 ## Executor model
@@ -75,17 +76,17 @@ flowchart TD
 
 ### Capability matrix
 
-| Provider     | Executor                 | Workspace mount                     | Persistent                         | Suspend, resume | Snapshot | Background jobs                    |
-| ------------ | ------------------------ | ----------------------------------- | ---------------------------------- | --------------- | -------- | ---------------------------------- |
-| `lambda`     | `microvm-executor.ts`    | `mount-s3` in the `/run` hook       | idle suspend, 8 h max              | yes             | yes      | yes, logs and stop                 |
-| `sandbox`    | `workdir-executor.ts`    | `mount-s3` per run                  | native pause, resume, standby      | yes             | yes      | yes, logs and stop                 |
-| `daytona`    | `daytona-executor.ts`    | `mount-s3` with `mountAwsS3Buckets` | native idle stop                   | no              | yes      | yes, logs and stop                 |
-| `e2b`        | `e2b-executor.ts`        | rejected                            | native pause on timeout            | no              | yes      | launch and callback, no logs, stop |
-| `vercel`     | `vercel-executor.ts`     | `mount-s3` per run                  | named sandbox                      | no              | yes      | yes, logs and stop                 |
-| `cloudflare` | `cloudflare-executor.ts` | rejected                            | same Container while warm, no disk | no              | no       | no                                 |
-| `worker`     | `worker-executor.ts`     | rejected                            | files stored in R2 between calls   | no              | no       | no                                 |
-| `machine`    | `machine-executor.ts`    | rejected                            | no                                 | no              | no       | no                                 |
-| `custom`     | `http-executor.ts`       | rejected                            | no                                 | no              | no       | no                                 |
+| Provider     | Executor                 | Workspace mount                                | Persistent                         | Suspend, resume | Snapshot | Background jobs                    |
+| ------------ | ------------------------ | ---------------------------------------------- | ---------------------------------- | --------------- | -------- | ---------------------------------- |
+| `lambda`     | `microvm-executor.ts`    | `file-system mount` in the image's `/run` hook | idle suspend, 8 h max              | yes             | yes      | yes, logs and stop                 |
+| `sandbox`    | `workdir-executor.ts`    | `file-system mount`, a setup exec per run      | native pause, resume, standby      | yes             | yes      | yes, logs and stop                 |
+| `daytona`    | `daytona-executor.ts`    | `file-system mount`, a setup command per run   | native idle stop                   | no              | yes      | yes, logs and stop                 |
+| `e2b`        | `e2b-executor.ts`        | rejected                                       | native pause on timeout            | no              | yes      | launch and callback, no logs, stop |
+| `vercel`     | `vercel-executor.ts`     | `file-system mount`, a setup command per run   | named sandbox                      | no              | yes      | yes, logs and stop                 |
+| `cloudflare` | `cloudflare-executor.ts` | rejected                                       | same Container while warm, no disk | no              | no       | no                                 |
+| `worker`     | `worker-executor.ts`     | file API through core, per command             | files stored in R2 between calls   | no              | no       | no                                 |
+| `machine`    | `machine-executor.ts`    | `file-system mount`, a setup exec per command  | no                                 | no              | no       | no                                 |
+| `custom`     | `http-executor.ts`       | rejected                                       | no                                 | no              | no       | no                                 |
 
 The detached workspace job needs a persistent workspace sandbox. E2B instead runs `background: true` natively on a persistent sandbox, with a completion callback but no logs or stop.
 
@@ -123,7 +124,7 @@ sequenceDiagram
 
 ## Reservations
 
-A `persistent: true` config reserves one machine per key. Keys are hashed and account-scoped in `src/shared/workspaces.ts`, so no key an author writes can name another account's machine. Every key names its sandbox config: one machine never serves two configs, which may differ in network, image or credentials. A workspace's key is `<namespace>@<sandboxConfigId>` (`configScopedKey`), on a `worker` the bare namespace, because there the reservation is the `disk` workspace itself, and `keyNamespace` reads the namespace back for the mount folder and the job markers, so paths do not depend on the config.
+A `persistent: true` config reserves one machine per key. Keys are hashed and account-scoped in `src/shared/workspaces.ts`, so no key an author writes can name another account's machine. Every key names its sandbox config: one machine never serves two configs, which may differ in network, image or credentials. A workspace's key is `<namespace>@<sandboxConfigId>` (`configScopedKey`), and `keyNamespace` reads the namespace back for the mount folder, the job markers and the file system disk, so paths do not depend on the config.
 
 ```mermaid
 flowchart TD
@@ -244,7 +245,7 @@ stateDiagram-v2
 
 ## Lifecycle actions and terminal
 
-The dashboard and the account API call `POST /v1/sandboxes/:id/:action` in `src/accounts/handler.ts`, with action `suspend`, `resume`, `terminate`, `snapshot`, `refresh`, `exec` or `terminal`. Each writes a `sandboxAuditEvents` row naming the actor. Only the config plane, on the service token, may name the dashboard user it acts for in the body's `actor`; any other caller is recorded as its own credential, `service`, with the role id for a scoped key or role session and the user's auth id for a `broods login`. `exec` takes at most 20,000 characters; the dashboard calls it with a 30 s timeout and 64 KiB output. It names only the reservation key, so it cannot mount a workspace and never makes the sandbox of one: once that sandbox ended, or a Vercel session resumed without its mount, it answers `409` and the agent's next use starts the sandbox with its workspace (`assertNamesWorkspace` in `harness/sandbox/utils.ts`).
+The dashboard and the account API call `POST /v1/sandboxes/:id/:action` in `src/accounts/handler.ts`, with action `suspend`, `resume`, `terminate`, `snapshot`, `refresh`, `exec` or `terminal`. Each writes a `sandboxAuditEvents` row naming the actor. Only the config plane, on the service token, may name the dashboard user it acts for in the body's `actor`; any other caller is recorded as its own credential, `service`, with the role id for a scoped key or role session and the user's auth id for a `broods login`. `exec` takes at most 20,000 characters; the dashboard calls it with a 30 s timeout and 64 KiB output. It never makes the sandbox of a workspace: once that sandbox ended it answers `409` until the agent's next use starts one with the workspace mounted (`assertNamesWorkspace` in `harness/sandbox/utils.ts`). A `worker` sandbox has its workspace only while a command of its agent runs, so for one with a workspace `exec` always answers `409`.
 
 `terminal` opens a real TTY on `sandbox`, `lambda` and `cloudflare`. Other providers answer it as unsupported and the dashboard keeps the bounded `exec` runner.
 
@@ -349,7 +350,7 @@ stateDiagram-v2
 
 ## Lambda MicroVM
 
-Each reserved key runs in one AWS Lambda MicroVM, a Firecracker VM booting the `lambda-sandbox` image from `../lambda-sanbdox` as a long-lived HTTP server with `bash`, `python3`, Node 22, `uv` and `ripgrep`.
+Each reserved key runs in one AWS Lambda MicroVM, a Firecracker VM booting the `lambda-sandbox` image from the `lambda-sandbox` submodule as a long-lived HTTP server with `bash`, `python3`, Node 22, `uv` and `ripgrep`.
 
 ```mermaid
 flowchart LR
@@ -357,7 +358,7 @@ flowchart LR
   CP -->|"microvmId, endpoint"| Core
   Core -->|"CreateMicrovmAuthToken"| CP
   Core -->|"POST /exec<br/>X-aws-proxy-auth, port 8080"| VM["guest<br/>lambda-sandbox server"]
-  VM -->|"/run hook: mount-s3"| S3[("workspace bucket")]
+  VM -->|"/run hook: file-system mount"| B[("File system disk")]
   VM -.->|"suspend, resume"| Snap["Firecracker snapshot"]
 ```
 
@@ -384,44 +385,42 @@ stateDiagram-v2
 
 The image serves hooks on port 9000 under `/aws/lambda-microvms/runtime/v1/:hook`. They are internal to the image, not account config.
 
-| Hook                  | When            | Image does                                         |
-| --------------------- | --------------- | -------------------------------------------------- |
-| `/ready`, `/validate` | image build     | return 200                                         |
-| `/run`                | each VM start   | `mount-s3` the workspace from the `runHookPayload` |
-| `/resume`             | resume          | reconnect and refresh                              |
-| `/suspend`            | before snapshot | `sync(2)`                                          |
-| `/terminate`          | teardown        | unmount and final `sync`                           |
+| Hook                  | When            | Image does                                               |
+| --------------------- | --------------- | -------------------------------------------------------- |
+| `/ready`, `/validate` | image build     | return 200                                               |
+| `/run`                | each VM start   | `file-system mount` the disk from the `runHookPayload`   |
+| `/resume`             | resume          | nothing: the mount reconnects on its own                 |
+| `/suspend`            | before snapshot | make the disk durable on the file system, then `sync(2)` |
+| `/terminate`          | teardown        | make it durable, unmount, final `sync`                   |
 
 ```mermaid
 sequenceDiagram
   participant E as microvm-executor
-  participant STS as STS
   participant CP as MicroVM control plane
   participant VM as guest
-  participant S3 as workspace bucket
+  participant B as File server
 
-  E->>STS: resolveS3Mount, AssumeRole scoped to bucket/prefix, 1 h
-  E->>CP: RunMicrovm with runHookPayload
+  E->>E: fileSystemMountTarget: disk ready, 24 h token
+  E->>CP: RunMicrovm with runHookPayload {namespace, root, fileSystem}
   CP->>VM: /run hook
-  VM->>S3: mount-s3 the prefix
+  VM->>B: file-system session up, token in its env only
   E->>VM: check the mount, up to 30 s
   Note over E,VM: a failed check releases the reservation
-  loop later calls, at most every 30 min, never while idle
-    E->>STS: fresh scoped credentials
-    E->>VM: POST /workspace/credentials
+  loop later calls, at most every 12 h, never while idle
+    E->>VM: POST /workspace/token {token}
+    VM->>VM: file-system session up, no remount
   end
-  VM->>S3: mountpoint-s3 re-reads the credentials
 ```
 
-The harness's own credentials never enter the VM. Stateless runs skip the mount and work in `/tmp`. Mountpoint for S3 was chosen over S3 Files because it works on every network mode without a NAT gateway and is the same path workdir and Daytona use.
+The payload carries `server` (`FILE_SYSTEM_MOUNT_ADDRESS`, or `FILE_SYSTEM_CLOSED_MOUNT_ADDRESS` on the [second closed network](operations.md#a-closed-lambda-network), without `tls://`), `tls`, `disk` and a write token for that one disk; core's file server secrets never enter the VM. The image runs `file-system session up` with it, and again before every command in the workspace: a healthy mount takes the latest token, one that died or lost its place is mounted again. `/workspace/token` hands the image the next token. Every token of one VM names the same session, kept on its reservation, so the live mount never moves to another one. What was lost comes back as `notice` with each answer until core sends its id as `ack` (see [What was lost](#what-was-lost)). When there is no mount to run on the image answers 409 and runs nothing. `workspace_unavailable` means not now: the mount may still hold unsaved writes, so core fails the command and keeps the VM. On `workspace_unmounted` core pushes a fresh token and tries once more, then releases the VM, saving what it can, and runs the command on a new one, whose first result says what was lost. A release posts `/workspace/end`, which stops the running command instead of waiting behind it, also in a VM without a workspace. When the config's image changed, core waits up to 30 s for a running command before it replaces the VM; one that goes on keeps the VM, and a later command replaces it. Stateless runs skip the mount and work in `/tmp`. See [storage](storage.md).
 
 ### Image, snapshots and network
 
 - The image is built by AWS from an S3 zip of a Dockerfile (`create-microvm-image`), a versioned Firecracker snapshot of memory and disk. Core selects it with `MICROVM_IMAGE_IDENTIFIER`, optionally pinned by `MICROVM_IMAGE_VERSION`. `image: "obscura"` boots the `-obscura` variant next to the default. A `snapshot` ARN must be in the same account and region, and a `broods-snapshot-*` one boots only for a sandbox in the account and stage of its `sandboxSnapshots` row (see [Snapshot stage lock](#snapshot-stage-lock)).
 - `apps/core/sst.config.ts` provisions the `MicrovmArtifacts` bucket, the `microvm-build` and `microvm-execution` roles, the `/broods/:stage/microvms` log group with its forwarder subscription, and the NAT-less `SandboxNetwork` VPC with the `microvm-egress` connector. Not in `ap-southeast-1` (`microvmPrereqsEnabled()`).
-- Network: `allow-all` uses default internet egress. `deny-all` and `restricted` attach the shared egress connector, which has no NAT; its S3 gateway endpoint reaches only the managed workspace bucket. Per-account allowlists cannot apply, so `allowDomains` and `allowCidrs` are rejected. Without `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`, `deny-all` fails to launch.
+- Network: `allow-all` uses default internet egress. `deny-all` and `restricted` attach the shared egress connector, which has no NAT; its S3 gateway endpoint reaches only the managed workspace bucket. That connector has no way to the file server. A closed sandbox with a workspace therefore takes the second closed network, when the deployment names one, and dials the file server's address there. Without one the workspace does not mount: core asks for the mount for 30 s (`MOUNT_ASSERT_BUDGET_MS`), ends the VM and fails that command, and the error names the network. The next command starts a new VM and fails the same way. [Operations](operations.md#a-closed-lambda-network) has the two settings. Per-account allowlists cannot apply, so `allowDomains` and `allowCidrs` are rejected. Without `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`, `deny-all` fails to launch.
 
-The second closed network, for closed sandboxes that mount a workspace, exists when the deploy had `FILE_SYSTEM_MOUNT_IPV6`. It has no internet gateway and no NAT. Its route table and its security group each allow one IPv6 address, the security group only on port 7070 (TLS), and its S3 gateway endpoint allows reads and writes in `sandbox-snapshots/` only. AWS does not let a security group filter its name server, so such a sandbox may still look up names. Core does not use this network yet.
+The second closed network, for closed sandboxes that mount a workspace, exists when the deploy had `FILE_SYSTEM_MOUNT_IPV6`, except in `ap-southeast-1`, where the deploy only warns that it ignores the variable. It has no internet gateway and no NAT. Its route table and its security group each allow one IPv6 address, the security group only on port 7070 (TLS), so the file server's mount port must be 7070, and its S3 gateway endpoint allows reads and writes in `sandbox-snapshots/` only. AWS does not let a security group filter its name server, so such a sandbox may still look up names. [Operations](operations.md#a-closed-lambda-network) says when core uses it.
 
 There is no API to promote a running VM into an image, so a snapshot is an image build:
 
@@ -451,11 +450,11 @@ sequenceDiagram
   W->>DB: active or build_failed
 ```
 
-The capture script is `microvm-snapshot.ts`. It skips `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/mnt` and the workspace root, refuses a clock more than 5 minutes off, changes over 4 GiB and a zip over 5 GiB. The tar only adds files, so a file deleted in the VM comes back from the source image.
+The capture script is `microvm-snapshot.ts`. It unmounts nothing: the VM and its workspace go on. It skips `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/mnt`, the workspace root and every `.<name>.file-system` folder, where the file server keeps a token and cache, refuses a clock more than 5 minutes off, changes over 4 GiB and a zip over 5 GiB. The tar only adds files, so a file deleted in the VM comes back from the source image.
 
 ### Isolation levels
 
-A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNamespace` in `src/shared/workspaces.ts`). The full namespace is the S3 prefix and the STS session policy scope and, with the sandbox config, the reservation key, so each level is its own VM, prefix and credentials.
+A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNamespace` in `src/shared/workspaces.ts`). The full namespace names the file system disk (`fileSystemDiskId`) and, with the sandbox config, the reservation, so each level is its own VM, disk and token.
 
 | Level          | Namespace                             | Who shares it                                   |
 | -------------- | ------------------------------------- | ----------------------------------------------- |
@@ -465,7 +464,7 @@ A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNa
 
 - The folders stay under the base prefix, so a workspace purge, the storage meter and teardown by namespace prefix still cover them.
 - `assumeScopedMountCredentials` in `s3-mount.ts` names the session `fp-sandbox-mount-<agentId>` on an `agent` mount and `fp-sandbox-mount-acct-<accountId>` on any other, since those outlive one run. On the platform `sandbox-s3mount` role it also sets `SourceIdentity` and the `broods:account` and `broods:agent` session tags, so CloudTrail ties each S3 call to an account and, on an `agent` mount, an agent. A bring-your-own role gets the session name only.
-- The in-VM mount directory uses the base namespace by design; reservation, endpoint cache and prefix key on the full one, so one VM holds one workspace folder.
+- The in-VM mount directory uses the base namespace by design; reservation, endpoint cache and disk key on the full one, so one VM holds one workspace folder.
 
 ### Security notes
 
@@ -478,7 +477,7 @@ A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNa
 - Sizes are create-time resources with vCPU clamped to 0.5, 1, 2 or 4; explicit `options.cpu`, `memoryMb` and `diskGb` win. The host fills in each part core leaves out from its default (1 vCPU, 2 GB, 8 GB), the size it keeps warm base VMs at; `WORKDIR_DEFAULT_SIZE` in `sandbox-sizes.ts` mirrors that default. The row takes the size workdir reports, on create, at each command and on a harness resume; a background job's check sends none. `options.docker: true` enables docker-in-sandbox, on this provider only.
 - Every command runs as `timeout -k 5 :seconds bash -c ...`, since the workdir API has no exec timeout.
 - Reconnecting to a reserved sandbox (get, then resume when stopped) gives up after 60 s (`RECONNECT_BUDGET_MS`), since the SDK sets no request timeout. The call fails before its command runs. The resume may still finish, and the next call on that sandbox waits for it first, since the host reports it as `resuming`.
-- A self-hosted node needs the `mountpoint-s3` binary in the rootfs, a guest kernel with `CONFIG_FUSE_FS=y` (the prebuilt Firecracker CI kernels up to v1.13 ship without it), and `bash` plus GNU `timeout`. Without them every file tool fails with `mount-s3: not found`.
+- A self-hosted node needs `file-system` and `fusermount3` in the rootfs, a guest kernel with `CONFIG_FUSE_FS=y` (the prebuilt Firecracker CI kernels up to v1.13 ship without it), and `bash` plus GNU `timeout`. Without `file-system` every workspace command fails naming it. The workspace mount is its own exec before the command, with the token in that exec's env only, at the same `/mnt/workspaces/<namespace>` path; the egress allow-list gets the file server host.
 
 ## Daytona, E2B and Vercel
 
@@ -490,10 +489,22 @@ Credentials fall back to deployment env: `DAYTONA_API_KEY`, `DAYTONA_REGION`; `E
 | Max lifetime      | not mapped; the 24 h `timeoutSeconds` stop is re-armed | not mapped                                | checked at acquire, retires and recreates                           |
 | `config.snapshot` | image name or `img_` id; `options.image` is pulled     | `template`                                | `source` snapshot for `snap_`, else image                           |
 | Snapshot verb     | `sandbox.captureImage`, `broods-<uuid>` name           | `Sandbox.createSnapshot`                  | `sandbox.snapshot({ expiration: 0 })`                               |
-| Network           | `networkPolicy`, no domain list beside an S3 mount     | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
+| Network           | `networkPolicy`, domain and CIDR allowlists            | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
 
-- Daytona needs an image with `mount-s3`, built by `bun run daytona:s3-snapshot` (`apps/core/scripts/daytona-s3-snapshot.ts`). It assumes the `sandbox-s3mount` role (`SANDBOX_MOUNT_ROLE_ARN`) for prefix-scoped credentials.
+- Daytona and Vercel mount a workspace in a setup command of their own, with the token in that command's env only. `file-system session up` names the folders root has to make, and only for those core runs `sudo mkdir` and `chown`. Their images need `file-system` and `fusermount3` on the `PATH`, and FUSE.
+- An ephemeral sandbox runs `file-system session down --stop-users` after the command and before it is deleted, also when the command or a hook failed (`inSandbox` in `file-system-session.ts`). A failure fails the run; after a failed command the command's error stays the error and names what may not be saved too.
+- A `flush` or `down` may take 90 s for each mount and 105 s in all, as a safe save on a slow line is no faster than the line (`SAVE_WAIT_SECONDS`). Past that the call says to try again: a sandbox that stays goes on saving, and a release keeps it for up to an hour. A MicroVM ends its mounts itself, and its image gives that 30 s.
+- Releasing a persistent one runs the same command (`deleteSaved` in `release-drain.ts`), and starts a sandbox that its provider stopped for it, as only the mount's own folder on its disk knows whether something was unsent: jobs and servers that use the workspace are stopped, it is saved and unmounted. While a retry could still save something the sandbox, its reservation and its mount session stay: the release fails with 409 `workspace_unsaved`, an audit event names the reason, and the reservation keeps the time (`unsavedSince`) and lapses within a minute, so the next sweep tries again. The delete goes on once nothing could ship any more (the writes are lost, the disk is gone, or the session is revoked), and an hour after the first failure, each with an audit event that says writes were lost. An image without `file-system` has nothing to save, unless a mount left its `.<name>.file-system` folder under the root, and a sandbox without a workspace is not started and is deleted also when it does not answer. A sandbox that does not start counts as one that cannot save yet, one that failed for good as one whose writes are lost. Only an answer of the provider's API makes a sandbox gone (`isSandboxGoneError`), never the text of a command. A run that uses the sandbox meanwhile resets the hour. An account delete and the end of a partitioned conversation delete the files too, so they skip it. A MicroVM's session is revoked only after its terminate.
+- Commands and captures of one sandbox take turns (`inSandbox` and `closeSandbox`). A command is inside from before its token is minted until it, or its job's launch, returned. A snapshot, a pause and a release hold new commands back and wait up to 30 s for those inside: a snapshot or a pause then answers 409, a release stops them. So a snapshot a command takes of its own sandbox is refused. A snapshot also ends every mount and removes its token and cache from the disk (`file-system session down --clear`), and is refused while a job, a server or a terminal uses the workspace. The turns are those of one core pod, and every deploy runs two for a while, so a command of the other pod may mount again during the copy: once the copy is made core ends every token the sandbox got until then (`captureSandbox`), and deletes the copy when the file server does not end them. A mount that lost its token this way keeps what it holds until the next command brings a new one. Files such a mount cached can be in the copy.
+- The state of the sandbox is read after its turn came, so one that a command just started is saved too. A snapshot starts a stopped one first.
+- A reservation keeps the folder its workspace is mounted under (`mountRoot` on `sandboxReservations`), set by the run that brings the workspace. That is the only sign that a sandbox holds one: the keys of both kinds look alike. Everything after it looks there, also when the config's `workspaceRoot` changed or another config's credentials release it.
+- Every command, hook and job of a sandbox that holds a workspace runs through `file-system session exec`, which does not start it when the workspace is not mounted: exit code 125 and `not run: the workspace is not mounted`. That includes the `exec` verb on such a sandbox: right after a restart or a snapshot nothing is mounted until an agent uses it.
+- Daytona's network policy takes IPv4 CIDRs only, so it gets the file server host's IPv4 addresses as `/32`, and a host without one fails the command with a message that says so; Vercel's gets the host as a domain, or an IP as a subnet.
 - Each snapshot verb finishes before it answers, so the row is `active` at once.
+
+### What was lost
+
+A mount can lose unsaved writes: another one wrote while it was cut off, or its process was killed. `file-system session` keeps that as a notice on the sandbox's disk and answers it with every command. `mountWorkspace` puts it on the run's result, and `tellNotice` is the only way to read it: it returns the sentence and remembers its id, which the next command acknowledges. A caller that drops the result, a hook say, leaves the notice for the next one. When a sandbox is deleted with writes it could not save, core owes that to the workspace (`oweNotice`) and the next run on it says so, until core restarts; the audit event stays. Files found in the folder where a workspace belongs are moved beside it, and the notice says where. A release that finds such files deletes them with the sandbox: they count as lost, and the audit event and the notice name them. Every tool a model reads puts it before its answer, as does the `exec` verb.
 
 ## Snapshot stage lock
 
@@ -575,6 +586,8 @@ sequenceDiagram
   participant W as V8 Worker
   participant R2 as R2 sandboxes/:id
   participant I as isolate (just-bash)
+  participant C as core /v1/file-system
+  participant B as File server
 
   E->>W: POST /v1/sandboxes/:id/exec, Bearer key
   W->>W: SHA-256 and timingSafeEqual the header
@@ -583,6 +596,11 @@ sequenceDiagram
   end
   W->>I: LOADER.get(id:network:cpu).exec(script, disk)
   I->>I: restore disk, mkdir cwd, run script
+  opt workspace
+    I->>W: file call over RPC
+    W->>C: the file server file API, Bearer disk token
+    C->>B: same call, admin secret
+  end
   I-->>W: result, disk after the command
   opt persist and the disk changed
     W->>R2: conditional put (an empty object when the disk emptied)
@@ -596,13 +614,15 @@ sequenceDiagram
 | `GET /v1/sandboxes/:id`       | `{ exists }`: whether a stored disk is under the id                                    |
 | `DELETE /v1/sandboxes/:id`    | Drops the stored disk, leaving an empty `released` marker that later calls get 410 for |
 
-- Nothing runs between commands. A persistent sandbox is its stored disk: one gzip of a JSON header and the files' raw bytes, one R2 object per id, restored into a fresh shell on every call. The runtime packs the disk again after the command and answers "unchanged" when nothing differs, so a read-only command stores nothing. An ephemeral call runs on an empty disk and stores nothing. There is no idle, no suspend, no snapshot, no terminal, no workspace mount and no background job.
+- Nothing runs between commands. A persistent sandbox is its stored disk: one gzip of a JSON header and the files' raw bytes, one R2 object per id, restored into a fresh shell on every call. The runtime packs the disk again after the command and answers "unchanged" when nothing differs, so a read-only command stores nothing. An ephemeral call runs on an empty disk and stores nothing. There is no idle, no suspend, no snapshot, no terminal and no background job.
 - Billing follows: each command is metered as it ends (its time on the Worker plus one request), an ephemeral call keeps no instance row, and a reserved sandbox's row reads `suspended` while its disk is stored and bills nothing.
 - The isolate is keyed by sandbox id plus what is fixed at load: its network (`globalOutbound: null` without internet, so `curl` is not even registered) and its CPU limit, `limits.cpuMs` from the call's timeout. That limit is the real guard for a busy command, because inside an isolate the clock moves only while the shell waits; just-bash's own deadline (exit 124) catches a `sleep` or a slow `curl`.
 - The isolate runs with `nodejs_compat` for `node:zlib` (gzip and file sniffing, and the stored disk) and the `Buffer` global; nothing else from Node is in the build. `bun run build` in the workspace writes `.generated/runtime.txt` from `src/runtime.ts`, and the host ships it as a text module.
 - Limits are in `apps/cloudflare-worker/src/limits.ts`, which core imports to clamp: 1 MiB output per stream, 60 s timeout, 16 MiB stored disk compressed. A command that leaves a disk past the cap fails with a 413, and the sandbox keeps the files it had before.
 - `sst deploy` ships the Worker per stage with wrangler, as `cloudflareWorkers.worker`, when the deploy has `CLOUDFLARE_API_TOKEN`. The infra repo generates `WORKER_API_KEY`, puts it on the Worker and in core's `CLOUDFLARE_WORKER_API_KEY`, and points `CLOUDFLARE_WORKER_URL` at it. `bun test` there runs the Worker in Miniflare with a real Worker Loader and R2.
-- A `disk` workspace (`storage.provider: "disk"`, `sandboxHoldsWorkspace` in `packages/convex/model/sandboxProviders.ts`) is this disk: the workspace sandbox carries no `storage`, so the executor reserves on the workspace namespace and each folder, partition and user conversation is its own R2 object. `SHELL_ONLY_SANDBOX_PROVIDERS` marks the shell with no `node` and no `sync`: `edit` reads the file with `base64`, replaces in core and writes it back; `glob` lists with `find` and matches with `Bun.Glob`; `write` skips `sync`. `harness/conversation-files.ts` reads a folder as one gzipped listing (the answer is capped at 1 MiB) and replaces it in one command.
+- A workspace is its file system disk, mounted in just-bash at the workspace path (`/workspace/<namespace>`) by `src/remote-fs.ts`, a just-bash filesystem over the file server's API; the rest of the shell's disk stays the in-memory one above, and only that is stored in R2. Within one command a file is read once and a folder listed once; every write goes to the file server before the shell moves on, so a mount of the same disk sees it within about a second, and what a command wrote before the CPU limit killed it is kept. The file server's API has no mkdir, so `mkdir` writes and deletes a marker file; there are no symlinks or hard links, and `touch` on an existing file changes nothing.
+- The isolate has no network of its own, so it never calls the file server: the host hands it an RPC target for the one disk, and the host makes the calls to core's `/v1/file-system` pass-through (`src/file-system-files.ts` in core) at `PUBLIC_BASE_URL`. Core mints a token for that disk alone, lasting the command's timeout plus 15 s, in the file server's own token format with `aud: "files"`, which the file server's mount port refuses, and the run's `account`, which the file server ignores; the pass-through takes only such a token (a mount token, which sits beside a mount for 24 hours, is refused), checks the account is active and the disk's revocations (its status, cached 5 s: tokens issued before its cut, and any of a revoked `sub`), refuses a body over the file server's 64 MiB before forwarding it, forwards only `file`, `files` and `rename` calls on that disk with the admin secret, and drops every query field but `path`, the two file modes, `if_version` and the `append` and `create` flags; a file's `x-file-system-version` comes back. An append (`>>`) and a `chmod` are the file server's own calls (`POST .../file?append=1`, `PATCH .../file?mode=`), so neither sends back bytes this command read earlier. The token never reaches the isolate, and the Worker never holds the admin secret. The root is listed before the command runs, so a bad token or an unreachable file server fails the call with its message instead of reading as an empty folder; a failure mid-command reads as a missing file to the shell.
+- `SHELL_ONLY_SANDBOX_PROVIDERS` marks the shell with no `node` and no `sync`. Core's file tools do not run there: `read`, `write`, `edit`, `glob`, `memory_save` and `memory_delete` go to the disk from core (`filesInCore` in `tools/filesystem-utils.ts`), as they do for a workspace without a sandbox; `grep` and `bash` run in the shell.
 
 ## Machine
 
@@ -638,7 +658,8 @@ sequenceDiagram
 - The socket accepts a stage ticket minted from `broods login`, the account key, a role session with `sandboxes:write` on the record, or a machine proof. Never the runtime key or the dashboard's member ticket. A member's `broods login` ticket claims only its own stage's record; an account-level record serves every stage, so only an owner's or admin's ticket claims one.
 - A registered computer signs a `bmac_` proof with its own P-256 key (`machineKeys` in Convex holds the public key). Core checks the signature, a 60-second window and a single-use nonce at upgrade, then pins the socket to that one account-level record. Core takes the record from the key, not from `hello`, refuses `force`, and serves a run or MCP call only when the agent id is in the registration's `allowedAgents`. No other credential claims a registered record; sockets on unregistered records have no list. The spent-nonce cache is in memory, per core process. The heartbeat re-reads the registration, and the config plane calls core's `POST /v1/sandboxes/{id}/machine/recheck` after every change, so a new list applies and a revoked or rotated computer closes with `4401` right away; when that call fails the heartbeat, every 60 seconds, does it at its next successful read. An MCP row on a stage is served by that stage's daemon first, then by an account-level one.
 - Frames cap at 4 MiB. A computer action has 30 s, an MCP call 60 s, `bash` its timeout plus 5 s.
-- Validation rejects `persistent`, `size`, `snapshot` and any network mode but `allow-all`, and a machine cannot back a workspace.
+- Validation rejects `persistent`, `size`, `snapshot` and any network mode but `allow-all`.
+- With a workspace, `run` first sends `file-system session up` as an exec frame of its own, with the mount token in that frame's env only: it mounts the disk under `~/.broods/workspaces/`, in its own session so the daemon's kill of a command's process group spares it. The command's frame runs in that folder through `file-system session exec` and never holds the token, which a shell's `/proc/<pid>/environ` would keep after `unset`. The mount outlives the command and the daemon. See [storage](storage.md#two-doors-to-the-same-bytes).
 
 ## Harness adapters
 
@@ -675,7 +696,7 @@ flowchart LR
   Ingress --> Bridge["bridge, port 4321"]
 ```
 
-- Live state (size, other runs holding the machine, and on a harness turn CPU, memory and disk from one probe) goes at the end of `<environment>`. `live-status.ts` keeps occupancy in memory, which is correct because core runs one replica.
+- Live state (size, other runs holding the machine, and on a harness turn CPU, memory and disk from one probe) goes at the end of `<environment>`. `live-status.ts` keeps occupancy in memory, so while a deploy runs two core pods each tells only its own runs.
 
 Opt-in live tests, each cleaning up its own sandboxes:
 

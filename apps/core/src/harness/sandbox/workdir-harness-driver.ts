@@ -15,6 +15,7 @@ import type {
 import type { Sandbox } from "@mv37/workdir";
 import { createSandboxExecutor } from "./index.ts";
 import { optionalEnv } from "../../shared/env.ts";
+import { inSandbox } from "./file-system-session.ts";
 import { assertPublicHttpsUrl, publicHostAddress } from "../../shared/http.ts";
 import {
   HARNESS_FILE_MAX_BYTES,
@@ -53,8 +54,8 @@ interface WorkdirHarnessExecutor {
     abortSignal?: AbortSignal;
     metadata?: SandboxRunMetadata;
   }): Promise<Sandbox>;
-  suspend?(request: SandboxReservationRef): Promise<void>;
-  release?(request: SandboxReservationRef): Promise<void>;
+  suspend(request: SandboxReservationRef): Promise<void>;
+  release(request: SandboxReservationRef): Promise<void>;
 }
 
 export function createWorkdirHarnessDriver(
@@ -123,7 +124,7 @@ export class WorkdirHarnessDriver implements BroodsSandboxDriver {
     } catch (error) {
       if (reservation?.isFirstCreate && this.#options.shared !== true) {
         await this.#executor
-          .release?.({ reservationKey: this.#options.reservationKey })
+          .release({ reservationKey: this.#options.reservationKey })
           .catch(() => {});
       }
       throw error;
@@ -222,9 +223,11 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
     this.#shell = {
       exec: async (command, shellOptions) => {
         shellOptions?.abortSignal?.throwIfAborted();
-        const result = await this.#sandbox.exec(
-          command,
-          shellOptions?.env ? { env: shellOptions.env } : {},
+        const result = await inSandbox(this.id, () =>
+          this.#sandbox.exec(
+            command,
+            shellOptions?.env ? { env: shellOptions.env } : {},
+          ),
         );
         shellOptions?.abortSignal?.throwIfAborted();
 
@@ -303,11 +306,13 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
         Buffer.from(options.content).toString("base64"),
       );
       options.abortSignal?.throwIfAborted();
-      const result = await this.#sandbox.exec(
-        [
-          `mkdir -p ${shellQuote(dirname(options.path))}`,
-          `base64 -d ${shellQuote(temporaryPath)} > ${shellQuote(options.path)}`,
-        ].join(" && "),
+      const result = await inSandbox(this.id, () =>
+        this.#sandbox.exec(
+          [
+            `mkdir -p ${shellQuote(dirname(options.path))}`,
+            `base64 -d ${shellQuote(temporaryPath)} > ${shellQuote(options.path)}`,
+          ].join(" && "),
+        ),
       );
       options.abortSignal?.throwIfAborted();
       if (result.exit_code !== 0) throw workdirError("write file", result);
@@ -347,17 +352,11 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
   // A shared machine idles down on its own; other conversations may still be running on it.
   async stop(): Promise<void> {
     if (this.#shared) return;
-    if (!this.#executor.suspend) {
-      throw new Error("Workdir Harness reservation cannot be suspended");
-    }
     await this.#executor.suspend({ reservationKey: this.#reservationKey });
   }
 
   async destroy(): Promise<void> {
     if (this.#shared) return;
-    if (!this.#executor.release) {
-      throw new Error("Workdir Harness reservation cannot be released");
-    }
     await this.#executor.release({ reservationKey: this.#reservationKey });
   }
 }

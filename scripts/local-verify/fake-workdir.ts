@@ -1,170 +1,147 @@
-// The workdir calls core makes, answered by one Docker container per sandbox with no network,
-// so a job's completion callback fails the way it does under `deny-all`.
+// The workdir host core's WORKDIR_URL points at on the local stack, served by the case that needs
+// it: every command it gets runs for real, on this machine.
 
-const IMAGE = "ubuntu:24.04";
-const NAME_PREFIX = "broods-fake-workdir-";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { sandboxFileSystemEnv, unmountWorkspace } from "./harness.ts";
+
+// What a job's callback goes through; a workspace's mount does not.
+const NO_WAY_OUT = {
+  http_proxy: "http://127.0.0.1:9",
+  https_proxy: "http://127.0.0.1:9",
+};
 
 // Not core's own default for workdir, so a case can tell the reported size from a fallback.
 export const RESOURCES = { cpu: "2 shared vCPU", memory_mb: 3072, disk_gb: 8 };
 
 export interface FakeWorkdir {
-  /** Exec calls answered so far, to count what watching costs. */
-  execs: () => number;
-  /** Suspends every machine, as workdir's idle reaper does. */
-  pauseAll: () => Promise<void>;
-  /** Times core asked for the state of a paused machine. */
-  pausedChecks: () => number;
-  /** Creates a file on every machine, for a job to wait on. */
-  release: (path: string) => Promise<void>;
-  resumeAll: () => Promise<void>;
-  /** Times core resumed a machine itself. */
-  resumes: () => number;
-  stop: () => Promise<void>;
+  /** Each sandbox by id. A deleted one stays. */
+  sandboxes: Map<string, { dir: string; state: string }>;
+  /** Every command and how it ended, in order. */
+  ran: { cmd: string; exit_code: number; stdout: string; stderr: string }[];
+  /** The folder sandboxes keep their workspaces under. */
+  root: string;
+  /** Set while the image of every sandbox has no file-system. */
+  withoutFileSystem: boolean;
+  /** Set while nothing in a sandbox reaches core, so a job cannot call back. */
+  offline: boolean;
+  /** Times core asked for the state of a paused sandbox. */
+  pausedChecks: number;
+  /** Times core resumed one. */
+  resumes: number;
+  stop: () => void;
 }
 
-export function serveFakeWorkdir(port: number): FakeWorkdir {
-  const states = new Map<string, string>();
-  let execs = 0;
-  let pausedChecks = 0;
-  let resumes = 0;
-  const setAll = async (verb: string, state: string): Promise<void> => {
-    await Promise.all(
-      [...states.keys()].map(async (id): Promise<void> => {
-        await docker([verb, NAME_PREFIX + id]);
-        states.set(id, state);
-      }),
-    );
+export function startFakeWorkdir(
+  port: number,
+  fileSystemBin: string,
+  mounts: () => string[],
+): FakeWorkdir {
+  const root = mkdtempSync(join(tmpdir(), "broods-workdir-"));
+  const fake: FakeWorkdir = {
+    sandboxes: new Map(),
+    ran: [],
+    root: root,
+    withoutFileSystem: false,
+    offline: false,
+    pausedChecks: 0,
+    resumes: 0,
+    stop: (): void => {
+      void server.stop(true);
+      for (const mount of mounts().filter((path) => path.startsWith(root)))
+        unmountWorkspace(mount);
+      rmSync(root, { recursive: true, force: true });
+    },
   };
   const server = Bun.serve({
-    port: port,
     hostname: "127.0.0.1",
-    idleTimeout: 120,
-    fetch: async (request): Promise<Response> => {
-      const [, , , id, action] = new URL(request.url).pathname.split("/");
-      if (!id) {
-        const created = crypto.randomUUID().slice(0, 8);
-        await docker([
-          "run",
-          "-d",
-          "--rm",
-          "--network",
-          "none",
-          "--memory",
-          "128m",
-          "--name",
-          NAME_PREFIX + created,
-          IMAGE,
-          "sleep",
-          "3600",
-        ]);
-        states.set(created, "running");
-
-        return Response.json({
-          id: created,
-          state: "running",
-          resources: RESOURCES,
-        });
-      }
-      const state = states.get(id);
-      if (!state)
-        return Response.json(
-          { error: { code: "not_found", message: `no sandbox ${id}` } },
-          { status: 404 },
+    port: port,
+    idleTimeout: 0,
+    fetch: async (request: Request): Promise<Response> => {
+      const [, , , id = "", verb] = new URL(request.url).pathname.split("/");
+      if (!id) return Response.json(create(fake));
+      const sandbox = fake.sandboxes.get(id);
+      if (!sandbox) return refusal(404, "not_found");
+      if (verb === "exec" || verb === "snapshot") {
+        if (sandbox.state !== "running") return refusal(409, "not_running");
+        if (verb === "snapshot") return Response.json({ id: `snap-${id}` });
+        const body = (await request.json()) as ExecBody;
+        const result = await exec(
+          sandbox.dir,
+          {
+            ...(fake.withoutFileSystem
+              ? { PATH: "/usr/bin:/bin" }
+              : sandboxFileSystemEnv(fileSystemBin)),
+            ...(fake.offline ? NO_WAY_OUT : {}),
+          },
+          body,
         );
-      if (action === "exec") {
-        execs += 1;
+        fake.ran.push({ cmd: body.cmd, ...result });
 
-        return Response.json(
-          await exec(NAME_PREFIX + id, (await request.json()) as ExecRequest),
-        );
+        return Response.json(result);
       }
-      if (action === "resume" && state !== "running") {
-        resumes += 1;
-        await docker(["unpause", NAME_PREFIX + id]);
-        states.set(id, "running");
+      if (verb === "pause") sandbox.state = "stopped";
+      if (verb === "resume") {
+        fake.resumes += 1;
+        sandbox.state = "running";
       }
-      if (request.method === "GET" && state === "standby") pausedChecks += 1;
-      if (request.method === "DELETE") {
-        await docker(["rm", "-f", NAME_PREFIX + id]);
-        states.set(id, "deleted");
-      }
+      if (request.method === "GET" && sandbox.state === "stopped")
+        fake.pausedChecks += 1;
+      if (request.method === "DELETE") sandbox.state = "deleted";
 
       return Response.json({
         id: id,
-        state: states.get(id),
+        state: sandbox.state,
         resources: RESOURCES,
       });
     },
   });
 
-  return {
-    execs: (): number => execs,
-    pauseAll: (): Promise<void> => setAll("pause", "standby"),
-    pausedChecks: (): number => pausedChecks,
-    release: async (path): Promise<void> => {
-      await Promise.all(
-        [...states.keys()].map((id) =>
-          docker(["exec", NAME_PREFIX + id, "touch", path]),
-        ),
-      );
-    },
-    resumeAll: (): Promise<void> => setAll("unpause", "running"),
-    resumes: (): number => resumes,
-    stop: async (): Promise<void> => {
-      await server.stop(true);
-      await Promise.all(
-        [...states.keys()].map((id) =>
-          docker(["rm", "-f", NAME_PREFIX + id]).catch((): void => {}),
-        ),
-      );
-    },
-  };
+  return fake;
 }
 
-interface ExecRequest {
+interface ExecBody {
   cmd: string;
-  cwd?: string;
   env?: Record<string, string>;
 }
 
-async function docker(args: string[]): Promise<void> {
-  const child = Bun.spawn(["docker", ...args], {
-    stdout: "ignore",
-    stderr: "pipe",
-  });
-  if ((await child.exited) !== 0) {
-    throw new Error(await new Response(child.stderr).text());
-  }
+function create(fake: FakeWorkdir): {
+  id: string;
+  state: string;
+  resources: typeof RESOURCES;
+} {
+  const id = `sbx-${crypto.randomUUID().slice(0, 8)}`;
+  const dir = join(fake.root, id);
+  mkdirSync(dir);
+  fake.sandboxes.set(id, { dir: dir, state: "running" });
+
+  return { id: id, state: "running", resources: RESOURCES };
 }
 
 async function exec(
-  container: string,
-  request: ExecRequest,
+  dir: string,
+  machineEnv: Record<string, string>,
+  { cmd, env }: ExecBody,
 ): Promise<{ exit_code: number; stdout: string; stderr: string }> {
-  const env = Object.entries(request.env ?? {}).flatMap(([name, value]) => [
-    "-e",
-    `${name}=${value}`,
-  ]);
-  const child = Bun.spawn(
-    [
-      "docker",
-      "exec",
-      "-i",
-      ...env,
-      container,
-      "bash",
-      "-c",
-      request.cwd
-        ? `mkdir -p '${request.cwd}' && cd '${request.cwd}' && ${request.cmd}`
-        : request.cmd,
-    ],
-    { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-  );
-  const [stdout, stderr, exitCode] = await Promise.all([
+  const child = Bun.spawn(["bash", "-c", cmd], {
+    cwd: dir,
+    env: { ...env, HOME: dir, ...machineEnv },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
-    child.exited,
   ]);
 
-  return { exit_code: exitCode, stdout: stdout, stderr: stderr };
+  return { exit_code: await child.exited, stdout: stdout, stderr: stderr };
+}
+
+function refusal(status: number, code: string): Response {
+  return Response.json(
+    { error: { code: code, message: code } },
+    { status: status },
+  );
 }

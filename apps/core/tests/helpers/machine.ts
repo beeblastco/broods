@@ -18,6 +18,7 @@ import type { SandboxConfigRecord } from "../../src/shared/domain/sandbox-config
 import type {
   MachineConnectionRecord,
   MachineConnectionRef,
+  MachineDaemonRef,
   Storage,
 } from "../../src/shared/storage.ts";
 
@@ -44,7 +45,9 @@ export function machineKeyProof(): Promise<string> {
 
 export type MachineConnectionWrite =
   | { kind: "connected"; ref: MachineConnectionRecord }
-  | { kind: "disconnected" | "seen"; ref: MachineConnectionRef };
+  | { kind: "disconnected" | "seen"; ref: MachineConnectionRef }
+  | { kind: "endMounts"; ref: MachineDaemonRef }
+  | { kind: "openMount"; ref: MachineDaemonRef; namespace: string };
 
 export function closeOf(socket: WebSocket): Promise<CloseEvent> {
   return new Promise((resolve): void => {
@@ -227,6 +230,17 @@ export function machineStorage(
     machineConnections: {
       connected: async (connection: MachineConnectionRecord): Promise<void> => {
         writes.push({ kind: "connected", ref: connection });
+      },
+      endMounts: async (ref: MachineDaemonRef): Promise<void> => {
+        writes.push({ kind: "endMounts", ref: ref });
+      },
+      openMount: async (
+        ref: MachineDaemonRef,
+        namespace: string,
+      ): Promise<string> => {
+        writes.push({ kind: "openMount", ref: ref, namespace: namespace });
+
+        return `sub-of-${ref.instance}`;
       },
       disconnected: async (ref: MachineConnectionRef): Promise<void> => {
         writes.push({ kind: "disconnected", ref: ref });

@@ -14,6 +14,15 @@ const PORT_BLOCK_COUNT = 50;
 const LOCK_WAIT_MS = 10_000;
 const LOCK_STALE_MS = 30_000;
 
+/** A port past every block for a stack's one extra listener, the S3 store: one per block. */
+export function sidePort(portBase: number): number {
+  return (
+    PORT_BLOCK_BASE +
+    PORT_BLOCK_SIZE * PORT_BLOCK_COUNT +
+    (portBase - PORT_BLOCK_BASE) / PORT_BLOCK_SIZE
+  );
+}
+
 interface SavedState {
   portBase: number;
 }

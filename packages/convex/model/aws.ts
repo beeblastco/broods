@@ -1,20 +1,17 @@
 // Node runtime only: import from "use node" actions. A bootstrap user's static key assumes
 // ConvexAwsRole (CONVEX_AWS_ROLE_ARN, from apps/core/sst.config.ts) for scoped credentials.
+// With no role, platform buckets take the static key on AWS_ENDPOINT_URL_S3, such as MinIO.
 
 import { STSClient, AssumeRoleCommand } from "@aws-sdk/client-sts";
 import { S3Client, type S3ClientConfig } from "@aws-sdk/client-s3";
 import { assertPublicHttpsUrl } from "./agentRules";
+import { staticPlatformKeys, type FileSystemS3Keys } from "./fileSystem";
 import { publicHostLookup } from "./publicHost";
 
-// Over the 5 minutes a signed download link lasts: it ends early with the credentials behind it.
-const CREDENTIALS_MIN_LEFT_MS = 6 * 60_000;
-
-export interface AssumedCredentials {
+interface AssumedCredentials {
   accessKeyId: string;
   secretAccessKey: string;
-  sessionToken: string;
-  // The SDK asks for new credentials as this nears.
-  expiration?: Date;
+  sessionToken?: string;
 }
 
 interface AwsAccess {
@@ -25,23 +22,27 @@ interface AwsAccess {
   secretAccessKey: string;
 }
 
-// Core's S3Access, but "platform", our own role, never goes to a store at another address.
-export type S3Access =
-  | { credentials: AssumedCredentials; region?: string; endpoint?: string }
-  | { credentials: "platform"; region?: undefined; endpoint?: undefined };
+// Core's S3Access, but credentials are required: a foreign bucket never sees our own role.
+export interface S3Access {
+  credentials: {
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken?: string;
+  };
+  region?: string;
+  endpoint?: string;
+}
 
-// An operation passes one access object to all its calls: they share a client, no one else does.
-const clients = new WeakMap<S3Access, S3Client>();
+let cached: { credentials: AssumedCredentials; expiresAt: number } | null =
+  null;
 
-let cached: Required<AssumedCredentials> | null = null;
-
-// A port of core's assumeScopedMountCredentials: never broader than the tenant's mount.
+// A port of core's assumeScopedMountCredentials: never broader than the tenant's own prefix.
 export async function assumeScopedS3Credentials(params: {
   roleArn: string;
   bucket: string;
   prefix: string;
   externalId: string;
-}): Promise<AssumedCredentials> {
+}): Promise<S3Access["credentials"] & { expiresAt?: Date }> {
   const access = awsAccess();
   const objectResource = `arn:aws:s3:::${params.bucket}/${params.prefix}*`;
   const statements = [
@@ -90,40 +91,84 @@ export async function assumeScopedS3Credentials(params: {
     accessKeyId: credentials.AccessKeyId,
     secretAccessKey: credentials.SecretAccessKey,
     sessionToken: credentials.SessionToken,
+    ...(credentials.Expiration ? { expiresAt: credentials.Expiration } : {}),
   };
 }
 
-export async function s3Client(
-  access: S3Access = { credentials: "platform" },
-): Promise<S3Client> {
-  const existing = clients.get(access);
-  if (existing) return existing;
-  const client = new S3Client({
-    region: access.region ?? awsAccess().region,
-    credentials:
-      access.credentials === "platform"
-        ? assumeCredentials
-        : access.credentials,
-    // A non-AWS S3 endpoint rarely resolves virtual-hosted bucket subdomains.
-    ...(access.endpoint
-      ? {
-          endpoint: access.endpoint,
-          forcePathStyle: true,
-          ...publicEndpointOnly(access.endpoint),
-        }
-      : {}),
-  });
-  clients.set(access, client);
+/**
+ * Keys that read and delete one prefix of the platform bucket, for the file server's cutover
+ * import.
+ */
+export async function platformBucketKeys(
+  prefix: string,
+): Promise<FileSystemS3Keys> {
+  const fixed = staticPlatformKeys();
+  if (fixed) return fixed;
+  const access = awsAccess();
+  const bucket = process.env.LEGACY_WORKSPACE_BUCKET;
+  const result = await new STSClient({
+    region: access.region,
+    credentials: {
+      accessKeyId: access.accessKeyId,
+      secretAccessKey: access.secretAccessKey,
+    },
+  }).send(
+    new AssumeRoleCommand({
+      RoleArn: access.roleArn,
+      RoleSessionName: "broods-convex-import",
+      ExternalId: access.externalId,
+      DurationSeconds: 3600,
+      Policy: JSON.stringify({
+        Version: "2012-10-17",
+        Statement: [
+          {
+            Effect: "Allow",
+            Action: ["s3:GetObject", "s3:DeleteObject"],
+            Resource: [`arn:aws:s3:::${bucket}/${prefix}*`],
+          },
+          {
+            Effect: "Allow",
+            Action: ["s3:ListBucket"],
+            Resource: [`arn:aws:s3:::${bucket}`],
+            Condition: { StringLike: { "s3:prefix": [`${prefix}*`] } },
+          },
+        ],
+      }),
+    }),
+  );
+  const credentials = result.Credentials;
+  if (
+    !credentials?.AccessKeyId ||
+    !credentials.SecretAccessKey ||
+    !credentials.SessionToken
+  )
+    throw new Error("AssumeRole returned no credentials");
 
-  return client;
+  return {
+    accessKeyId: credentials.AccessKeyId,
+    secretAccessKey: credentials.SecretAccessKey,
+    sessionToken: credentials.SessionToken,
+    ...(credentials.Expiration ? { expiresAt: credentials.Expiration } : {}),
+  };
+}
+
+export async function s3Client(access?: S3Access): Promise<S3Client> {
+  const endpoint = access
+    ? access.endpoint
+    : process.env.AWS_ENDPOINT_URL_S3 || undefined;
+
+  return new S3Client({
+    region: access?.region ?? platformRegion(),
+    credentials: access ? access.credentials : await platformCredentials(),
+    // A non-AWS S3 endpoint rarely resolves virtual-hosted bucket subdomains.
+    ...(endpoint ? { endpoint: endpoint, forcePathStyle: true } : {}),
+    ...(access?.endpoint ? publicEndpointOnly(access.endpoint) : {}),
+  });
 }
 
 async function assumeCredentials(): Promise<AssumedCredentials> {
-  if (
-    cached &&
-    cached.expiration.getTime() - Date.now() > CREDENTIALS_MIN_LEFT_MS
-  ) {
-    return cached;
+  if (cached && cached.expiresAt - Date.now() > 60_000) {
+    return cached.credentials;
   }
 
   const access = awsAccess();
@@ -151,14 +196,19 @@ async function assumeCredentials(): Promise<AssumedCredentials> {
     throw new Error("AssumeRole returned no credentials");
   }
 
-  cached = {
+  const resolved: AssumedCredentials = {
     accessKeyId: credentials.AccessKeyId,
     secretAccessKey: credentials.SecretAccessKey,
     sessionToken: credentials.SessionToken,
-    expiration: credentials.Expiration ?? new Date(Date.now() + 3600_000),
+  };
+  cached = {
+    credentials: resolved,
+    expiresAt: credentials.Expiration
+      ? credentials.Expiration.getTime()
+      : Date.now() + 3600_000,
   };
 
-  return cached;
+  return resolved;
 }
 
 // The operator's own switch for a private object store turns this off.
@@ -189,4 +239,20 @@ function awsAccess(): AwsAccess {
     accessKeyId: accessKeyId,
     secretAccessKey: secretAccessKey,
   };
+}
+
+async function platformCredentials(): Promise<AssumedCredentials> {
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+  if (!process.env.CONVEX_AWS_ROLE_ARN && accessKeyId && secretAccessKey) {
+    return { accessKeyId: accessKeyId, secretAccessKey: secretAccessKey };
+  }
+
+  return await assumeCredentials();
+}
+
+function platformRegion(): string {
+  return process.env.CONVEX_AWS_ROLE_ARN
+    ? awsAccess().region
+    : (process.env.AWS_REGION ?? "us-east-1");
 }

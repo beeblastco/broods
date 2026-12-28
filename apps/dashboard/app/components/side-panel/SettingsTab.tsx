@@ -7,7 +7,8 @@ import { Button } from "@/app/components/ui/button";
 const DELETE_DESCRIPTIONS: Record<NodeType, string> = {
   agent: "Permanently delete this agent and all its data.",
   mcp: "Delete the MCP server registration.",
-  workspace: "Delete this workspace from the stage.",
+  workspace:
+    "Move this workspace and its files to the trash. For 7 days `broods workspace undelete` brings them back.",
   sandbox: "Delete this sandbox from the stage.",
   skill: "Remove this skill from the canvas.",
 };

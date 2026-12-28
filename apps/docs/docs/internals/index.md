@@ -77,7 +77,7 @@ flowchart TB
 | `packages/demos`          | not a workspace              | Runnable demos against a deployed core                                                     |
 | `verification`            | not a workspace              | Lean 4 models of routing, the run lifecycle and CLI sync                                   |
 
-Sibling repos next to the checkout: `../infra` (k8s cluster and VMs, keep `sst.config.ts` naming aligned with it) and `../lambda-sanbdox` (the Rust server in the MicroVM image behind the `lambda` provider).
+Sibling repo next to the checkout: `../infra` (k8s cluster and VMs, keep `sst.config.ts` naming aligned with it). The Rust server in the MicroVM image behind the `lambda` provider is the `lambda-sandbox` submodule (`git submodule update --init`).
 
 ## Deployment
 
@@ -122,7 +122,7 @@ flowchart LR
 
 - Dev and production share the cluster as separate releases (`core-dev` next to `core`). The discord-forwarder is one release for both planes, because one bot token holds one socket.
 - Every stage, production included, gets the hosted MCP Workers runtime. Core sends a Workers-safe bundle there once infra sets that stage's `CLOUDFLARE_MCP_URL` and `CLOUDFLARE_MCP_API_KEY`; other bundles stay on Lambda.
-- MicroVM images are built by `../lambda-sanbdox` CI, not SST.
+- MicroVM images are built by the CI of `lambda-sanbdox` (the `lambda-sandbox` submodule), not SST.
 
 Pods, namespaces and replicas: [Operations](operations.md#runtime-topology). How a commit reaches each box: [CI/CD](ci-cd.md). Running the same shape yourself: [self-hosting](self-hosting.md).
 

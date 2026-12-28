@@ -12,12 +12,14 @@ import {
   openSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Doc } from "../packages/convex/_generated/dataModel.ts";
 
+import type { Upstream } from "../apps/edge/src/routes.ts";
 import { renderFileConfig } from "../apps/edge/src/traefik.ts";
 import { createAccountSecret } from "../packages/convex/model/accountSecrets.ts";
 import {
@@ -27,14 +29,17 @@ import {
 } from "../packages/convex/model/selfHostAuth.ts";
 import { BroodsAccountClient } from "../packages/broods/src/account.ts";
 import { BroodsClient } from "../packages/broods/src/client.ts";
-import { reservePortBase } from "./local-stack-ports.ts";
+import { reservePortBase, sidePort } from "./local-stack-ports.ts";
 import { verifyCases } from "./local-verify/cases/index.ts";
 import {
   CRASH_CASES,
   runCrashRecovery,
   type CrashCase,
 } from "./local-verify/crash-recovery.ts";
+import { LOCAL_MICROVM } from "./local-verify/fake-microvm.ts";
 import { runPerf } from "./local-verify/perf.ts";
+import { ensureBucket } from "./local-verify/s3.ts";
+import { startLimitedEdge } from "./local-verify/limited-edge.ts";
 import { modelTimeReport } from "./local-verify/model-time.ts";
 import {
   LOCAL_GITHUB_APP,
@@ -53,9 +58,19 @@ const CONVEX_IMAGE =
   "ghcr.io/convex/convex-backend@sha256:b756b06641d15a55b5ec0692897ce5ad3715ddccfd02e1e213621e9e764255c8";
 // Keep equal to the cluster's Traefik.
 const TRAEFIK_IMAGE = "traefik:v3.7.12";
+// The S3 store own-bucket and cutover cases use, the one the file server's own tests pin.
+const MINIO_IMAGE =
+  "chainguard/minio@sha256:8f5871e8b468f4495c6c25abd7823e8b41dd8e74eb3c6befc0447a22bcb24ad5";
+const MINIO_KEYS = { id: "broods-local", secret: "broods-local-secret" };
+// Where managed workspaces kept their files before the file system, for the cutover import.
+const LEGACY_BUCKET = "broods-legacy";
+const SKILLS_BUCKET = "broods-skills";
 const HEALTH_TIMEOUT_MS = 60_000;
 const STATE_ROOT = join(homedir(), ".broods-local");
 interface InstancePorts {
+  minio: number;
+  fileSystemAdmin: number;
+  fileSystemMount: number;
   convexApi: number;
   convexSite: number;
   core: number;
@@ -64,13 +79,16 @@ interface InstancePorts {
   gateway: number;
   /** The fake GitHub the `github-repo` verify case serves while it runs. */
   github: number;
-  /** The fake workdir host the `workdir-exec` verify case serves while it runs. */
+  /** The fake workdir or MicroVM host the case that needs one serves while it runs. */
   workdir: number;
 }
 
 interface InstanceSecrets {
   accountConfigEncryption: string;
   adminAccount: string;
+  /** Filled in on an older stack. */
+  fileSystemAdmin?: string;
+  fileSystemToken?: string;
   /** PKCS#1 PEM the fake GitHub App signs its JWTs with; filled in on an older stack. */
   githubAppKey?: string;
   githubWebhook?: string;
@@ -83,6 +101,9 @@ interface InstanceSecrets {
 
 interface InstanceState {
   adminKey?: string;
+  /** The `file-system` binary this stack serves workspaces with, and its size and mtime. */
+  fileSystemBin?: string;
+  fileSystemBuild?: string;
   convexSourceHash?: string;
   deploymentEnvHash?: string;
   instanceId: string;
@@ -90,7 +111,12 @@ interface InstanceState {
   perf?: boolean;
   /** The dashboard serves the production build, not next dev. */
   dashboardProduction?: boolean;
-  pids: { core?: number; dashboard?: number; gateway?: number };
+  pids: {
+    fileSystem?: number;
+    core?: number;
+    dashboard?: number;
+    gateway?: number;
+  };
   portBase: number;
   secrets: InstanceSecrets;
 }
@@ -113,6 +139,30 @@ const dashboardDir = join(repoRoot, "apps", "dashboard");
 const CONVEX_RUN = join(import.meta.dir, "local-verify", "convex-run.ts");
 const command = process.argv[2];
 const flags = new Set(process.argv.slice(3));
+const USAGE =
+  "Usage: bun scripts/local-stack.ts <up|down|status|verify|perf|crash|convex> [--fresh|--purge|--perf|--dashboard|--reset-file-system|--key|--record|--shard=1/3]";
+const COMMAND_FLAGS: Record<string, string[]> = {
+  up: ["--fresh", "--perf", "--dashboard", "--reset-file-system"],
+  down: ["--purge"],
+  status: ["--key"],
+  verify: ["--shard=1/3", "--shard=2/3", "--shard=3/3"],
+  perf: ["--record"],
+};
+
+if (command !== "convex" && (flags.has("--help") || flags.has("-h"))) {
+  console.log(USAGE);
+  process.exit(0);
+}
+
+// A flag spelled wrong would do the command without it. `crash` and `convex` read their own.
+const known = COMMAND_FLAGS[command ?? ""];
+const unknown = process.argv.slice(3).find((flag) => !known?.includes(flag));
+if (known && unknown !== undefined) {
+  console.error(
+    `Unknown flag: ${unknown}. ${command} takes ${known.join(", ") || "no flags"}.\n${USAGE}`,
+  );
+  process.exit(2);
+}
 
 switch (command) {
   case "up":
@@ -120,6 +170,7 @@ switch (command) {
       flags.has("--fresh"),
       flags.has("--perf"),
       flags.has("--dashboard"),
+      flags.has("--reset-file-system"),
     );
     break;
   case "down":
@@ -141,9 +192,7 @@ switch (command) {
     convex(process.argv.slice(3));
     break;
   default:
-    console.error(
-      "Usage: bun scripts/local-stack.ts <up|down|status|verify|perf|crash|convex> [--fresh|--purge|--perf|--dashboard|--key|--record|--shard=1/3]",
-    );
+    console.error(USAGE);
     process.exit(2);
 }
 
@@ -160,6 +209,7 @@ async function down(purge: boolean): Promise<void> {
     stopProcess(state.pids.dashboard, "dashboard"),
     stopProcess(state.pids.gateway, "gateway"),
     stopProcess(state.pids.core, "core"),
+    stopProcess(state.pids.fileSystem, "file-system"),
   ]);
   state.pids = {};
   saveState(state);
@@ -168,6 +218,9 @@ async function down(purge: boolean): Promise<void> {
   if (purge) {
     docker(["rm", "-f", "-v", container], { allowFailure: true });
     docker(["rm", "-f", traefikContainerName(instanceId)], {
+      allowFailure: true,
+    });
+    docker(["rm", "-f", minioContainerName(instanceId)], {
       allowFailure: true,
     });
     docker(["volume", "rm", dataVolumeName(instanceId)], {
@@ -179,9 +232,15 @@ async function down(purge: boolean): Promise<void> {
     return;
   }
 
-  docker(["stop", container, traefikContainerName(instanceId)], {
-    allowFailure: true,
-  });
+  docker(
+    [
+      "stop",
+      container,
+      traefikContainerName(instanceId),
+      minioContainerName(instanceId),
+    ],
+    { allowFailure: true },
+  );
   console.log(`stopped ${instanceId} (state kept for fast restart)`);
 }
 
@@ -228,6 +287,9 @@ async function status(printKey: boolean): Promise<void> {
   console.log(
     `dashboard ${processState(state.pids.dashboard)} (:${ports(state).dashboard})`,
   );
+  console.log(
+    `file-system     ${processState(state.pids.fileSystem)} (:${ports(state).fileSystemMount} mounts, :${ports(state).fileSystemAdmin} admin)`,
+  );
 
   const health = await probeHttp(
     `http://127.0.0.1:${ports(state).edge}/healthz`,
@@ -254,15 +316,48 @@ async function up(
   fresh: boolean,
   perfMode: boolean,
   withDashboard: boolean,
+  resetFileSystem: boolean,
 ): Promise<void> {
   const startedAt = Date.now();
   const perf: PerfStep[] = [];
   if (fresh) {
     await down(true);
   }
+  const fileSystemBin = process.env.FILE_SYSTEM_BIN ?? Bun.which("file-system");
+  if (!fileSystemBin) {
+    console.error(
+      "local:up needs the workspace file server: set FILE_SYSTEM_BIN to a file-system binary or put one on PATH (cargo build --release in beeblastco/file-system)",
+    );
+    process.exit(1);
+  }
   const state = loadOrCreateState();
+  const { size, mtimeMs } = statSync(fileSystemBin);
+  const fileSystemBuild = `${size}-${mtimeMs}`;
+  // A new build serves the data the old one left; only --reset-file-system deletes it. Core caches
+  // the disks it made, so it restarts with the file server.
+  if (
+    resetFileSystem ||
+    state.fileSystemBin !== fileSystemBin ||
+    state.fileSystemBuild !== fileSystemBuild
+  ) {
+    await Promise.all([
+      stopProcess(state.pids.core, "core"),
+      stopProcess(state.pids.fileSystem, "file-system"),
+    ]);
+    state.pids.core = undefined;
+    state.pids.fileSystem = undefined;
+  }
+  if (resetFileSystem) {
+    const dir = join(instanceDir(state.instanceId), "file-system");
+    for (const sub of ["data", "store"])
+      rmSync(join(dir, sub), { recursive: true, force: true });
+    console.log(`reset ${state.instanceId}'s file system data`);
+  }
+  state.fileSystemBin = fileSystemBin;
+  state.fileSystemBuild = fileSystemBuild;
   const dashboard = withDashboard ? dashboardUrl(state) : undefined;
   const traefikImage = pullImage(TRAEFIK_IMAGE);
+  const minioImage = pullImage(MINIO_IMAGE);
   console.log(
     `[${state.instanceId}] edge :${ports(state).edge} gateway :${ports(state).gateway} core :${ports(state).core} convex :${ports(state).convexApi}/${ports(state).convexSite}`,
   );
@@ -282,6 +377,8 @@ async function up(
     });
   }
 
+  await minioImage;
+  await ensureMinioContainer(state);
   const deploymentEnv = deploymentEnvEntries(state);
   const deploymentEnvHash = createHash("sha256")
     .update(JSON.stringify(deploymentEnv))
@@ -318,6 +415,7 @@ async function up(
   }
   state.perf = perfMode;
   await measureStep(perf, "start core + gateway + edge", async () => {
+    startFileSystem(state);
     startCore(state);
     startGateway(state);
     await traefikImage;
@@ -332,6 +430,15 @@ async function up(
       waitForHttp(`${edgeUrl}/healthz`, "gateway via edge"),
       waitForHttp(`http://127.0.0.1:${ports(state).core}/healthz`, "core"),
       waitForHttp(`${edgeUrl}/v1/agents`, "config plane via edge", 401),
+      waitForHttp(
+        `${fileSystemUrl(state, "127.0.0.1")}/healthz`,
+        "file-system",
+      ).catch((error: unknown): never => {
+        console.error(
+          `file-system did not start; see ${join(instanceDir(state.instanceId), "logs")}. If its data is from another file system build, delete this stack's file system data with: bun run local:up -- --reset-file-system`,
+        );
+        throw error;
+      }),
     ]);
   });
 
@@ -616,6 +723,9 @@ function deploymentEnvEntries(state: InstanceState): Record<string, string> {
     BROODS_ACCOUNT_MANAGE_URL: `http://host.docker.internal:${ports(state).core}`,
     BROODS_AUTH_PROVIDER: "self-host",
     BROODS_SESSION_JWKS: JSON.stringify({ keys: [publicJwk(signingKey)] }),
+    ...storageEnv(state),
+    FILE_SYSTEM_ADMIN_SECRET: state.secrets.fileSystemAdmin ?? "",
+    FILE_SYSTEM_URL: fileSystemUrl(state, "host.docker.internal"),
     SERVICE_AUTH_SECRET: state.secrets.serviceAuth,
     STAGE_TICKET_SECRET: state.secrets.stageTicket,
   };
@@ -625,7 +735,7 @@ function deploymentEnvEntries(state: InstanceState): Record<string, string> {
 // back at CONVEX_CLOUD_ORIGIN from inside the container.
 function ensureConvexContainer(state: InstanceState): void {
   const name = containerName(state.instanceId);
-  const { convexApi, convexSite } = ports(state);
+  const { convexApi, convexSite, minio } = ports(state);
   const containerState = dockerContainerState(name);
   // HostConfig, not `docker port`, which lists only a running container's bindings.
   if (
@@ -633,10 +743,10 @@ function ensureConvexContainer(state: InstanceState): void {
     !docker(
       ["inspect", "--format", "{{json .HostConfig.PortBindings}}", name],
       { allowFailure: true },
-    ).includes(`"${convexApi}/tcp"`)
+    ).includes(`"${minio}/tcp"`)
   ) {
     throw new Error(
-      "this stack predates Node action callbacks; run `bun run local:up -- --fresh` to recreate it",
+      "this stack predates minio in Convex's network; run `bun run local:up -- --fresh` to recreate it",
     );
   }
   if (containerState === "running") return;
@@ -656,6 +766,8 @@ function ensureConvexContainer(state: InstanceState): void {
     `${convexApi}:${convexApi}`,
     "-p",
     `${convexSite}:${convexSite}`,
+    "-p",
+    `127.0.0.1:${minio}:${minio}`,
     "-v",
     `${dataVolumeName(state.instanceId)}:/convex/data`,
     "--add-host",
@@ -687,19 +799,9 @@ function ensureTraefikContainer(state: InstanceState): void {
   const logDir = join(dir, "logs");
   mkdirSync(edgeDir, { recursive: true });
   mkdirSync(logDir, { recursive: true });
-  const upstream = (port: number): string =>
-    `http://host.docker.internal:${port}`;
   writeFileSync(
     join(edgeDir, "routes.yaml"),
-    Bun.YAML.stringify(
-      renderFileConfig({
-        config: upstream(ports(state).convexSite),
-        core: upstream(ports(state).core),
-        gateway: upstream(ports(state).gateway),
-      }),
-      null,
-      2,
-    ),
+    Bun.YAML.stringify(renderFileConfig(edgeUpstreams(state)), null, 2),
   );
 
   const name = traefikContainerName(state.instanceId);
@@ -734,6 +836,17 @@ function ensureTraefikContainer(state: InstanceState): void {
     "--accesslog.filepath=/logs/traefik-access.log",
     "--log.filepath=/logs/traefik.log",
   ]);
+}
+
+function edgeUpstreams(state: InstanceState): Record<Upstream, string> {
+  const upstream = (port: number): string =>
+    `http://host.docker.internal:${port}`;
+
+  return {
+    config: upstream(ports(state).convexSite),
+    core: upstream(ports(state).core),
+    gateway: upstream(ports(state).gateway),
+  };
 }
 
 function generateConvexAdminKey(state: InstanceState): string {
@@ -854,6 +967,38 @@ function spawnDetached(options: {
   return child.pid;
 }
 
+// The admin API binds every interface: Convex calls it from inside its container. The file server
+// wants TLS off loopback; this dev stack takes plain HTTP with `--insecure` instead.
+function startFileSystem(state: InstanceState): void {
+  if (!state.fileSystemBin || isProcessAlive(state.pids.fileSystem)) return;
+  const dir = join(instanceDir(state.instanceId), "file-system");
+  mkdirSync(join(dir, "store"), { recursive: true });
+  state.pids.fileSystem = spawnDetached({
+    args: [
+      "serve",
+      "--listen",
+      `127.0.0.1:${ports(state).fileSystemMount}`,
+      "--admin",
+      `0.0.0.0:${ports(state).fileSystemAdmin}`,
+      "--data-dir",
+      join(dir, "data"),
+      "--store",
+      `file://${join(dir, "store")}`,
+      "--insecure",
+      // Own buckets and the old managed bucket are the stack's MinIO, on loopback.
+      "--allow-private-endpoints",
+    ],
+    command: state.fileSystemBin,
+    cwd: dir,
+    env: {
+      FILE_SYSTEM_ADMIN_SECRET: state.secrets.fileSystemAdmin ?? "",
+      FILE_SYSTEM_TOKEN_SECRET: state.secrets.fileSystemToken ?? "",
+    },
+    instanceId: state.instanceId,
+    logName: "file-system",
+  });
+}
+
 // Mirrors apps/core `serve` plus --watch (keep in sync), which restarts only server.ts.
 function startCore(state: InstanceState): void {
   if (isProcessAlive(state.pids.core)) {
@@ -869,12 +1014,8 @@ function startCore(state: InstanceState): void {
   });
   state.pids.core = spawnDetached({
     args: [
-      ...(state.perf
-        ? [
-            "--preload",
-            join(repoRoot, "scripts", "local-verify", "fake-model.ts"),
-          ]
-        : []),
+      "--preload",
+      join(repoRoot, "scripts", "local-verify", "fake-model.ts"),
       "--watch",
       "src/server.ts",
     ],
@@ -887,10 +1028,24 @@ function startCore(state: InstanceState): void {
       ADMIN_ACCOUNT_SECRET: state.secrets.adminAccount,
       // Pinned over the shell's: the perf fake answers only this host; a gateway would bill.
       ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1",
+      ...storageEnv(state),
+      // The host `workdir-sandbox` and `closed-lambda-workspace` serve in turn.
+      AWS_ENDPOINT_URL_LAMBDA_MICROVMS: `http://127.0.0.1:${ports(state).workdir}`,
+      FILE_SYSTEM_CLOSED_MOUNT_ADDRESS: `[::1]:${LOCAL_MICROVM.mountPort}`,
+      FILE_SYSTEM_ADMIN_SECRET: state.secrets.fileSystemAdmin ?? "",
+      FILE_SYSTEM_MOUNT_ADDRESS: `127.0.0.1:${ports(state).fileSystemMount}`,
+      // A deployment exposes its mount port only by choice; the local one is this host's own.
+      FILE_SYSTEM_PUBLIC_MOUNT_ADDRESS: `127.0.0.1:${ports(state).fileSystemMount}`,
+      FILE_SYSTEM_TOKEN_SECRET: state.secrets.fileSystemToken ?? "",
+      FILE_SYSTEM_URL: fileSystemUrl(state, "127.0.0.1"),
       CONVEX_DEPLOY_KEY: state.adminKey ?? "",
       CONVEX_URL: `http://127.0.0.1:${ports(state).convexApi}`,
       IDLE_COMPACTION_MAX_DELAY_MS: "2000",
       MEDIA_TICKET_SECRET: state.secrets.mediaTicket,
+      MICROVM_EGRESS_NETWORK_CONNECTOR_ARN: LOCAL_MICROVM.closedConnector,
+      MICROVM_IMAGE_IDENTIFIER: LOCAL_MICROVM.image,
+      MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN:
+        LOCAL_MICROVM.workspaceConnector,
       PORT: String(ports(state).core),
       PUBLIC_BASE_URL: `http://127.0.0.1:${ports(state).edge}`,
       SERVICE_AUTH_SECRET: state.secrets.serviceAuth,
@@ -1156,6 +1311,13 @@ function verifyContext(
       baseUrl: edgeUrl,
     }),
     accountSecret: accountSecret,
+    fileSystem: {
+      adminSecret: state.secrets.fileSystemAdmin ?? "",
+      bin: state.fileSystemBin ?? "file-system",
+      mountAddress: `127.0.0.1:${ports(state).fileSystemMount}`,
+      tokenSecret: state.secrets.fileSystemToken ?? "",
+      url: fileSystemUrl(state, "127.0.0.1"),
+    },
     client: new BroodsClient({ apiKey: accountSecret, baseUrl: edgeUrl }),
     configPlaneUrl: `http://127.0.0.1:${ports(state).convexSite}`,
     convex: (args) => tryConvexCli(state, verifyCommand(args)),
@@ -1170,7 +1332,10 @@ function verifyContext(
       privateKey: state.secrets.githubAppKey ?? "",
       webhookSecret: state.secrets.githubWebhook ?? "",
     },
+    s3: minioStore(state),
     serviceSecret: state.secrets.serviceAuth,
+    startLimitedEdge: () =>
+      startLimitedEdge(TRAEFIK_IMAGE, edgeUpstreams(state)),
     stageTicketSecret: state.secrets.stageTicket,
     workdirPort: ports(state).workdir,
   };
@@ -1318,6 +1483,76 @@ function currentInstanceId(): string {
   return `${basename}-${digest}`;
 }
 
+// Convex, core and the file server all read the legacy store, and the file server keeps its
+// address, so it has to be one the host and the Convex container both reach: see
+// `ensureMinioContainer`.
+function storageEnv(state: InstanceState): Record<string, string> {
+  return {
+    ALLOW_PRIVATE_STORAGE_ENDPOINTS: "true",
+    AWS_ACCESS_KEY_ID: MINIO_KEYS.id,
+    AWS_ENDPOINT_URL_S3: minioUrl(state),
+    AWS_REGION: "us-east-1",
+    AWS_SECRET_ACCESS_KEY: MINIO_KEYS.secret,
+    LEGACY_WORKSPACE_BUCKET: LEGACY_BUCKET,
+    LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID: MINIO_KEYS.id,
+    LEGACY_WORKSPACE_BUCKET_ENDPOINT: minioUrl(state),
+    LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY: MINIO_KEYS.secret,
+    SKILLS_BUCKET_NAME: SKILLS_BUCKET,
+  };
+}
+
+function minioStore(state: InstanceState): VerifyContext["s3"] {
+  return {
+    endpoint: minioUrl(state),
+    accessKeyId: MINIO_KEYS.id,
+    secretAccessKey: MINIO_KEYS.secret,
+    legacyBucket: LEGACY_BUCKET,
+  };
+}
+
+function minioUrl(state: InstanceState): string {
+  return `http://127.0.0.1:${ports(state).minio}`;
+}
+
+function minioContainerName(instanceId: string): string {
+  return `broods-minio-${instanceId}`;
+}
+
+// In the Convex container's network, which publishes its port: a Mac's host has no route to a
+// container's own address, and 127.0.0.1 with that port is minio on both sides.
+async function ensureMinioContainer(state: InstanceState): Promise<void> {
+  const name = minioContainerName(state.instanceId);
+  const containerState = dockerContainerState(name);
+  if (containerState !== "running") {
+    if (containerState) docker(["start", name]);
+    else
+      docker([
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--network",
+        `container:${containerName(state.instanceId)}`,
+        "-e",
+        `MINIO_ROOT_USER=${MINIO_KEYS.id}`,
+        "-e",
+        `MINIO_ROOT_PASSWORD=${MINIO_KEYS.secret}`,
+        MINIO_IMAGE,
+        "server",
+        "/data",
+        "--address",
+        `:${ports(state).minio}`,
+      ]);
+  }
+  await waitForHttp(`${minioUrl(state)}/minio/health/ready`, "minio");
+  for (const bucket of [SKILLS_BUCKET, LEGACY_BUCKET])
+    await ensureBucket(minioStore(state), bucket);
+}
+
+function fileSystemUrl(state: InstanceState, host: string): string {
+  return `http://${host}:${ports(state).fileSystemAdmin}`;
+}
+
 function dashboardUrl(state: InstanceState): string {
   return `http://localhost:${ports(state).dashboard}`;
 }
@@ -1349,6 +1584,11 @@ function loadOrCreateState(): InstanceState {
     existing.secrets.githubWebhook = randomBytes(24).toString("hex");
     saveState(existing);
   }
+  if (existing && !existing.secrets.fileSystemAdmin) {
+    existing.secrets.fileSystemAdmin = randomBytes(24).toString("hex");
+    existing.secrets.fileSystemToken = randomBytes(24).toString("hex");
+    saveState(existing);
+  }
   if (existing) return existing;
 
   return reservePortBase(STATE_ROOT, (portBase): InstanceState => {
@@ -1360,6 +1600,8 @@ function loadOrCreateState(): InstanceState {
       secrets: {
         accountConfigEncryption: randomBytes(24).toString("hex"),
         adminAccount: `local_admin_${randomBytes(18).toString("hex")}`,
+        fileSystemAdmin: randomBytes(24).toString("hex"),
+        fileSystemToken: randomBytes(24).toString("hex"),
         githubAppKey: newGitHubAppKey(),
         githubWebhook: randomBytes(24).toString("hex"),
         mediaTicket: randomBytes(24).toString("hex"),
@@ -1405,6 +1647,9 @@ function ports(state: InstanceState): InstancePorts {
   const base = state.portBase;
 
   return {
+    minio: sidePort(base),
+    fileSystemAdmin: base + 8,
+    fileSystemMount: base + 7,
     convexApi: base + 2,
     convexSite: base + 3,
     core: base + 1,

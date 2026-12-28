@@ -1,4 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import {
+  fileSystemDisk,
+  fileSystemDiskId,
+} from "@broods/convex/model/fileSystem";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import {
   BasicTracerProvider,
@@ -7,7 +11,6 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import * as actualAi from "ai";
 import type { StoredConversationEntry } from "../src/harness/session.ts";
-import * as actualS3 from "../src/shared/s3.ts";
 import {
   resetStorageForTests,
   setStorageForTests,
@@ -15,18 +18,24 @@ import {
   type DreamOutcome,
   type Storage,
 } from "../src/shared/storage.ts";
-import { workspaceNamespace } from "../src/shared/workspaces.ts";
+import { channelScopeKeyFromConversation } from "../src/shared/runtime-keys.ts";
+import {
+  isolatedWorkspaceNamespace,
+  workspaceNamespace,
+} from "../src/shared/workspaces.ts";
+import { startFakeFileSystem } from "./helpers/file-system.ts";
 
 const ORIGINAL_ENV = { ...process.env };
 const ACCOUNT = "account-1";
 const AGENT = "agent-1";
 const WORKSPACE = "ws-1";
 const SHARED = workspaceNamespace(ACCOUNT, WORKSPACE);
-const TARGET = { bucket: "bucket", prefix: `${SHARED}/` };
+const DISK = await fileSystemDiskId(SHARED);
+const ISSUES = { by: "conversation", alias: "issue" } as const;
 const WS = { namespace: SHARED, workspaceId: WORKSPACE };
 
 const exporter = new InMemorySpanExporter();
-const objects = new Map<string, string>();
+const fake = startFakeFileSystem();
 const rows = new Map<string, { cursor: string; event: unknown }[]>();
 const prompts: string[] = [];
 const audited: string[] = [];
@@ -36,6 +45,8 @@ let finished: DreamOutcome | undefined;
 let saved: DreamFile[] = [];
 let failWrites = Infinity;
 let failIndex = false;
+// Set, every chat came over GitHub, whose issues each have their own folder.
+let isolation: "conversation" | undefined;
 
 await mock.module("ai", () => ({
   ...actualAi,
@@ -48,37 +59,6 @@ await mock.module("ai", () => ({
     };
   },
 }));
-await mock.module("../src/shared/s3.ts", () => ({
-  ...actualS3,
-  deleteS3Object: async (_bucket: string, key: string): Promise<void> => {
-    objects.delete(key);
-  },
-  listS3Prefix: async (_bucket: string, prefix: string): Promise<unknown> =>
-    [...objects]
-      .filter(([key]) => key.startsWith(prefix))
-      .map(([key, text]) => ({ key: key, size: text.length })),
-  readS3Text: async (_bucket: string, key: string): Promise<string> => {
-    const text = objects.get(key);
-    if (text === undefined)
-      throw Object.assign(new Error("missing"), { name: "NoSuchKey" });
-
-    return text;
-  },
-  writeS3Object: async (
-    _bucket: string,
-    key: string,
-    body: string,
-  ): Promise<number> => {
-    if (!key.endsWith("/MEMORY.md") && --failWrites < 0)
-      throw new Error("storage is down");
-    if (failIndex && key.endsWith("/MEMORY.md"))
-      throw new Error("storage is down");
-    objects.set(key, body);
-
-    return body.length;
-  },
-}));
-
 await mock.module("../src/shared/convex/runtime.ts", () => ({
   runtime: {
     query: async (
@@ -104,10 +84,41 @@ await mock.module("../src/shared/convex/runtime.ts", () => ({
 
 const { applyEdits, chatTranscript, runDream, undoDream } =
   await import("../src/harness/dream.ts");
+const { memoryFileText } = await import("../src/harness/tools/memory.tool.ts");
 const { judgesWorkspacesByCaller } = await import("../src/harness/policy.ts");
 
-function key(file: string, namespace = SHARED): string {
-  return `${namespace}/memory/${file}`;
+function put(file: string, text: string): void {
+  const files = fake.disks.get(DISK) ?? new Map<string, Uint8Array>();
+  files.set(`memory/${file}`, new TextEncoder().encode(text));
+  fake.disks.set(DISK, files);
+}
+
+function held(file: string): string | undefined {
+  const bytes = fake.disks.get(DISK)?.get(`memory/${file}`);
+
+  return bytes && new TextDecoder().decode(bytes);
+}
+
+// Another save lands after core read `file` and before its write or delete arrives.
+function changeBeforeWrite(file: string, text: string): void {
+  let isDone = false;
+  fake.before = (method, path): undefined => {
+    if (isDone || !path.includes("if_version") || !path.includes(file)) return;
+    isDone = true;
+    put(file, text);
+  };
+}
+
+// Another save lands whole, file and index, after core changed its files and before it reads the
+// index.
+function saveBeforeIndex(file: string, text: string, index: string): void {
+  let isDone = false;
+  fake.before = (method, path): undefined => {
+    if (isDone || method !== "POST" || !path.includes("MEMORY.md")) return;
+    isDone = true;
+    put(file, text);
+    put("MEMORY.md", index);
+  };
 }
 
 function chat(
@@ -147,11 +158,15 @@ async function dream(
         model: { provider: "openai", modelId: "gpt-test" },
         provider: { openai: { apiKey: "test-key" } },
         policies: policies,
+        channels: { github: { partition: ISSUES } },
         sandboxes: ["sb-1"],
         workspaces: [{ name: "notes", workspaceId: WORKSPACE }],
       },
       configRef: {},
       conversationKey: conversationKey,
+      ...(isolation
+        ? { replyTarget: { channelName: "github", source: {} } }
+        : {}),
     }),
   );
   if (!finished) throw new Error("the dream never settled its row");
@@ -167,7 +182,16 @@ beforeEach((): void => {
     }),
   );
   exporter.reset();
-  objects.clear();
+  fake.disks.clear();
+  fake.settings.clear();
+  fake.before = (method, path): Response | undefined => {
+    if (method !== "PUT" || !path.includes("/file?")) return undefined;
+    const isDown = path.includes("MEMORY.md") ? failIndex : --failWrites < 0;
+
+    return isDown
+      ? Response.json({ error: "storage is down" }, { status: 500 })
+      : undefined;
+  };
   rows.clear();
   prompts.length = 0;
   audited.length = 0;
@@ -175,8 +199,8 @@ beforeEach((): void => {
   saved = [];
   failWrites = Infinity;
   failIndex = false;
+  isolation = undefined;
   answer = (): string => "{}";
-  process.env.FILESYSTEM_BUCKET_NAME = "bucket";
   setStorageForTests({
     dreams: {
       begin: async (): Promise<null> => null,
@@ -209,7 +233,7 @@ beforeEach((): void => {
     taskUsage: { record: async (): Promise<void> => {} },
     workspaceConfigs: {
       getById: async (): Promise<unknown> => ({
-        config: { storage: { provider: "s3" } },
+        config: { storage: { provider: "s3" }, isolation: isolation },
       }),
     },
   } as unknown as Storage);
@@ -217,6 +241,7 @@ beforeEach((): void => {
 
 afterAll((): void => {
   trace.disable();
+  fake.stop();
   process.env = { ...ORIGINAL_ENV };
   resetStorageForTests();
 });
@@ -224,8 +249,8 @@ afterAll((): void => {
 describe("a dream", () => {
   it("fixes a wrong memory from the chats, and undo puts it back", async () => {
     const index = "# Memory Index\n- [Returns](returns.md) — 14 days\n";
-    objects.set(key("MEMORY.md"), index);
-    objects.set(key("returns.md"), "Returns take 14 days.");
+    put("MEMORY.md", index);
+    put("returns.md", "Returns take 14 days.");
     answer = (): string =>
       `Here it is: ${JSON.stringify({
         subject: "Returns",
@@ -288,21 +313,21 @@ describe("a dream", () => {
     expect(
       JSON.stringify(spans.map(({ attributes }) => attributes)),
     ).not.toContain("since December");
-    expect(objects.get(key("returns.md"))).toContain("Returns take 30 days.");
-    expect(objects.get(key("MEMORY.md"))).toBe(
+    expect(held("returns.md")).toContain("Returns take 30 days.");
+    expect(held("MEMORY.md")).toBe(
       "# Memory Index\n- [Returns](returns.md) — 30 days\n",
     );
 
     await undoDream(ACCOUNT, saved);
-    expect(objects.get(key("returns.md"))).toBe("Returns take 14 days.");
-    expect(objects.get(key("MEMORY.md"))).toBe(index);
+    expect(held("returns.md")).toBe("Returns take 14 days.");
+    expect(held("MEMORY.md")).toBe(index);
   });
 
   it("stores no secret in its subject, titles, notes or trace", async () => {
     // Starts just before the note is cut, so half of it would survive a late redaction.
     const padding = "x".repeat(196);
-    objects.set(key("MEMORY.md"), "- [Key test-key](old.md) — old\n");
-    objects.set(key("old.md"), "The key is test-key.");
+    put("MEMORY.md", "- [Key test-key](old.md) — old\n");
+    put("old.md", "The key is test-key.");
     answer = (): string =>
       JSON.stringify({
         subject: "Retire test-key",
@@ -348,12 +373,12 @@ describe("a dream", () => {
     const [first, second] = saved;
     expect(first?.namespace).toStartWith(`${SHARED}/users/`);
     expect(second?.namespace).not.toBe(first?.namespace);
-    expect(objects.has(key("code.md"))).toBe(false);
+    expect(held("code.md")).toBeUndefined();
   });
 
   it("never shows the model a memory file a policy hides", async () => {
-    objects.set(key("open.md"), "Open fact.");
-    objects.set(key("restricted.md"), "Restricted fact.");
+    put("open.md", "Open fact.");
+    put("restricted.md", "Restricted fact.");
     const opa = Bun.serve({
       port: 0,
       fetch: async (request): Promise<Response> => {
@@ -437,7 +462,7 @@ describe("a dream", () => {
     expect(root?.attributes["task.input"]).toBe("Dream");
     expect(outcome.status).toBe("failed");
     expect(outcome.inputTokens).toBe(20);
-    expect(objects.size).toBe(0);
+    expect(fake.disks.size).toBe(0);
   });
 });
 
@@ -500,12 +525,13 @@ describe("applyEdits", () => {
   const apply = async (
     edits: Parameters<typeof applyEdits>[3],
     allowed = true,
+    index?: string,
   ): Promise<DreamOutcome["changes"]> => {
     const changes: DreamOutcome["changes"] = [];
     await applyEdits(
-      TARGET,
+      await fileSystemDisk(SHARED),
       WS,
-      memory,
+      { ...memory, index: index },
       edits,
       async () => allowed,
       async (files) => {
@@ -519,15 +545,78 @@ describe("applyEdits", () => {
   };
 
   beforeEach((): void => {
-    for (const [file, text] of memory.files) objects.set(key(file), text);
+    for (const [file, text] of memory.files) put(file, text);
   });
 
   it("removes nothing when the save it was merged into did not land", async () => {
-    objects.set(key("new.md"), "changed by the agent");
+    put("new.md", "changed by the agent");
 
     expect(await apply(merge)).toEqual([]);
-    expect(objects.get(key("new.md"))).toBe("changed by the agent");
-    expect(objects.get(key("old.md"))).toBe("other fact");
+    expect(held("new.md")).toBe("changed by the agent");
+    expect(held("old.md")).toBe("other fact");
+  });
+
+  it("keeps what an agent saved between the dream's read and its write", async () => {
+    changeBeforeWrite("new.md", "saved meanwhile");
+    expect(await apply(merge)).toEqual([]);
+    expect(held("new.md")).toBe("saved meanwhile");
+
+    put("new.md", "one fact");
+    changeBeforeWrite("old.md", "saved meanwhile");
+    expect(await apply(merge)).toHaveLength(1);
+    expect(held("old.md")).toBe("saved meanwhile");
+  });
+
+  it("keeps a new memory of the same name, and an index line, saved meanwhile", async () => {
+    const save = { ...merge.save[0]!, file: null, title: "Third" };
+    changeBeforeWrite("third.md", "the agent's");
+    expect(await apply({ save: [save], remove: [] })).toEqual([]);
+    expect(held("third.md")).toBe("the agent's");
+
+    put("MEMORY.md", "# Memory Index\n");
+    changeBeforeWrite("MEMORY.md", "# Memory Index\n- [Mine](mine.md) — x\n");
+    await apply({ save: merge.save, remove: [] });
+    expect(held("MEMORY.md")).toBe(
+      "# Memory Index\n- [Mine](mine.md) — x\n- [New](new.md) — both facts\n",
+    );
+  });
+
+  it("keeps the index line of a memory saved again after the dream removed it", async () => {
+    const [removal] = merge.remove as [(typeof merge.remove)[number]];
+    const remove = { file: removal.file, note: removal.note };
+    const old = "# Memory Index\n- [Old](old.md) — other fact\n";
+    // Saved with a new line, and with the very line the dream read.
+    for (const index of [old.replace("other fact", "newer fact"), old]) {
+      put("old.md", "other fact");
+      put("MEMORY.md", old);
+      saveBeforeIndex("old.md", "saved again", index);
+
+      await apply({ save: [], remove: [remove] }, true, old);
+      expect(held("old.md")).toBe("saved again");
+      expect(held("MEMORY.md")).toBe(index);
+    }
+  });
+
+  it("drops the index line of a removed memory when the index ends in blanks", async () => {
+    const index = "# Memory Index\n- [Old](old.md) — other fact \r\n";
+    put("MEMORY.md", index);
+
+    await apply(
+      { save: [], remove: [{ file: "old.md", note: "Gone." }] },
+      true,
+      index,
+    );
+    expect(held("MEMORY.md")).toBe("# Memory Index\n");
+  });
+
+  it("keeps the newer index line of a memory saved again after the dream fixed it", async () => {
+    const old = "# Memory Index\n- [New](new.md) — one fact\n";
+    const newer = old.replace("one fact", "newer fact");
+    put("MEMORY.md", old);
+    saveBeforeIndex("new.md", "saved again", newer);
+
+    await apply({ save: merge.save, remove: [] }, true, old);
+    expect(held("MEMORY.md")).toBe(newer);
   });
 
   it("keeps both memories when each is merged into the other", async () => {
@@ -535,28 +624,27 @@ describe("applyEdits", () => {
     const back = { ...remove, file: "new.md", mergedInto: "old.md" };
 
     expect(await apply({ save: [], remove: [remove, back] })).toEqual([]);
-    expect(objects.has(key("new.md"))).toBe(true);
+    expect(held("new.md")).toBe("one fact");
   });
 
   it("can undo a dream whose storage failed halfway", async () => {
     failWrites = 1;
     const second = { ...merge.save[0]!, file: null, title: "Second" };
-    const before = new Map(objects);
 
     await expect(
       apply({ save: [...merge.save, second], remove: merge.remove }),
     ).rejects.toThrow("storage is down");
-    expect(objects.get(key("new.md"))).toContain("both facts");
-    expect(objects.get(key("MEMORY.md"))).toContain("](new.md)");
+    expect(held("new.md")).toContain("both facts");
+    expect(held("MEMORY.md")).toContain("](new.md)");
 
     failWrites = Infinity;
     failIndex = true;
     await expect(undoDream(ACCOUNT, saved)).rejects.toThrow("storage is down");
     failIndex = false;
     await undoDream(ACCOUNT, saved);
-    expect(objects.get(key("MEMORY.md"))).toBe("# Memory Index\n");
-    expect(objects.get(key("new.md"))).toBe(before.get(key("new.md")));
-    expect(objects.get(key("old.md"))).toBe("other fact");
+    expect(held("MEMORY.md")).toBe("# Memory Index\n");
+    expect(held("new.md")).toBe("one fact");
+    expect(held("old.md")).toBe("other fact");
   });
 
   it("writes nothing a policy denies, and nothing outside the listed files", async () => {
@@ -566,19 +654,209 @@ describe("applyEdits", () => {
       remove: [{ file: "../../other.md", note: "Out." }],
     });
 
-    expect(new Map(objects)).toEqual(
-      new Map([...memory.files].map(([file, text]) => [key(file), text])),
-    );
+    expect([...fake.disks.get(DISK)!.keys()]).toEqual([
+      "memory/new.md",
+      "memory/old.md",
+    ]);
+    expect(held("new.md")).toBe("one fact");
+  });
+});
+
+describe("undo of a memory the dream added", () => {
+  const added = memoryFileText({
+    slug: "a",
+    description: "the dream's",
+    type: "project",
+    originSessionId: "dream",
+    content: "x",
+  });
+  const undo = async (): Promise<boolean> =>
+    await undoDream(ACCOUNT, [{ ...WS, file: "a.md", after: added }]);
+  const dreamt = "# Memory Index\n- [A](a.md) — the dream's\n";
+
+  it("keeps the index line of a save that comes right after its delete", async () => {
+    for (const index of [dreamt.replace("dream's", "agent's"), dreamt]) {
+      put("a.md", added);
+      put("MEMORY.md", dreamt);
+      saveBeforeIndex("a.md", "saved again", index);
+
+      await undo();
+      expect(held("a.md")).toBe("saved again");
+      expect(held("MEMORY.md")).toBe(index);
+    }
+  });
+
+  it("drops the dream's index line, and keeps one a person rewrote since", async () => {
+    put("a.md", added);
+    put("MEMORY.md", dreamt);
+    await undo();
+    expect(held("MEMORY.md")).toBe("# Memory Index\n");
+
+    const rewritten = dreamt.replace("the dream's", "in my own words");
+    put("a.md", added);
+    put("MEMORY.md", rewritten);
+    await undo();
+    expect(held("MEMORY.md")).toBe(rewritten);
+  });
+});
+
+describe("a closed conversation's folder", () => {
+  const conversationKey = `acct:${ACCOUNT}:agent:${AGENT}:api:issue`;
+  const folder = isolatedWorkspaceNamespace(SHARED, "conversation", {
+    partition: ISSUES,
+    conversationKey: channelScopeKeyFromConversation(
+      conversationKey,
+      "conversation",
+    ),
+  });
+
+  it("is not made again by a dream, also when it closes while the model works", async () => {
+    isolation = "conversation";
+    const id = await fileSystemDiskId(folder);
+    const night = async (): Promise<DreamOutcome> =>
+      await dream([chat("issue", [["user", "Returns take 30 days."]])]);
+    const edits = JSON.stringify({
+      save: [
+        {
+          title: "Returns",
+          description: "30 days",
+          type: "project",
+          content: "Returns take 30 days.",
+          note: "Learned the return window.",
+        },
+      ],
+    });
+    answer = (): string => edits;
+
+    expect((await night()).changes).toEqual([]);
+    expect(prompts).toHaveLength(0);
+
+    fake.disks.set(id, new Map());
+    expect((await night()).changes).toHaveLength(1);
+
+    answer = (): string => {
+      fake.disks.delete(id);
+
+      return edits;
+    };
+    expect(await night()).toMatchObject({ status: "completed", changes: [] });
+    expect(prompts).toHaveLength(2);
+    expect(fake.disks.size).toBe(0);
+  });
+
+  it("is not made again when it closes during the dream's last save", async () => {
+    isolation = "conversation";
+    const id = await fileSystemDiskId(folder);
+    fake.disks.set(id, new Map());
+    let isClosed = false;
+    fake.before = (method, path): undefined => {
+      if (isClosed || method !== "POST" || !path.includes("returns.md")) return;
+      isClosed = true;
+      fake.disks.delete(id);
+    };
+    answer = (): string =>
+      JSON.stringify({
+        save: [
+          {
+            title: "Returns",
+            description: "30 days",
+            type: "project",
+            content: "Returns take 30 days.",
+            note: "Learned the return window.",
+          },
+        ],
+      });
+
+    const outcome = await dream([
+      chat("issue", [["user", "Returns take 30 days."]]),
+    ]);
+    expect(outcome.changes).toEqual([]);
+    expect(fake.disks.size).toBe(0);
+  });
+
+  describe("made anew by a conversation that opened again", () => {
+    // Its disk is purged, and the new one has the same id.
+    const reopen = async (files: Map<string, Uint8Array>): Promise<void> => {
+      const id = await fileSystemDiskId(folder);
+      fake.settings.delete(id);
+      fake.disks.set(id, files);
+    };
+    const oldFiles = (): Map<string, Uint8Array> =>
+      new Map([
+        ["memory/old.md", new TextEncoder().encode("The old customer's.")],
+        [
+          "memory/MEMORY.md",
+          new TextEncoder().encode("- [Old](old.md) — the old customer's\n"),
+        ],
+      ]);
+    const removes = JSON.stringify({
+      remove: [{ file: "old.md", note: "Outdated." }],
+    });
+    const night = async (): Promise<DreamOutcome> =>
+      await dream([chat("issue", [["user", "That is outdated."]])]);
+
+    it("gets no memory back by the undo of a dream before that", async () => {
+      isolation = "conversation";
+      await reopen(oldFiles());
+      answer = (): string => removes;
+      expect((await night()).changes).toHaveLength(1);
+      const files = new Map<string, Uint8Array>();
+      await reopen(files);
+
+      expect(await undoDream(ACCOUNT, saved)).toBe(false);
+      expect([...files.keys()]).toEqual([]);
+    });
+
+    it("is left alone by a dream that began before that", async () => {
+      isolation = "conversation";
+      await reopen(oldFiles());
+      const files = oldFiles();
+      answer = async (): Promise<string> => {
+        await reopen(files);
+
+        return removes;
+      };
+
+      expect((await night()).changes).toEqual([]);
+      expect([...files.keys()]).toEqual([...oldFiles().keys()]);
+    });
+
+    it("gets a dream's undo without an identity, as those before had none", async () => {
+      await reopen(new Map());
+
+      expect(
+        await undoDream(ACCOUNT, [
+          { ...WS, namespace: folder, file: "a.md", before: "before" },
+        ]),
+      ).toBe(true);
+    });
+  });
+
+  it("is not made again by undo, which says that nothing was put back", async () => {
+    const undone = await undoDream(ACCOUNT, [
+      { ...WS, namespace: folder, file: "a.md", before: "before" },
+    ]);
+
+    expect(undone).toBe(false);
+    expect(fake.disks.size).toBe(0);
   });
 });
 
 it("undo keeps a file that changed after the dream", async () => {
-  objects.set(key("a.md"), "changed since");
+  put("a.md", "changed since");
   await undoDream(ACCOUNT, [
     { ...WS, file: "a.md", before: "before", after: "after" },
   ]);
 
-  expect(objects.get(key("a.md"))).toBe("changed since");
+  expect(held("a.md")).toBe("changed since");
+});
+
+it("undo keeps what an agent saved between its read and its write", async () => {
+  put("a.md", "after");
+  changeBeforeWrite("a.md", "saved meanwhile");
+  await undoDream(ACCOUNT, [{ ...WS, file: "a.md", after: "after" }]);
+
+  expect(held("a.md")).toBe("saved meanwhile");
 });
 
 it("a transcript has no sensitive row, no secret and no way to close its tag", () => {

@@ -1,8 +1,7 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import { Bash, InMemoryFs, type IFileSystem } from "just-bash/browser";
+import { MAX_FS_BYTES } from "./limits.ts";
 
-// Fits an isolate's memory and keeps the header under the 32 MiB an RPC message may carry.
-const MAX_FS_BYTES = 24 * 1024 * 1024;
 const DEFAULT_PATHS: ReadonlySet<string> = defaultPaths();
 const HEADER_LENGTH_BYTES = 4;
 const UTF8_ENCODER = new TextEncoder();
