@@ -519,7 +519,11 @@ async function shell(
 }
 
 async function until(isDone: () => Promise<boolean>): Promise<void> {
-  for (let i = 0; i < 500 && !(await isDone()); i++) await Bun.sleep(10);
+  for (let i = 0; i < 300; i++) {
+    if (await isDone()) return;
+    await Bun.sleep(10);
+  }
+  throw new Error("Not done within 3 seconds");
 }
 
 async function freePort(): Promise<number> {
