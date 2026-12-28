@@ -222,8 +222,8 @@ export function useObservabilityStream(
   const cutAtRef = useRef(NOTHING_CUT);
   // Older pages start here: a row dropped from before it comes back with them.
   const nextToRef = useRef<number | undefined>(undefined);
-  // Rows that older pages and lookups added: they are not cut for live ones. A reload caps them at
-  // what the range holds, and its newest page adds none, or each one would make the list longer.
+  // Room for history on top of `MAX_ENTRIES`: older pages and lookups add to it. A reload caps it
+  // at what the range holds and makes sure its newest page fits, or each one would add to it.
   const loadedRef = useRef(0);
   const historyBusyRef = useRef(false);
   const pagedAtRef = useRef(0);
@@ -475,6 +475,7 @@ export function useObservabilityStream(
       socket.send(JSON.stringify(subscribeMsg));
     };
 
+    let newestPageRows = 0;
     socket.onmessage = (event) => {
       if (
         destroyedRef.current ||
@@ -550,8 +551,10 @@ export function useObservabilityStream(
         flushLive();
         const before = entriesRef.current.length;
         entriesRef.current = mergeBackfill(entriesRef.current, msg.entries);
-        if (!isNewestPage)
-          loadedRef.current += entriesRef.current.length - before;
+        if (isNewestPage) {
+          newestPageRows += msg.entries.length;
+          loadedRef.current = Math.max(loadedRef.current, newestPageRows);
+        } else loadedRef.current += entriesRef.current.length - before;
         setEntries(entriesRef.current);
 
         return;

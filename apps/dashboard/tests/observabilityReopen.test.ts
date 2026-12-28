@@ -74,7 +74,7 @@ let switchTo = (_view: View): void => {};
 let unmount = (): void => {};
 
 // Replays as the gateway does: after a cursor it can open, or else the last 30 minutes. One row a
-// millisecond, then history: the newest rows stored, one a frame, and the closing frame.
+// millisecond, then history: the newest rows stored, one run a frame, and the closing frame.
 class FakeSocket {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -160,15 +160,20 @@ class FakeSocket {
   ): void {
     if (this.readyState !== FakeSocket.OPEN) return;
     if (this.next === published.length && message.backfill !== undefined) {
-      const older = history.shift();
+      const older = history.splice(
+        0,
+        history.findLastIndex(
+          ({ row }) => row.traceId === history[0].row.traceId,
+        ) + 1,
+      );
       this.emit({
         type: "backfill",
         stream: "traces",
         range: message.range,
-        entries: older ? [older.row] : [],
-        ...(older ? { more: true } : { nextTo: this.nextTo }),
+        entries: older.map(({ row }) => row),
+        ...(older.length > 0 ? { more: true } : { nextTo: this.nextTo }),
       });
-      if (!older) delete message.backfill;
+      if (older.length === 0) delete message.backfill;
     }
     if (this.next < published.length) {
       const { row } = published[this.next];
@@ -369,6 +374,27 @@ test("renewed tickets do not grow a list that never resumes", () => {
   expect(held.length).toBeLessThanOrEqual(5_000 + 50);
 });
 
+test("a newest page of long runs stays whole when live runs come", () => {
+  // Fifty runs a page, as Tracing asks for: here the page is counted in rows.
+  const view = { backfill: 50 * 120, rangeMs: HOUR } as const;
+  startStage(0);
+  for (let run = 0; run < 60; run++) {
+    publishRun(120);
+    later(10_000);
+  }
+  later(35 * MINUTE);
+  openList(view);
+  advance(3_000);
+  expect(held).toHaveLength(50 * 120);
+  for (let run = 0; run < 5; run++) {
+    publishRun(120);
+    advance(1_500);
+  }
+  expect(missing(published.slice(10 * 120))).toEqual([]);
+  expect(endNote).toBeUndefined();
+  expect(hasOlder).toBe(true);
+});
+
 test("a list left at its end lets go of rows that left its range", () => {
   const view = {
     backfill: 200,
@@ -513,9 +539,9 @@ test("the note is there only while a cut row would be in the range", () => {
   expect(endNote).toBeDefined();
   expect(hasOlder).toBe(false);
   later(8 * HOUR);
-  publish(5_000);
+  publish(5_050);
   advance(6_000);
-  expect(held).toHaveLength(5_000);
+  expect(held).toHaveLength(5_050);
   expect(endNote).toBeUndefined();
   expect(hasOlder).toBe(false);
 
@@ -566,9 +592,9 @@ test("dropping looked-up runs from before the range leaves its older pages", () 
   for (const traceId of ["old-1", "old-2"])
     act(() => expect(fetchTrace(traceId)).toBe(true));
   expect(held).toHaveLength(52);
-  publish(4_951);
+  publish(5_001);
   advance(6_000);
-  expect(held).toHaveLength(5_002);
+  expect(held).toHaveLength(5_052);
   expect(endNote).toBeUndefined();
   expect(hasOlder).toBe(true);
 });
@@ -870,6 +896,17 @@ function publish(count: number, startedAgo = 0): void {
       row: spanRow(String(published.length), startedAgo),
     });
   }
+}
+
+function publishRun(rows: number): void {
+  const root = spanRow(String(published.length), 0);
+  publish(rows);
+  for (const { row } of published.slice(-rows + 1))
+    Object.assign(row, {
+      traceId: root.traceId,
+      kind: "model",
+      name: "model.step",
+    });
 }
 
 // One row a millisecond, so every row has a time of its own to page by.
