@@ -103,6 +103,14 @@ const OPENCODE_STOP_FIX: [string, string][] = [
     '\t\t\t\t\tchannel.send({ type: "stop" });\n\t\t\t\t} catch (err) {\n\t\t\t\t\tclearTimeout(timer);\n\t\t\t\t\tunsub();\n\t\t\t\t\treject(err);\n\t\t\t\t}\n\t\t\t}).catch(async (error) => {\n\t\t\t\tawait endBridge(proc);\n\t\t\t\tchannel.close();\n\t\t\t\tthrow error;\n\t\t\t});\n',
   ],
   [
+    "\t\t\t\t\ttry {\n\t\t\t\t\t\tawait proc?.kill();\n\t\t\t\t\t} catch {}\n",
+    "\t\t\t\t\tawait endBridge(proc);\n",
+  ],
+  [
+    "clearTimeout(stopTimer);\n\t\t\t\ttry {\n\t\t\t\t\tawait proc?.kill();\n\t\t\t\t} catch {}\n",
+    "clearTimeout(stopTimer);\n\t\t\t\tawait endBridge(proc);\n",
+  ],
+  [
     '\t\t\t\t\t...data != null && typeof data === "object" && !Array.isArray(data) ? { ...data } : {},\n',
     '\t\t\t\t\t...latestOpenCodeSessionId ? { openCodeSessionId: latestOpenCodeSessionId } : {},\n\t\t\t\t\t...data != null && typeof data === "object" && !Array.isArray(data) ? { ...data } : {},\n',
   ],

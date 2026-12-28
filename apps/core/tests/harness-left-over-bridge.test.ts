@@ -1,6 +1,6 @@
 import { createDeepAgents } from "@ai-sdk/harness-deepagents";
 import { createOpenCode } from "@ai-sdk/harness-opencode";
-import { describe, expect, it, mock } from "bun:test";
+import { describe, expect, it, mock, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm, symlink } from "node:fs/promises";
@@ -136,7 +136,10 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
     ["while a turn runs", "turn"],
     ["while its engine starts", "engine"],
     ["before any turn", undefined],
-  ])("%s keeps the chat and leaves no process", async (_what, awaited) => {
+    ["on a machine that freezes after the answer", "frozen"],
+  ])("%s keeps the chat and leaves no process", async (_what, when) => {
+    const isFrozen = when === "frozen";
+    const awaited = isFrozen ? undefined : when;
     const home = await mkdtemp(join(tmpdir(), "stopped-bridge-"));
     const modules = `${home}/.ai-sdk-harness/.harness-bootstrap/opencode/node_modules`;
     const adapter = Bun.resolveSync(
@@ -221,7 +224,9 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
               workingDirectory: home,
             });
 
-            return bridge;
+            const hangs = (): Promise<never> => new Promise(() => {});
+
+            return isFrozen ? { ...bridge, wait: hangs, kill: hangs } : bridge;
           },
         },
       } as never);
@@ -249,6 +254,12 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
         stop.abort(new Error("stopped by the user"));
       }
 
+      if (isFrozen) {
+        const { setTimeout: start } = globalThis;
+        // Each limit of a stop is 5 seconds.
+        spyOn(globalThis, "setTimeout").mockImplementation(((run, ms) =>
+          start(run, ms === 5_000 ? 500 : ms)) as typeof setTimeout);
+      }
       const { data } = await session.doStop();
 
       expect(data).toMatchObject({ openCodeSessionId: "ses_1" });
@@ -261,6 +272,7 @@ describe.skipIf(!Bun.which("setsid"))("a stop of an opencode bridge", () => {
       }
       expect(engine > 0 && isRunning(engine)).toBe(false);
     } finally {
+      mock.restore();
       await bridge?.kill();
       if (engine > 0 && isRunning(engine)) process.kill(engine, "SIGKILL");
       await rm(home, { recursive: true, force: true });
