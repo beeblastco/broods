@@ -3180,11 +3180,18 @@ test("while Tempo hangs, a task still running goes first, without a cursor, then
   await waitForCondition(() => client.seen.includes("new"));
 
   expect(client.seen).toEqual(["open", "done", "open", "step", "done", "new"]);
-  expect(
-    client.sent
-      .filter((message) => message.type === "span")
-      .map((message) => message.seq !== undefined),
-  ).toEqual([false, true, true, true, true, true]);
+  // `ready` first: a client drops its own cursor for the one in it.
+  expect(client.sent.map(({ type, seq }) => [type, seq !== undefined])).toEqual(
+    [
+      ["ready", true],
+      ["span", false],
+      ["span", true],
+      ["span", true],
+      ["span", true],
+      ["span", true],
+      ["span", true],
+    ],
+  );
 });
 
 test.each([
