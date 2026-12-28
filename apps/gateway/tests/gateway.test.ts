@@ -3089,7 +3089,7 @@ test.each([
 );
 
 test.each(["hang", "throw", "end"] as const)(
-  "a replay that fails in its first rows does not hold up the history (%s)",
+  "a replay that fails in its first rows does not hold up the history or lose a row (%s)",
   async (failure) => {
     const live = liveTraceStream(["r1", "r2", "r3"], 1_000, failure);
     const client = tracesClient({});
@@ -3097,32 +3097,62 @@ test.each(["hang", "throw", "end"] as const)(
     await client.subscribe(live.nats);
     // Only a replay that hangs is held, until the next subscribe replaces it.
     if (failure === "hang") await client.subscribe(live.nats);
-    await waitForCondition(() => client.seen.includes("closer"));
+    await waitForCondition(
+      () => client.seen.includes("closer") && client.seen.includes("r1"),
+    );
 
     expect(client.seen.filter((what) => what === "trace")).toHaveLength(3);
+    expect(client.seen.filter((what) => what === "r1")).toHaveLength(1);
     expect(Date.now() - startedAt).toBeLessThan(1_500);
   },
 );
 
-test("large traces do not pile up in front of a slow client", async () => {
-  jest.useFakeTimers();
-  let mostUnsent = 0;
-  const client = tracesClient({
-    tempo: tempoFetch(tempoSearchHits(6), 1_300_000),
-    bytesPerMs: 125,
-    took: (): void => {
-      mostUnsent = Math.max(mostUnsent, client.socket.getBufferedAmount());
-    },
-  });
-  await client.subscribe(liveTraceStream([], 0).nats);
-  for (let second = 0; second < 80; second += 1) {
-    await settleMicrotasks();
-    jest.advanceTimersByTime(1_000);
-  }
+test.each([
+  { name: "a whole list", traces: 6, tempoMs: 0, sent: 6 },
+  {
+    name: "a list that Tempo ends early",
+    traces: 13,
+    tempoMs: 13_000,
+    sent: 12,
+  },
+])(
+  "large traces do not pile up in front of a slow client, nor does the end of $name",
+  async ({ traces, tempoMs, sent }) => {
+    jest.useFakeTimers();
+    const answer = tempoFetch(tempoSearchHits(traces), 1_300_000);
+    let late = tempoMs;
+    let mostUnsent = 0;
+    let unsentAtCloser = Number.POSITIVE_INFINITY;
+    const client = tracesClient({
+      tempo: (async (input: RequestInfo | URL): Promise<Response> => {
+        if (!requestUrl(input).includes("/api/search")) {
+          jest.setSystemTime(Date.now() + late);
+          late = 0;
+        }
 
-  expect(client.seen.filter((what) => what === "trace")).toHaveLength(6);
-  expect(mostUnsent).toBeLessThan(2_000_000);
-});
+        return answer(input);
+      }) as typeof fetch,
+      bytesPerMs: 125,
+      took: (what): void => {
+        const unsent = client.socket.getBufferedAmount();
+        mostUnsent = Math.max(mostUnsent, unsent);
+        if (what === "closer") unsentAtCloser = unsent;
+      },
+    });
+    await client.subscribe(liveTraceStream([], 0).nats, {
+      backfill: 50,
+      range: { from: Date.now() - 60_000, to: Date.now() },
+    });
+    for (let step = 0; step < 200; step += 1) {
+      await settleMicrotasks();
+      jest.advanceTimersByTime(1_000);
+    }
+
+    expect(client.seen.filter((what) => what === "trace")).toHaveLength(sent);
+    expect(mostUnsent).toBeLessThan(2_000_000);
+    expect(unsentAtCloser).toBeLessThan(600_000);
+  },
+);
 
 test("a replay that hangs holds up the history for 2 seconds", async () => {
   jest.useFakeTimers();
@@ -3220,6 +3250,81 @@ test("the running tasks that started last go first, up to about 1 MB", async () 
     ...lastStartedFirst.slice(0, 17),
     ...ids,
   ]);
+});
+
+test("on a slow link no running task is sent ahead after 5 seconds", async () => {
+  jest.useFakeTimers();
+  const tasks = Array.from({ length: 40 }, (_, index) => ({
+    traceId: `task${index}`,
+    spanId: `task${index}`,
+    kind: "task" as const,
+    status: "running" as const,
+    startTimeMs: index,
+    name: "x".repeat(64_000),
+  }));
+  const client = tracesClient({
+    key: cursorKey("secret", TEST_SCOPE),
+    tempo: hangingTempo,
+    bytesPerMs: 32,
+  });
+  await client.subscribe(liveTraceStream(tasks).nats);
+  for (let step = 0; step < 100; step += 1) {
+    await settleMicrotasks();
+    jest.advanceTimersByTime(100);
+  }
+  const ahead = client.sent.filter(({ type, seq }) => type === "span" && !seq);
+
+  // About 9 fill the 512 KiB, and one more goes out every 2 seconds.
+  expect(ahead.length).toBeGreaterThan(8);
+  expect(ahead.length).toBeLessThan(14);
+});
+
+test("a list replaced while a running task waits for room does not hold up the next one", async () => {
+  jest.useFakeTimers();
+  const task = {
+    traceId: "open",
+    spanId: "open",
+    kind: "task" as const,
+    status: "running" as const,
+  };
+  const client = tracesClient({});
+  client.fullUntil = Date.now() + 1_000;
+  await client.subscribe(liveTraceStream([task]).nats);
+  await settleMicrotasks();
+  await client.subscribe(liveTraceStream([task]).nats);
+  for (let step = 0; step < 20; step += 1) {
+    await settleMicrotasks();
+    jest.advanceTimersByTime(100);
+  }
+
+  expect(client.seen.filter((what) => what === "closer")).toHaveLength(1);
+  expect(client.seen.filter((what) => what === "trace")).toHaveLength(3);
+});
+
+test("a running task that finds no room ahead of the replay does not stop the cursors", async () => {
+  jest.useFakeTimers();
+  const rows = ["r1", "r2", "r3"].map((traceId) => ({
+    traceId: traceId,
+    spanId: traceId,
+    kind: "task" as const,
+    status: "running" as const,
+  }));
+  const client = tracesClient({
+    key: cursorKey("secret", TEST_SCOPE),
+    tempo: hangingTempo,
+  });
+  client.fullUntil = Date.now() + 5_050;
+  await client.subscribe(liveTraceStream(rows).nats);
+  for (let step = 0; step < 60; step += 1) {
+    await settleMicrotasks();
+    jest.advanceTimersByTime(100);
+  }
+  const spans = client.sent.filter(({ type }) => type === "span");
+
+  expect(
+    spans.map(({ entry }) => (entry as ObservabilitySpanRow).traceId),
+  ).toEqual(["r1", "r2", "r3"]);
+  expect(spans.every(({ seq }) => typeof seq === "string")).toBe(true);
 });
 
 test.each([3, 0])(

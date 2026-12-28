@@ -308,7 +308,8 @@ export async function relayNatsMessages(
           OBS_DRAIN_MAX_WAIT_MS,
         );
         if (isReplaced()) return;
-        whole &&= sent;
+        // One without a sequence comes again.
+        if (msg.seq !== undefined) whole &&= sent;
       } catch {
         continue;
       }
@@ -742,6 +743,7 @@ async function sendBackfill(
 ): Promise<void> {
   const state = obsState.get(socket);
   if (!state) return;
+  const isReplaced = (): boolean => state.runs[stream] !== run;
 
   try {
     if (stream === "logs") {
@@ -821,7 +823,7 @@ async function sendBackfill(
             // For an idle link first, so live rows go between two traces.
             (): number =>
               Date.now() < idleUntil ? 0 : OBS_SHED_BUFFERED_BYTES,
-            (): boolean => state.runs.traces !== run,
+            isReplaced,
             OBS_HISTORY_MAX_WAIT_MS,
           );
           if (!sent) return;
@@ -829,30 +831,40 @@ async function sendBackfill(
       }
       // Or a list without history says for a moment that there is nothing.
       await announced;
-      if (state.runs.traces !== run) return;
-      sendObs(socket, {
-        type: "backfill",
-        stream: "traces",
-        ...(range ? { range: range } : {}),
-        entries: [],
-        ...(nextTo !== undefined ? { nextTo: nextTo } : {}),
-        ...(failures > 0
-          ? {
-              error: `${failures} trace${failures === 1 ? "" : "s"} could not be loaded from Tempo`,
-            }
-          : {}),
-      });
+      await sendWithRoom(
+        socket,
+        {
+          type: "backfill",
+          stream: "traces",
+          ...(range ? { range: range } : {}),
+          entries: [],
+          ...(nextTo !== undefined ? { nextTo: nextTo } : {}),
+          ...(failures > 0
+            ? {
+                error: `${failures} trace${failures === 1 ? "" : "s"} could not be loaded from Tempo`,
+              }
+            : {}),
+        },
+        (): number => OBS_SHED_BUFFERED_BYTES,
+        isReplaced,
+        OBS_HISTORY_MAX_WAIT_MS,
+      );
     }
   } catch (error) {
     console.error(`observability ${stream} backfill failed:`, error);
     // A later good closer does not clear an error, so a superseded run must not send one.
-    if (state.runs[stream] !== run) return;
-    sendObs(socket, {
-      type: "backfill",
-      stream: stream,
-      entries: [],
-      error: errorMessage(error),
-    });
+    await sendWithRoom(
+      socket,
+      {
+        type: "backfill",
+        stream: stream,
+        entries: [],
+        error: errorMessage(error),
+      },
+      (): number => OBS_SHED_BUFFERED_BYTES,
+      isReplaced,
+      OBS_HISTORY_MAX_WAIT_MS,
+    );
   }
 }
 
@@ -1197,13 +1209,7 @@ async function startLiveSubscription(
     ).then(onAnnounced);
     if (pending === 0) onAnnounced?.();
 
-    return {
-      unsubscribe: (): void => {
-        messages.stop();
-        onAnnounced?.();
-      },
-      cursor: cursor,
-    };
+    return { unsubscribe: (): void => messages.stop(), cursor: cursor };
   } catch {
     return null;
   }
@@ -1232,7 +1238,10 @@ async function* runningTasksFirst(
     heldBytes < OBS_REPLAY_HOLD_BYTES &&
     Date.now() < holdUntil
   ) {
-    const read = await Promise.race([next, timeUp.promise]);
+    // What was read still goes out when the feed fails.
+    const read = await Promise.race([next, timeUp.promise]).catch(
+      (): void => {},
+    );
     if (!read || read.done) break;
     const { data } = read.value;
     held.push(read.value);
@@ -1250,11 +1259,12 @@ async function* runningTasksFirst(
   // Awaited only after the held rows: a feed that fails before then would end the process.
   next.catch((): void => {});
   let ahead = 0;
+  const aheadUntil = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
   // A task that started long ago and reports sandbox CPU has the newest row, not the newest start.
   for (const { data } of [...running.values()].sort(
     (a, b) => b.startedAt - a.startedAt,
   )) {
-    if (ahead >= OBS_AHEAD_MAX_BYTES) break;
+    if (ahead >= OBS_AHEAD_MAX_BYTES || Date.now() >= aheadUntil) break;
     ahead += data.length;
     yield { data: data };
   }
