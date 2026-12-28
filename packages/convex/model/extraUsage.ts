@@ -9,7 +9,7 @@ import { DAYS_PER_MONTH, meterHours, type UsageQuantities } from "./pricing";
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-export const EXTRA_USAGE_EARLY_CHARGE_CENTS = 5_000;
+export const EXTRA_USAGE_EARLY_CHARGE_CENTS = 2_500;
 
 // A month closes on the second day of the next, so usage core flushes around midnight is in it.
 export const EXTRA_USAGE_CLOSE_DAY = 2;
