@@ -1988,6 +1988,62 @@ describe("harness turn history", () => {
     ],
   ];
 
+  it("names only the approvals a harness conversation can still answer", async (): Promise<void> => {
+    const ask = row({ role: "user", content: "delete the branch" });
+    const request = row({
+      role: "assistant",
+      content: [
+        toolCall("pending"),
+        {
+          type: "tool-approval-request",
+          approvalId: "approval",
+          toolCallId: "pending",
+        },
+      ],
+    });
+    const denial = row({
+      role: "tool",
+      content: [
+        {
+          type: "tool-approval-response",
+          approvalId: "approval",
+          approved: false,
+        },
+      ],
+    });
+    const summary = row({
+      role: "system",
+      content:
+        "<session-compaction-summary>\nEarlier.\n</session-compaction-summary>",
+    });
+    const refused = row({ role: "user", content: "never mind" });
+    const next = row({ role: "user", content: "still there?" });
+    const open = async (
+      ...rows: StoredConversationEventPage["page"]
+    ): Promise<TurnContextSnapshot> =>
+      (
+        await turnFromStore(
+          rows,
+          { harness: { type: "opencode" }, skills: { enabled: false } },
+          false,
+        )
+      ).turn;
+
+    const waiting = await open(ask, request, refused, next);
+    expect(waiting.openApprovalIds).toEqual(["approval"]);
+    // What a turn that starts over sends: nothing said since the last reply is lost.
+    expect(
+      harnessInput(waiting.messages).map((message) => message.content),
+    ).toEqual(["delete the branch", "never mind", "still there?"]);
+    expect((await open(ask, request, denial, refused)).openApprovalIds).toEqual(
+      [],
+    );
+    expect((await open(ask, refused)).openApprovalIds).toEqual([]);
+    expect(
+      (await open(ask, request, summary, refused)).openApprovalIds,
+    ).toEqual([]);
+  });
+
   it.each(cases)(
     "reads a bounded tail of a long conversation for %s",
     async (_name, rows): Promise<void> => {

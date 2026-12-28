@@ -1604,7 +1604,11 @@ export class SubagentCoordinator {
 
     await childSession.persistModelMessages(incoming);
     if (task.resuming || !task.inheritedContext) {
-      return childSession.createTurnContext(ephemeralSystem);
+      // A parent cannot answer its child's approval, so its next message does not wait for one.
+      return {
+        ...(await childSession.createTurnContext(ephemeralSystem)),
+        openApprovalIds: [],
+      };
     }
 
     return childSession.createEphemeralTurnContext(

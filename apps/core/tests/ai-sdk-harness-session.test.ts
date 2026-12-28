@@ -490,7 +490,7 @@ describe("prepareHarnessTurn", () => {
     expect(machine.destroy).not.toHaveBeenCalled();
   });
 
-  it("refuses a new message while a harness-v1 approval waits, and still takes the answer", async () => {
+  it("refuses a new message while a harness-v1 approval can be answered, and still takes the answer", async () => {
     const { native, open, options, save } = storedTurn("opencode", {
       ...RESUME_STATE,
       continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
@@ -507,12 +507,11 @@ describe("prepareHarnessTurn", () => {
     };
     const message = { role: "user" as const, content: "never mind" };
 
-    for (const messages of [[message], [answer, message]]) {
-      options.turnContext.messages = messages;
-      await expect(prepareHarnessTurn(options)).rejects.toThrow(
-        "An approval is still waiting.",
-      );
-    }
+    options.turnContext.openApprovalIds = ["approval-1"];
+    options.turnContext.messages = [message];
+    await expect(prepareHarnessTurn(options)).rejects.toThrow(
+      "An approval is still waiting.",
+    );
     expect(open).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
 
@@ -530,19 +529,47 @@ describe("prepareHarnessTurn", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
-  it("ends a cut off harness-v1 turn at the next message and keeps the files", async () => {
-    const { machine, native, options, save } = storedTurn("opencode");
-    options.turnContext.messages = [{ role: "user", content: "go on" }];
+  const waitingState = {
+    ...RESUME_STATE,
+    continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
+  } as never;
 
-    await expect(prepareHarnessTurn(options)).rejects.toThrow(
-      "The last turn was interrupted and cannot go on.",
-    );
-    expect(native.destroy).toHaveBeenCalledTimes(1);
-    expect(machine.stop).toHaveBeenCalledTimes(1);
-    expect(machine.destroy).not.toHaveBeenCalled();
-    expect(save.mock.calls).toMatchObject([
-      [{ sessionId: "native-session", resumeState: null }],
-    ]);
+  it.each([
+    ["a cut off turn", RESUME_STATE, undefined],
+    ["an approval answered or gone from the history", waitingState, []],
+    ["an approval while another is open", waitingState, ["approval-2"]],
+  ])(
+    "ends %s at the next harness-v1 message and keeps the files",
+    async (_name, resumeState, openApprovalIds) => {
+      const { machine, native, options, save } = storedTurn(
+        "opencode",
+        resumeState,
+      );
+      options.turnContext.messages = [{ role: "user", content: "go on" }];
+      options.turnContext.openApprovalIds = openApprovalIds;
+
+      await expect(prepareHarnessTurn(options)).rejects.toThrow(
+        "The last turn was interrupted and cannot go on.",
+      );
+      expect(native.destroy).toHaveBeenCalledTimes(1);
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+      expect(machine.destroy).not.toHaveBeenCalled();
+      expect(save.mock.calls).toMatchObject([
+        [{ sessionId: "native-session", resumeState: null }],
+      ]);
+    },
+  );
+
+  it("leaves a cut off turn alone when the run no longer owns the conversation", async () => {
+    const { machine, native, options } = storedTurn("opencode");
+    options.turnContext.messages = [{ role: "user", content: "go on" }];
+    options.session.saveHarnessSession = async (): Promise<never> => {
+      throw new Error("stale owner");
+    };
+
+    await expect(prepareHarnessTurn(options)).rejects.toThrow("stale owner");
+    expect(native.destroy).not.toHaveBeenCalled();
+    expect(machine.stop).not.toHaveBeenCalled();
   });
 
   it("renews the lease while the session is still opening", async () => {
@@ -943,8 +970,12 @@ describe("streamHarnessTurn on harness-v1", () => {
       "HarnessAgent cannot continue turn because tool 'crm__find' is no longer available.",
       "A tool this conversation was using is not available.",
     ],
+    [
+      "Harness session abc has no unfinished turn to continue.",
+      "Nothing is waiting for an answer any more. Send a message to continue.",
+    ],
     ["bridge down", "bridge down"],
-  ])("names a way out only for a missing tool: %s", async (thrown, shown) => {
+  ])("puts the SDK's dead ends in plain words: %s", async (thrown, shown) => {
     const streamed = streamHarnessTurn({
       abortSignal: new AbortController().signal,
       agent: {

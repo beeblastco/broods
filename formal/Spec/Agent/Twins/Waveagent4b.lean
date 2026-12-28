@@ -844,8 +844,9 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let newest := (items (field (field options "turnContext") "messages")).getLast?.getD undef
   let isNewMessage := field newest "role" == toJson "user"
   let waiting := field (field (field storedSession "resumeState") "continueFrom") "pendingToolApprovals"
+  let answerable := items (field (field options "turnContext") "openApprovalIds")
   if isNewMessage && truthy storedSession && field storedSession "machine" == machine &&
-      !(items waiting).isEmpty then
+      (items waiting).any (fun approval => answerable.contains (field approval "approvalId")) then
     return ← Prog.throwError "Error" "An approval is still waiting. Approve or deny it first and then send your message again."
   let occupied ← Prog.effect "occupySandbox"
     [runtimeKey, prop session "eventId",
@@ -872,10 +873,10 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   if truthy storedSession && isNewMessage && isOlderHarness then
     if truthy (← Prog.effect "nativeSession.hasUnfinishedTurn") then
       let _ ← Prog.effect "stopLeaseMonitor"
-      let _ ← Prog.effect "destroyHarnessSession" [harnessSession, toJson true]
       let _ ← Prog.effect "session.saveHarnessSession"
         [storedSession.setObjVal! "resumeState" Json.null]
-      return ← Prog.throwError "Error" "The last turn was interrupted and cannot go on. Your files are still there, but the agent no longer remembers this conversation. Send your message again to continue."
+      let _ ← Prog.effect "destroyHarnessSession" [harnessSession, toJson true]
+      return ← Prog.throwError "Error" "The last turn was interrupted and cannot go on. Your files are still there, but the agent no longer remembers this conversation. Send any message to continue; your last one is included."
   let environment ← Prog.catchFail (turnEnvironment session sandbox compute runtime shared)
     (fun error => do
       let _ ← Prog.effect "stopLeaseMonitor"

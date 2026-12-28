@@ -192,6 +192,8 @@ export interface StepBoundary {
 export interface TurnContextSnapshot {
   channelContextCursor?: string;
   messages: ModelMessage[];
+  // Asked for in the history and unanswered there. `messages` leaves these requests out.
+  openApprovalIds?: string[];
   system: SystemModelMessage[];
   // Also inside `system`; kept apart so a prepareStep rebuild does not drop them.
   ephemeralSystem: SystemModelMessage[];
@@ -1009,6 +1011,7 @@ export class Session {
 
     return {
       messages: messages,
+      openApprovalIds: openApprovalIds(history.entries),
       system: system,
       ephemeralSystem: ephemeralSystem,
       systemContextSnapshot: systemContextSnapshot,
@@ -2235,6 +2238,21 @@ function missingHarnessRole(
   return messages.some((message) => message.role === "user")
     ? undefined
     : "user";
+}
+
+function openApprovalIds(entries: StoredConversationEntry[]): string[] {
+  const open = new Set<string>();
+  for (const { event } of entries) {
+    if (typeof event.message.content === "string") continue;
+    for (const part of event.message.content) {
+      if (part.type === "tool-approval-request") open.add(part.approvalId);
+      else if (part.type === "tool-approval-response") {
+        open.delete(part.approvalId);
+      }
+    }
+  }
+
+  return [...open];
 }
 
 function projectActiveConversationEntries(

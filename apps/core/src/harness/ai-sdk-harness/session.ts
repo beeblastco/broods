@@ -58,12 +58,15 @@ const HARNESS_CANCEL_TIMEOUT_MS = 10_000;
 const HARNESS_LEASE_RENEWAL_FAILURE_LIMIT = 3;
 // An unshared machine frees after a day idle, not the default week: abandoned tasks hold none.
 const ISOLATED_SANDBOX_RELEASE_SECONDS = 24 * 60 * 60;
+const NOTHING_WAITS = /has no unfinished turn to continue/;
+const NOTHING_WAITS_TEXT =
+  "Nothing is waiting for an answer any more. Send a message to continue.";
 // The SDK continues a waiting turn only with every tool the turn began with.
 const TOOL_MISSING = /cannot continue turn because tool .* is no longer/;
 const TOOL_MISSING_TEXT =
   "A tool this conversation was using is not available. Try again later, or send /clear to start over.";
 const TURN_LOST_TEXT =
-  "The last turn was interrupted and cannot go on. Your files are still there, but the agent no longer remembers this conversation. Send your message again to continue.";
+  "The last turn was interrupted and cannot go on. Your files are still there, but the agent no longer remembers this conversation. Send any message to continue; your last one is included.";
 export const MID_TURN_STEERING_UNSUPPORTED = new Set<AiSdkHarnessType>();
 
 export interface HarnessReservationOptions {
@@ -335,10 +338,13 @@ export async function prepareHarnessTurn(
   const machine = `${compute.provider}:${runtime.reservationKey}`;
   const isNewMessage = turnContext.messages.at(-1)?.role === "user";
   // Harness-v1 takes no message while an approval waits. The machine is not opened for it.
+  // One nobody can answer any more ends below, as a cut off turn.
   if (
     isNewMessage &&
     stored?.machine === machine &&
-    stored.resumeState?.continueFrom?.pendingToolApprovals?.length
+    stored.resumeState?.continueFrom?.pendingToolApprovals?.some((approval) =>
+      turnContext.openApprovalIds?.includes(approval.approvalId),
+    )
   ) {
     throw new Error(APPROVAL_FIRST_TEXT);
   }
@@ -419,9 +425,10 @@ export async function prepareHarnessTurn(
     nativeSession.hasUnfinishedTurn()
   ) {
     stopLeaseMonitor();
+    // Saved first: a run that lost the conversation is refused here and must touch nothing.
+    await session.saveHarnessSession({ ...stored, resumeState: null });
     // A stopped session would leave the turn and its bridge on the machine.
     await destroyHarnessSession(harnessSession, true);
-    await session.saveHarnessSession({ ...stored, resumeState: null });
     throw new Error(TURN_LOST_TEXT);
   }
   let environment: string;
@@ -508,8 +515,12 @@ export async function streamHarnessTurn(
           abortSignal: abortSignal,
         })
         .catch((error: unknown): never => {
-          throw TOOL_MISSING.test(toErrorMessage(error))
-            ? new Error(TOOL_MISSING_TEXT, { cause: error })
+          const message = toErrorMessage(error);
+          if (TOOL_MISSING.test(message)) {
+            throw new Error(TOOL_MISSING_TEXT, { cause: error });
+          }
+          throw NOTHING_WAITS.test(message)
+            ? new Error(NOTHING_WAITS_TEXT, { cause: error })
             : error;
         }),
       openApprovals: (): string[] => [],
