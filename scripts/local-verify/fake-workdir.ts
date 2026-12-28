@@ -4,8 +4,8 @@
 const IMAGE = "ubuntu:24.04";
 const NAME_PREFIX = "broods-fake-workdir-";
 
-// What workdir gives a create that names no size.
-const RESOURCES = { cpu: "1 shared vCPU", memory_mb: 2048, disk_gb: 8 };
+// Not core's own default for workdir, so a case can tell the reported size from a fallback.
+export const RESOURCES = { cpu: "2 shared vCPU", memory_mb: 3072, disk_gb: 8 };
 
 export interface FakeWorkdir {
   /** Exec calls answered so far, to count what watching costs. */

@@ -2,7 +2,11 @@ import type { ObservabilityLogEntry } from "../../../packages/broods/src/observa
 import { fetchObservabilityLogs } from "../../../packages/broods/src/observability-client.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import { sealObservabilityTicket } from "../../../packages/convex/model/observabilityTicket.ts";
-import { serveFakeWorkdir, type FakeWorkdir } from "../fake-workdir.ts";
+import {
+  RESOURCES,
+  serveFakeWorkdir,
+  type FakeWorkdir,
+} from "../fake-workdir.ts";
 import {
   API_SCOPE_MARKER,
   assertStep,
@@ -25,6 +29,7 @@ interface JobRow {
 interface MachineRow {
   sandboxConfigId?: string;
   specs: { memoryMb: number; vcpu: number };
+  specsVerified?: boolean;
 }
 
 // `up --perf` with WORKDIR_URL on a free loopback port, OTEL_EXPORTER_OTLP_ENDPOINT at a Loki's
@@ -144,19 +149,29 @@ async function jobLogs(
     JSON.stringify({ started: started, job: job }),
   );
 
-  const machines = convexResult(
-    context,
-    "sandbox/instances:listForAccount",
-    { accountId: accountId },
-    "read the machine's row",
-  ) as MachineRow[];
-  const machine = machines.find(
-    (one) => one.sandboxConfigId === deployed.ids.sandboxes.box,
+  const machine = await pollUntil(
+    { initialIntervalMs: 250, maxIntervalMs: 500, timeoutMs: 10_000 },
+    async (): Promise<MachineRow | null> => {
+      const machines = convexResult(
+        context,
+        "sandbox/instances:listForAccount",
+        { accountId: accountId },
+        "read the machine's row",
+      ) as MachineRow[];
+
+      return (
+        machines.find(
+          (one) => one.sandboxConfigId === deployed.ids.sandboxes.box,
+        ) ?? null
+      );
+    },
   );
   assertStep(
     "a machine with no size set is billed at the size its host gave",
-    machine?.specs.vcpu === 1 && machine.specs.memoryMb === 2048,
-    JSON.stringify(machines),
+    machine?.specsVerified === true &&
+      machine.specs.vcpu === Number.parseFloat(RESOURCES.cpu) &&
+      machine.specs.memoryMb === RESOURCES.memory_mb,
+    JSON.stringify(machine),
   );
 
   const texts = (rows: ObservabilityLogEntry[]): string[] =>
