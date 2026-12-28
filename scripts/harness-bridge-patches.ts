@@ -134,29 +134,33 @@ const DEEPAGENTS_STOP_REPLY_FIX: [string, string][] = [
     "\tonStop: async () => {\n\t\tawait closeMcpClient().catch(() => {});\n",
   ],
 ];
-// A command shares the process group of the bridge and would outlive it. What a turn that ended by
-// itself left running goes on.
+// A command would outlive its bridge. It shares the session, but under `timeout` not the process
+// group. What a turn that ended by itself left running goes on.
 const DEEPAGENTS_COMMANDS_FIX: [string, string][] = [
   [
+    "\t\t} finally {\n\t\t\tpruneMemorySaver(",
+    "\t\t} finally {\n\t\t\tturn.hasEnded = true;\n\t\t\tpruneMemorySaver(",
+  ],
+  [
     "\t\t\tsaver: checkpointer\n\t\t});\n\t\treturn {};\n",
-    "\t\t\tsaver: checkpointer\n\t\t});\n\t\tif (currentTurn?.abortSignal.aborted) await endCommands().catch(() => {});\n\t\treturn {};\n",
+    "\t\t\tsaver: checkpointer\n\t\t});\n\t\tif (currentTurn && (!currentTurn.hasEnded || currentTurn.abortSignal.aborted)) await endCommands().catch(() => {});\n\t\treturn {};\n",
   ],
   [
     "async function closeMcpClient() {\n",
     `async function endCommands() {
 \tconst statOf = (id) => readFile(\`/proc/\${id}/stat\`, "utf8").then((stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" "), () => []);
-\tconst [, , group] = await statOf(pid);
+\tconst [, , , session] = await statOf(pid);
 \tconst launchers = /* @__PURE__ */ new Set();
 \tfor (let id = String(pid); id;) {
 \t\tlaunchers.add(id);
-\t\tconst [, parent, itsGroup] = await statOf(id);
-\t\tid = itsGroup === group ? parent : void 0;
+\t\tconst [, parent, , itsSession] = await statOf(id);
+\t\tid = itsSession === session ? parent : void 0;
 \t}
 \tfor (let round = 0, found = true; found && round < 100; round++) {
 \t\tfound = false;
 \t\tfor (const id of (await readdir("/proc")).filter((name) => /^\\d+$/.test(name) && !launchers.has(name))) {
-\t\t\tconst [state, , itsGroup] = await statOf(id);
-\t\t\tif (itsGroup !== group || state === "Z") continue;
+\t\t\tconst [state, , , itsSession] = await statOf(id);
+\t\t\tif (itsSession !== session || state === "Z") continue;
 \t\t\tfound = true;
 \t\t\ttry {
 \t\t\t\tprocess.kill(Number(id), "SIGKILL");

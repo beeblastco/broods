@@ -171,12 +171,14 @@ describe("a Deep Agents bridge it started", () => {
 // skip: needs setsid and /proc, which macOS does not have.
 describe.skipIf(!Bun.which("setsid"))("the real Deep Agents bridge", () => {
   it.each([
-    ["ends with a turn that was cut off", true, false],
-    ["ends with a cut off turn of a bridge it picked up", true, true],
-    ["goes on after a turn that ended by itself", false, false],
-  ])("a command it runs %s", async (_what, isStopped, isPickedUp) => {
+    ["ends with a turn that was cut off", "aborted", false],
+    ["ends with a cut off turn of a bridge it picked up", "aborted", true],
+    ["ends with a turn that core gave up", "running", false],
+    ["goes on after a turn that ended by itself", "ended", false],
+  ])("a command it runs %s", async (_what, turnState, isPickedUp) => {
+    const isStopped = turnState !== "ended";
     await using machine = await realBridge(
-      `(until [ -e stopped ]; do sleep 0.01; done; touch finished) & touch running; ${isStopped ? "sleep 60" : "true"}`,
+      `timeout 60 sh -c 'until [ -e stopped ]; do sleep 0.01; done; touch finished' & touch running; ${isStopped ? "sleep 60" : "true"}`,
     );
     const run = new AbortController();
     let session = await machine.start({ abortSignal: run.signal });
@@ -194,17 +196,18 @@ describe.skipIf(!Bun.which("setsid"))("the real Deep Agents bridge", () => {
     } as never);
     const ended = Promise.allSettled([turn.done]);
     await until(() => Bun.file(`${machine.home}/running`).exists());
-    if (isStopped) run.abort(new Error("stopped by the user"));
-    await ended;
+    if (turnState === "aborted") run.abort(new Error("stopped by the user"));
+    if (turnState !== "running") await ended;
     // Its reply comes after core saw it exit.
     if (!isPickedUp) machine.holdReplies();
     await session.doStop();
     await Bun.write(`${machine.home}/stopped`, "");
-    await Bun.sleep(300);
+    const isFinished = (): Promise<boolean> =>
+      Bun.file(`${machine.home}/finished`).exists();
+    await (isStopped ? Bun.sleep(300) : until(isFinished));
 
-    expect(await Bun.file(`${machine.home}/finished`).exists()).toBe(
-      !isStopped,
-    );
+    expect(await isFinished()).toBe(!isStopped);
+    expect(machine.launches()).toBe(1);
     expect(await machine.hasSavedChat()).toBe(true);
   });
 
@@ -306,6 +309,7 @@ interface RealBridge extends AsyncDisposable {
   hasSavedChat: () => Promise<boolean>;
   holdReplies: () => void;
   home: string;
+  launches: () => number;
   start: (options: StartOptions) => ReturnType<DeepAgents["doStart"]>;
 }
 
@@ -360,8 +364,9 @@ async function realBridge(command: string): Promise<RealBridge> {
     holdReplies: (): void => {
       held = started.at(-1)!.wait();
     },
+    launches: () => started.length,
     start: async (options) => {
-      port = await freePort();
+      if (!options.resumeFrom) port = await freePort();
 
       return startSession(options, {
         id: id,

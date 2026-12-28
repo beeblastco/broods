@@ -1,5 +1,5 @@
 diff --git a/dist/bridge/index.mjs b/dist/bridge/index.mjs
-index 2a705360a1254b115548d8ff8e6e3fb982c5da36..393c493b108083ca39675c5fee58a10d4de5e3db 100644
+index 2a705360a1254b115548d8ff8e6e3fb982c5da36..0590ca3ea7c7311af89d4b82cba4cf7b16b24fcd 100644
 --- a/dist/bridge/index.mjs
 +++ b/dist/bridge/index.mjs
 @@ -785,10 +785,15 @@ async function runBridge(options) {
@@ -75,7 +75,12 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..393c493b108083ca39675c5fee58a10d
  		role: "user",
  		content: typeof start.prompt === "string" ? start.prompt : start.prompt.map((part) => {
  			switch (part.type) {
-@@ -2105,11 +2110,12 @@ await runBridge({
+@@ -2101,15 +2106,17 @@ await runBridge({
+ 		try {
+ 			await runTurn(start, turn);
+ 		} finally {
++			turn.hasEnded = true;
+ 			pruneMemorySaver({ saver: checkpointer });
  		}
  	},
  	onStop: async () => {
@@ -85,28 +90,28 @@ index 2a705360a1254b115548d8ff8e6e3fb982c5da36..393c493b108083ca39675c5fee58a10d
  			path: conversationCheckpointPath,
  			saver: checkpointer
  		});
-+		if (currentTurn?.abortSignal.aborted) await endCommands().catch(() => {});
++		if (currentTurn && (!currentTurn.hasEnded || currentTurn.abortSignal.aborted)) await endCommands().catch(() => {});
  		return {};
  	},
  	onDestroy: async () => {
-@@ -2127,6 +2133,27 @@ async function loadMcpTools({ mcpServers }) {
+@@ -2127,6 +2134,27 @@ async function loadMcpTools({ mcpServers }) {
  	});
  	return mcpClient.getTools();
  }
 +async function endCommands() {
 +	const statOf = (id) => readFile(`/proc/${id}/stat`, "utf8").then((stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" "), () => []);
-+	const [, , group] = await statOf(pid);
++	const [, , , session] = await statOf(pid);
 +	const launchers = /* @__PURE__ */ new Set();
 +	for (let id = String(pid); id;) {
 +		launchers.add(id);
-+		const [, parent, itsGroup] = await statOf(id);
-+		id = itsGroup === group ? parent : void 0;
++		const [, parent, , itsSession] = await statOf(id);
++		id = itsSession === session ? parent : void 0;
 +	}
 +	for (let round = 0, found = true; found && round < 100; round++) {
 +		found = false;
 +		for (const id of (await readdir("/proc")).filter((name) => /^\d+$/.test(name) && !launchers.has(name))) {
-+			const [state, , itsGroup] = await statOf(id);
-+			if (itsGroup !== group || state === "Z") continue;
++			const [state, , , itsSession] = await statOf(id);
++			if (itsSession !== session || state === "Z") continue;
 +			found = true;
 +			try {
 +				process.kill(Number(id), "SIGKILL");
