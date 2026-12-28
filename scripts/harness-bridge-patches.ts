@@ -44,13 +44,8 @@ const DEEPAGENTS_MEMORY_FIX: [string, string][] = [
 // machine fail. With an address in the row it may be healthy and hold the only copy of the chat.
 const LEFT_OVER_BRIDGE_FIX: [string, string][] = [
   [
-    "\t\t\tawait markBridgeStarting({\n",
-    `\t\t\tif (!coords) await toolSafeSandboxSession.run({
-\t\t\t\tcommand: \`for p in $(grep -lazxFe\${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} /proc/[0-9]*/cmdline); do kill -KILL -- "-$(cut -d' ' -f5 "\\\${p%/*}/stat")"; for i in $(seq 100); do grep -q . $p || break; sleep 0.05; done; done 2>/dev/null\`,
-\t\t\t\tabortSignal: startOpts.abortSignal
-\t\t\t});
-\t\t\tawait markBridgeStarting({
-`,
+    "command: `node ${shellQuote(`${bootstrapDir}/bridge.mjs`)} --workdir ",
+    `command: \`\${coords ? "" : \`for p in $(grep -cazxF -enode -e\${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} -e--bridge-state-dir /proc/[0-9]*/cmdline | sed -n 's|/cmdline:3$||p'); do kill -KILL -- "-$(cut -d' ' -f5 $p/stat)"; for i in $(seq 100); do grep -q . $p/cmdline || break; sleep 0.05; done; done 2>/dev/null; \`}node \${shellQuote(\`\${bootstrapDir}/bridge.mjs\`)} --workdir `,
   ],
 ];
 // The bridge exits without its engine, which holds about 400 MB of the machine's memory.
@@ -139,9 +134,12 @@ async function adapterPatch(name: string, version: string): Promise<string> {
 
 function applyFixes(source: string, fixes: [string, string][]): string {
   return fixes.reduce((text, [from, to]): string => {
-    if (!text.includes(from)) throw new Error(`the adapter changed: ${from}`);
+    const [before, after, ...more] = text.split(from);
+    if (after === undefined || more.length > 0) {
+      throw new Error(`the adapter changed: ${from}`);
+    }
 
-    return text.replace(from, () => to);
+    return before + to + after;
   }, source);
 }
 

@@ -2,6 +2,7 @@ import { createDeepAgents } from "@ai-sdk/harness-deepagents";
 import { createOpenCode } from "@ai-sdk/harness-opencode";
 import { describe, expect, it } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +12,8 @@ type Adapter = Pick<ReturnType<typeof createDeepAgents>, "doStart">;
 const AUTH = { ANTHROPIC_API_KEY: "test" };
 
 // The patched adapters against real processes.
-describe.each<[string, () => Adapter]>([
+// skip: needs setsid and /proc, which macOS does not have.
+describe.skipIf(!Bun.which("setsid")).each<[string, () => Adapter]>([
   ["deepagents", (): Adapter => createDeepAgents({ auth: AUTH })],
   [
     "opencode",
@@ -24,27 +26,23 @@ describe.each<[string, () => Adapter]>([
     ["is left alone when the row has its address", true],
   ])("%s", async (_what, hasAddress) => {
     const home = await mkdtemp(join(tmpdir(), "left-over-bridge-"));
-    const scripts = [
-      `${home}/.ai-sdk-harness/.harness-bootstrap/${type}/bridge.mjs`,
-      `${home}/other.mjs`,
-    ];
-    await Promise.all(scripts.map((script) => Bun.write(script, "read line")));
-    const [bridge, other] = scripts.map((script) =>
-      Bun.spawn(
-        // The child stands for the engine: same process group, another command line.
-        [
-          "setsid",
-          "bash",
-          "-c",
-          `sleep 60 & echo $!; exec -a node bash ${script} --port 4321`,
-        ],
-        { stdin: "pipe", stdout: "pipe" },
-      ),
-    ) as [LeftOver, LeftOver];
-    const engine = Number(await firstLine(bridge));
-    const atLaunch = Promise.withResolvers<boolean[]>();
+    const script = `${home}/.ai-sdk-harness/.harness-bootstrap/${type}/bridge.mjs`;
+    const started: LeftOver[] = [];
     try {
-      const started = create().doStart({
+      await Bun.write(script, "read line");
+      await Bun.write(`${home}/other.mjs`, "read line");
+      // The child stands for the engine: same process group, another command line.
+      const bridge = startGroup(
+        `sleep 60 & echo $!; exec -a node bash ${script} --bridge-state-dir ${home}`,
+      );
+      started.push(bridge);
+      const others = [
+        `echo; exec -a node bash ${home}/other.mjs --bridge-state-dir ${home}`,
+        `echo; exec tail -f ${script}`,
+      ].map(startGroup);
+      started.push(...others);
+      const [engine] = await Promise.all([bridge, ...others].map(firstLine));
+      const launch = create().doStart({
         sessionId: "session-1",
         sessionWorkDir: `${home}/work`,
         ...(hasAddress ? { resumeFrom: rowOf(type) } : {}),
@@ -55,20 +53,22 @@ describe.each<[string, () => Adapter]>([
           readTextFile: async () => null,
           writeTextFile: async (): Promise<void> => {},
           run: ({ command }: { command: string }) => runShell(command, home),
-          spawn: async (): Promise<never> => {
-            atLaunch.resolve(
-              await Promise.all([bridge.pid, engine].map(staysAlive)),
-            );
+          spawn: async ({ command }: { command: string }): Promise<never> => {
+            // The bridge's file is no program, so the launch itself ends at once.
+            await runShell(command, home);
             throw new Error("far enough");
           },
         },
       } as never);
 
-      await expect(started).rejects.toThrow("far enough");
-      expect(await atLaunch.promise).toEqual([hasAddress, hasAddress]);
-      expect(isRunning(other.pid)).toBe(true);
+      await expect(launch).rejects.toThrow("far enough");
+      expect([bridge.pid, Number(engine)].map(isRunning)).toEqual([
+        hasAddress,
+        hasAddress,
+      ]);
+      expect(others.map(({ pid }) => isRunning(pid))).toEqual([true, true]);
     } finally {
-      for (const { pid } of [bridge, other]) endGroup(pid);
+      for (const { pid } of started) endGroup(pid);
       await rm(home, { recursive: true, force: true });
     }
   });
@@ -90,11 +90,10 @@ async function firstLine(left: LeftOver): Promise<string> {
   return new TextDecoder().decode(value).trim();
 }
 
+/** A process that ended but is not reaped yet has no command line any more. */
 function isRunning(pid: number): boolean {
   try {
-    process.kill(pid, 0);
-
-    return true;
+    return readFileSync(`/proc/${pid}/cmdline`).length > 0;
   } catch {
     return false;
   }
@@ -118,13 +117,6 @@ function rowOf(type: string): object {
   };
 }
 
-/** Gives a killed process up to half a second to be reaped. */
-async function staysAlive(pid: number): Promise<boolean> {
-  for (let i = 0; i < 50 && isRunning(pid); i++) await Bun.sleep(10);
-
-  return isRunning(pid);
-}
-
 async function runShell(
   command: string,
   home: string,
@@ -140,4 +132,11 @@ async function runShell(
   ]);
 
   return { exitCode: await shell.exited, stdout: stdout, stderr: stderr };
+}
+
+function startGroup(command: string): LeftOver {
+  return Bun.spawn(["setsid", "bash", "-c", command], {
+    stdin: "pipe",
+    stdout: "pipe",
+  });
 }
