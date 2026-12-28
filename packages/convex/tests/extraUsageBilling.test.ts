@@ -822,6 +822,21 @@ test("the bill names no price for extra usage on Hobby or before the first charg
   expect(extraOf(onHobby)).toEqual(noPrice);
 });
 
+test("the bill counts only use made on Pro against Pro's included amounts", async () => {
+  const t = await billingTest();
+  const org = await seedOrg(t, PAYER, "free", "A");
+  await seedStage(t, org);
+  await recordAt(t, FEB_10, org.accountId, { egressGb: 12 });
+  await upgrade(t, org.orgId);
+  await recordAt(t, FEB_10, org.accountId, { egressGb: 6 });
+
+  const bill = await billAt(t, org.accountId, FEB_20);
+
+  expect(
+    bill?.limits.find((limit) => limit.resource === "egressGb"),
+  ).toMatchObject({ used: 6, cap: INCLUDED_EGRESS });
+});
+
 test("the Billing page is told the extra per resource, the early charge and its day, and when the rest is charged", async () => {
   const t = await billingTest();
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");

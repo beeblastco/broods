@@ -64,8 +64,9 @@ export interface PoolUsage {
 }
 
 /**
- * Never euros, so each plan's budget stays private. `usedPercent`, `shares` and `level` are
- * the pool's (what core enforces); `totals`, `days`, `projects` and `orgShares` this org's.
+ * Never euros, so each plan's budget stays private. `usedPercent`, `shares`, `level` and
+ * `counted` are the pool's (what core enforces); `totals`, `days`, `projects` and `orgShares`
+ * this org's. `counted` is what `shares` measures: on Pro only the use made while on Pro.
  */
 export interface BudgetUsage {
   enforced: boolean;
@@ -77,6 +78,7 @@ export interface BudgetUsage {
   shares: Record<keyof ResourceCaps, number>;
   orgShares: Record<keyof ResourceCaps, number>;
   level: BudgetLevel;
+  counted: UsageAmounts;
   totals: UsageAmounts;
   days: Array<UsageAmounts & { day: string }>;
   projects?: ProjectUsage[];
@@ -367,7 +369,13 @@ export async function budgetUsage(
       ? await readPool(ctx, accountId, org, month, month === currentMonth)
       : null;
   const poolTotals = pool ? toAmounts(pool.usage, pool.storageGb) : null;
-  const shares = poolTotals ? capShares(poolTotals, caps) : orgShares;
+  const counted = pool
+    ? toAmounts(
+        countedUsage(plan, pool, month === currentMonth),
+        pool.storageGb,
+      )
+    : totals;
+  const shares = pool ? capShares(counted, caps) : orgShares;
   const usedPercent = closestShare(shares);
   const owned =
     org && pool
@@ -402,6 +410,7 @@ export async function budgetUsage(
     shares: shares,
     orgShares: orgShares,
     level: enforced ? budgetLevel(usedPercent) : "ok",
+    counted: counted,
     totals: totals,
     days: days,
     ...(poolTotals
@@ -561,6 +570,21 @@ function closestShare(shares: Record<keyof ResourceCaps, number>): number {
   return Math.max(...Object.values(shares));
 }
 
+// Pro's limits measure only the use made while on Pro; Hobby's measure the whole month.
+// An earlier month with no Pro use recorded shows its whole use.
+function countedUsage(
+  plan: Plan,
+  pool: PoolRead,
+  current: boolean,
+): UsageQuantities {
+  if (plan !== "pro") return pool.usage;
+  const onPro =
+    pool.row && "proUsage" in pool.row ? pool.row.proUsage : undefined;
+  if (!onPro && !current) return pool.usage;
+
+  return { ...EMPTY_USAGE, ...onPro };
+}
+
 function costShares(
   usage: UsageQuantities,
 ): Record<keyof ResourceCaps, number> {
@@ -641,7 +665,7 @@ async function readBudget(
   const month = meterMonth(now);
   const pool = await readPool(ctx, accountId, org, month, true);
   const shares = capShares(
-    toAmounts(pool.usage, pool.storageGb),
+    toAmounts(countedUsage(plan, pool, true), pool.storageGb),
     PLAN_LIMITS[plan].caps,
   );
 
