@@ -5230,9 +5230,26 @@ paths:
       tags: [Workspaces]
       summary: Rename a workspace file or folder
       description: >-
-        Moving a folder up is refused with 400, and nothing moves, when one of its files would
-        overwrite another. For example, `a/b` cannot move to `a` while it holds both `x` and `b/x`.
-        Rename it to an unused name first, then move it.
+        Refused with 409, and nothing moves, when a file would land on another file, on a folder of
+        the same name, below a path that is a file, or back inside the folder being moved. The
+        message names the item. A file with the same content, content type, encoding and mode is not
+        a clash: it stays, and the original is deleted. Files over 16 MiB are compared by ETag only,
+        and storage that sends no ETags treats every taken name as a clash.
+        A file over 5 GiB, or one whose new path would pass 1024 bytes with the storage prefix,
+        cannot move: the call is refused with 400, names it, and moves nothing. A folder can move
+        into an existing folder when nothing clashes. A folder moves up to 16 files at a time, so a
+        call that fails halfway leaves the rest in place, and the same call again moves it, with two
+        exceptions. If it failed between the copy and the delete of files over 16 MiB whose ETag the
+        copy changed, or of any files in storage that sends no ETags, each next call is refused and
+        names one of them: check both copies, delete one and call again. If the path, or a name
+        inside it, is both a file and a folder, the next call can be refused because the new name is
+        taken: rename what is left to an unused name. The check runs before the move: a file another
+        writer adds at the destination meanwhile is overwritten. An edit to a file while it is being
+        moved stops the move with 409, and the file is at both names: check both. If they are equal,
+        call again, or delete one when that call is refused as above; if not, delete the one you do
+        not want. Deleting a name that is also a folder removes the whole folder: delete the single
+        object in the bucket itself. An edit in the moment right before the delete can still be
+        lost.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -5269,6 +5286,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: Something already has that name at the destination, an item would land back inside the folder being moved, or a file changed during the move
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags: [Workspaces]
       summary: Delete a workspace file or folder
