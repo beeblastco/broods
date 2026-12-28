@@ -199,6 +199,7 @@ function fakeStorage(): Storage {
   return {
     accounts: {
       getById: none,
+      getByLogin: none,
       getBySecretHash: none,
       getForUser: async () => ({ refused: "not in bench" }),
       create: async () => {
