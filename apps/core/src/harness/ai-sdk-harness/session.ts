@@ -448,17 +448,25 @@ export async function prepareHarnessTurn(
     turnContext.messages.at(-1)?.role === "tool" &&
     !("runId" in nativeSession)
   ) {
-    const asked = nativeSession.hasUnfinishedTurn()
-      ? approvalIds(turnContext.messages, "tool-approval-request")
-      : [];
+    const unfinished = nativeSession.hasUnfinishedTurn();
+    const asked = approvalIds(turnContext.messages, "tool-approval-request");
     const answered = approvalIds(
       turnContext.messages.slice(-1),
       "tool-approval-response",
     );
-    if (asked.length === 0 || answered.some((id) => !asked.includes(id))) {
+    // The SDK skips an id that does not wait, and then reads on until the deadline.
+    if (
+      !unfinished ||
+      answered.length === 0 ||
+      answered.some((id) => !waiting.includes(id) || !asked.includes(id))
+    ) {
       await dispose(true);
       throw new Error(
-        waiting.some((id) => asked.includes(id))
+        unfinished &&
+          waiting.some(
+            (id) =>
+              asked.includes(id) || turnContext.openApprovalIds?.includes(id),
+          )
           ? WRONG_ANSWER_TEXT
           : NOTHING_WAITS_TEXT,
       );

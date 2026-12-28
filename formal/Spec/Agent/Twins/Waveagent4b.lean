@@ -913,15 +913,15 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   if field newest "role" == toJson "tool" && isOlderHarness then
     let unfinished ← Prog.effect "nativeSession.hasUnfinishedTurn"
     let messages := field (field options "turnContext") "messages"
-    let asked ← if truthy unfinished then do
-        pure (items (← Prog.effect "approvalIds" [messages, toJson "tool-approval-request"]))
-      else pure []
-    let answered ← Prog.effect "approvalIds"
-      [toJson [newest], toJson "tool-approval-response"]
-    if asked.isEmpty || (items answered).any (fun id => !asked.contains id) then
+    let asked := items (← Prog.effect "approvalIds" [messages, toJson "tool-approval-request"])
+    let answered := items (← Prog.effect "approvalIds"
+      [toJson [newest], toJson "tool-approval-response"])
+    let waits := (items waiting).map (fun approval => field approval "approvalId")
+    if !truthy unfinished || answered.isEmpty ||
+        answered.any (fun id => !waits.contains id || !asked.contains id) then
       dispose
       return ← Prog.throwError "Error"
-        (if (items waiting).any (fun approval => asked.contains (field approval "approvalId")) then
+        (if truthy unfinished && waits.any (fun id => asked.contains id || answerable.contains id) then
           "Your answer does not match the approval that is waiting. Approve or deny that one."
         else "Nothing is waiting for an answer any more. Send a message to continue.")
   let environment ← Prog.catchFail (turnEnvironment session sandbox compute runtime shared)

@@ -1,4 +1,5 @@
 import { describe, expect, it, jest, mock, spyOn } from "bun:test";
+import type { ModelMessage } from "ai";
 import type { AiSdkHarnessRuntime } from "../src/harness/ai-sdk-harness/runtime.ts";
 import {
   harnessReservationKey,
@@ -13,7 +14,12 @@ import {
 import type { HarnessCheckpoint } from "../src/harness/harness-checkpoint.ts";
 import { sandboxNeighbours } from "../src/harness/sandbox/live-status.ts";
 import { SandboxGoneError } from "../src/harness/sandbox/utils.ts";
-import type { StoredHarnessSession } from "../src/harness/session.ts";
+import {
+  Session,
+  type StoredHarnessSession,
+  type TurnContextSnapshot,
+} from "../src/harness/session.ts";
+import { runtime } from "../src/shared/convex/runtime.ts";
 
 const RESUME_STATE = {
   type: "resume-session",
@@ -671,22 +677,47 @@ describe("prepareHarnessTurn", () => {
   });
 
   it.each([
-    ["has another id", []],
-    ["comes with one for another id", answer.content],
+    ["no id", []],
+    ["an unknown id", ["unknown"]],
+    ["an unknown id beside the right one", ["approval-1", "unknown"]],
+    ["an older, answered id", ["approval-0"]],
+    [
+      "an older, answered id beside the right one",
+      ["approval-1", "approval-0"],
+    ],
   ])(
-    "says that an answer does not match the approval that waits when it %s",
-    async (_what, others) => {
-      const { native, options } = storedTurn("opencode", waitingState);
-      const wrong = { ...answer.content[0]!, approvalId: "approval-2" };
-      options.turnContext.messages = [
-        request,
-        { role: "tool", content: [...others, wrong] },
+    "refuses an answer with %s, and still takes the right one after it",
+    async (_what, ids) => {
+      const history: ModelMessage[] = [
+        message,
+        asks("0"),
+        answers(["approval-0"]),
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "call-0",
+              toolName: "bash",
+              output: { type: "text", value: "done" },
+            },
+          ],
+        },
+        asks("1"),
       ];
+      const { native, options } = storedTurn("opencode", waitingState);
 
+      history.push(answers(ids));
+      options.turnContext = await turnContextOf(history);
       await expect(prepareHarnessTurn(options)).rejects.toThrow(
         "Your answer does not match the approval that is waiting.",
       );
       expect(native.destroy).not.toHaveBeenCalled();
+
+      history.push(answers(["approval-1"]));
+      options.turnContext = await turnContextOf(history);
+      const turn = await prepareHarnessTurn(options);
+      turn.stopLeaseMonitor();
     },
   );
 
@@ -898,6 +929,67 @@ describe("prepareHarnessTurn", () => {
   }
 
   // A turn of a conversation whose stored session has an unfinished turn.
+  function asks(id: string): ModelMessage {
+    return {
+      role: "assistant",
+      content: [
+        {
+          type: "tool-call",
+          toolCallId: `call-${id}`,
+          toolName: "bash",
+          input: {},
+        },
+        {
+          type: "tool-approval-request",
+          approvalId: `approval-${id}`,
+          toolCallId: `call-${id}`,
+        },
+      ],
+    };
+  }
+
+  function answers(ids: string[]): ModelMessage {
+    return {
+      role: "tool",
+      content: ids.map((id) => ({
+        type: "tool-approval-response",
+        approvalId: id,
+        approved: true,
+      })),
+    };
+  }
+
+  // What core itself makes of a stored history.
+  async function turnContextOf(
+    history: ModelMessage[],
+  ): Promise<TurnContextSnapshot> {
+    const page = history.map((row, index) => ({
+      cursor: new Date(Date.now() - 60_000 + index).toISOString(),
+      event: { version: 1, sourceEventId: "event", message: row },
+    }));
+    const query = spyOn(runtime, "query").mockImplementation((async (
+      name: string,
+    ) =>
+      name === "listConversationEvents"
+        ? { page: page, isDone: true, continueCursor: null }
+        : null) as typeof runtime.query);
+    try {
+      return await new Session({
+        eventId: "event",
+        conversationKey: "conversation",
+        accountId: "acct",
+        agentId: "agent",
+        agentConfig: {
+          harness: { type: "opencode" },
+          skills: { enabled: false },
+        },
+        delivery: { kind: "async" },
+      }).createTurnContext();
+    } finally {
+      query.mockRestore();
+    }
+  }
+
   function storedTurn(
     type: "codex" | "deepagents" | "opencode",
     resumeState: StoredHarnessSession["resumeState"] = RESUME_STATE,
