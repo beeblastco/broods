@@ -226,19 +226,19 @@ test("a Pro owner shares 2 developer seats across their orgs, and adds one once 
   await expect(
     page.getByRole("button", { name: "Manage subscription", exact: true }),
   ).toBeVisible();
-  const usage = page.getByRole("region", { name: "Usage this month" });
-  await expect(usage.getByRole("columnheader")).toHaveText([
-    "This month",
+  const statement = page.getByRole("region", { name: "Statement" });
+  await expect(statement.getByRole("columnheader")).toHaveText([
+    /^[A-Z][a-z]+$/,
+    "",
     "Used",
-    "Included",
+    "Cost",
+  ]);
+  await expect(statementCells(page, "Sandbox time")).toHaveText([
+    /^Sandbox time/,
+    "",
+    "0 h of 50 h",
     "",
   ]);
-  await expect(
-    usage
-      .getByRole("row")
-      .filter({ hasText: "Sandbox time" })
-      .getByRole("cell"),
-  ).toHaveText([/^Sandbox time/, /^0 /, "50 h", ""]);
   await expect(
     page.getByText(
       "Also in Pro: 5,000 runs per minute, no limit on scheduled jobs, 10 organizations.",
@@ -274,7 +274,7 @@ test("a Pro owner shares 2 developer seats across their orgs, and adds one once 
     }),
   ).toBeVisible();
   await expect(seats.getByRole("row")).toHaveCount(3);
-  await expectBill(page, 0, "€20/month");
+  await expectStatement(page, 0, "€20.00");
 
   await page.getByRole("button", { name: "Add seat for €20/month" }).click();
   const confirm = page.getByRole("dialog", { name: "Add a developer seat" });
@@ -300,7 +300,7 @@ test("a Pro owner shares 2 developer seats across their orgs, and adds one once 
   ).toBeVisible();
 });
 
-test("an extra seat shows on the seat count and the monthly bill", async ({
+test("an extra seat shows on the seat count and the statement", async ({
   page,
 }) => {
   fileSubscription(STACK_ADMIN, subId("admin"), 2, "active");
@@ -315,33 +315,42 @@ test("an extra seat shows on the seat count and the monthly bill", async ({
     await expect(page.getByRole("button", { name: /^Add seat/ })).toHaveCount(
       0,
     );
-    await expectBill(page, 1, "€40/month");
+    await expectStatement(page, 1, "€40.00");
   } finally {
     fileSubscription(STACK_ADMIN, subId("admin"), 1, "active");
   }
 });
 
-test("with extra usage on, a Pro owner's table adds the price past each limit and its cost so far", async ({
+test("with extra usage on, a Pro owner's statement adds the price past each limit and its cost so far", async ({
   page,
 }) => {
   convex(["env", "set", "BROODS_EXTRA_USAGE_FIRST_MONTH", "2026-01"]);
   try {
     await openBilling(page, readProjectId());
-    const usage = page.getByRole("region", { name: "Usage this month" });
-    await expect(usage.getByRole("columnheader")).toHaveText([
-      "This month",
-      "Used",
-      "Included",
+    const statement = page.getByRole("region", { name: "Statement" });
+    await expect(statement.getByRole("columnheader")).toHaveText([
+      /^[A-Z][a-z]+$/,
       "",
-      "Then",
-      "Extra so far",
+      "Used",
+      "Past included",
+      "Cost",
     ]);
-    await expect(
-      usage.getByRole("row").filter({ hasText: "Egress" }).getByRole("cell"),
-    ).toHaveText([/^Egress/, /^0 /, "40 GB", "", "€0.06/GB", "–"]);
-    await expect(usage.getByText(/^Extra usage/)).toHaveCount(0);
+    await expect(statementCells(page, "Egress")).toHaveText([
+      /^Egress/,
+      "",
+      "0 GB of 40 GB",
+      "€0.06/GB",
+      "–",
+    ]);
+    await expect(statement.getByText(/^Extra usage/)).toHaveCount(0);
     await page.setViewportSize({ width: 390, height: 900 });
-    await expect(page.getByText("Then €0.06/GB")).toBeInViewport();
+    await expect(page.getByText("Past included €0.06/GB")).toBeInViewport();
+    await expect(
+      page
+        .getByRole("listitem")
+        .filter({ hasText: "Each month" })
+        .getByText("€20.00"),
+    ).toBeInViewport();
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= window.innerWidth,
@@ -513,21 +522,35 @@ async function openBilling(page: Page, projectId: string): Promise<void> {
   ).toBeVisible();
 }
 
-async function expectBill(
+// A Pro owner's statement: the plan, the extra seats when there are any, and their total.
+async function expectStatement(
   page: Page,
   extra: number,
   total: string,
 ): Promise<void> {
-  const bill = sectionNamed(page, "What you pay each month");
+  await expect(statementCells(page, "Pro plan")).toHaveText([
+    "Pro plan",
+    "includes 2 developer seats",
+    "€20.00",
+  ]);
+  await expect(statementCells(page, "Extra seats")).toHaveText(
+    extra === 0 ? [] : ["Extra seats", `${extra} × €20`, `€${extra * 20}.00`],
+  );
+  await expect(statementCells(page, "Each month")).toHaveText([
+    "Each month",
+    total,
+  ]);
   await expect(
-    bill.getByText("Pro plan (includes 2 developer seats)"),
-  ).toBeVisible();
-  await expect(
-    bill.getByText(`Extra seats (${extra} × €20/month)`),
-  ).toBeVisible();
-  await expect(
-    bill.getByRole("row").filter({ hasText: "Total" }).getByText(total),
-  ).toBeVisible();
+    page.getByRole("heading", { name: "What you pay each month" }),
+  ).toHaveCount(0);
+}
+
+function statementCells(page: Page, label: string): Locator {
+  return page
+    .getByRole("region", { name: "Statement" })
+    .getByRole("row")
+    .filter({ hasText: label })
+    .getByRole("cell");
 }
 
 function seatRow(page: Page, name: string): ReturnType<Page["locator"]> {

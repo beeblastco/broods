@@ -45,6 +45,11 @@ interface Viewer {
   ownerName: string;
 }
 
+/** Money as the Billing statement writes it: whole cents, always two decimals. */
+export function euros(cents: number): string {
+  return `€${(cents / 100).toFixed(2)}`;
+}
+
 /** Percent used while extra usage is on or paused, where it can pass 1,000. The comma is
  * fixed: a Dutch or German browser would print "2.207%", which reads like two percent. */
 export function extraPercent(percent: number): string {
@@ -184,6 +189,14 @@ export function extraUsageRows(extra: ExtraUsage, month: string): ExtraRow[] {
   ];
 }
 
+/** The month's long name, for a `2027-01` month key. */
+export function monthName(month: string): string {
+  return new Date(`${month}-01`).toLocaleDateString([], {
+    month: "long",
+    timeZone: "UTC",
+  });
+}
+
 // A void or failed charge is not charged, and its amount is never billed again either.
 function amounts(extra: ExtraUsage): {
   charged: ExtraUsage["charges"];
@@ -207,19 +220,8 @@ function day(isoDay: string): string {
   return formatDay(Date.parse(isoDay));
 }
 
-function euros(cents: number): string {
-  return `€${(cents / 100).toFixed(2)}`;
-}
-
 function firstDay(extra: ExtraUsage): string {
   return extra.firstMonth ? day(`${extra.firstMonth}-01`) : "it starts";
-}
-
-function monthName(month: string): string {
-  return new Date(`${month}-01`).toLocaleDateString([], {
-    month: "long",
-    timeZone: "UTC",
-  });
 }
 
 // From the early charge amount on, the hourly check charges it before the month closes.

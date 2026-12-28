@@ -104,11 +104,9 @@ export default function OrgSettingsPage(): React.JSX.Element {
           "mx-auto w-full",
           flush ? "flex min-h-0 flex-1 flex-col" : "px-6 pt-6 pb-12",
           !flush &&
-            (tab.id === "usage"
+            (tab.id === "usage" || tab.id === "billing"
               ? "max-w-6xl"
-              : tab.id === "billing"
-                ? "max-w-4xl"
-                : "max-w-2xl"),
+              : "max-w-2xl"),
         )}
       >
         {renderPanel()}

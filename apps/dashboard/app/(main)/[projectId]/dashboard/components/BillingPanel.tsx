@@ -40,6 +40,8 @@ import {
   extraPrice,
   extraUsageNotice,
   extraUsageRows,
+  euros,
+  monthName,
 } from "@/app/lib/extraUsage";
 import { tabHref } from "@/app/lib/navigation";
 import type { PlanTier } from "@/app/lib/pricing";
@@ -57,6 +59,7 @@ import { clientErrorData } from "@broods/convex/model/clientError";
 import {
   PRO_INCLUDED_DEVELOPER_SEATS,
   proQuantity,
+  UNIT_PRICE_EUR,
 } from "@broods/convex/model/orgBilling";
 import {
   BUDGET_WARNING_RATIO,
@@ -260,17 +263,12 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
   );
 
   return (
-    <div
-      className={cn(
-        "mx-auto grid w-full gap-8",
-        proBudget ? "max-w-205" : "max-w-156",
-      )}
-    >
+    <div className={cn("grid w-full gap-8", !proBudget && "mx-auto max-w-156")}>
       {proBudget ? (
         <ProPlan
           budget={proBudget}
           extra={extra}
-          status={seats.status}
+          seats={seats}
           summary={summary}
           usageHref={usageHref}
           actions={actions}
@@ -303,16 +301,16 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
         />
       )}
 
-      <SeatsSection seats={seats} />
+      <SeatsSection seats={seats} bill={!proBudget} />
     </div>
   );
 }
 
-// A Pro owner's plan: what was used, what Pro includes, the price past it and its cost so far.
+// A Pro owner's plan as one statement: what is charged each month, then the month's usage.
 function ProPlan({
   budget,
   extra,
-  status,
+  seats,
   summary,
   usageHref,
   actions,
@@ -320,7 +318,7 @@ function ProPlan({
 }: {
   budget: BudgetUsage;
   extra: ExtraUsage | null;
-  status: string | null;
+  seats: OrgSeats;
   summary: string;
   usageHref: string;
   actions: React.ReactNode;
@@ -336,8 +334,7 @@ function ProPlan({
             <h2 className="text-base font-semibold text-foreground">
               {PLAN_CONFIGS.pro.label}
             </h2>
-            <Badge variant="secondary">{PLAN_CONFIGS.pro.price}</Badge>
-            {statusBadge(status)}
+            {statusBadge(seats.status)}
           </div>
           <p className="mt-0.5 text-sm text-muted-foreground">{summary}</p>
         </div>
@@ -353,7 +350,11 @@ function ProPlan({
           {actions}
         </div>
       </div>
-      <UsageCard budget={budget} extra={extra} usageHref={usageHref} />
+      <Statement budget={budget} extra={extra} seats={seats} />
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="text-sm text-muted-foreground">{alsoInPro()}</p>
+        <ViewUsage href={usageHref} />
+      </div>
       {children}
       <Dialog open={comparing} onOpenChange={setComparing}>
         <DialogContent className="sm:max-w-2xl">
@@ -363,7 +364,7 @@ function ProPlan({
           <div className="overflow-hidden rounded-2xl border border-border bg-card">
             <PlanTable
               current="pro"
-              status={status}
+              status={seats.status}
               ratesEur={extra?.firstMonth ? extra.ratesEur : null}
             />
           </div>
@@ -373,18 +374,40 @@ function ProPlan({
   );
 }
 
-// The price and cost columns and the closing rows show only while extra usage is on or paused.
-function UsageCard({
+// Each total closes the rows right above it: the subscription is charged apart from extra
+// usage, so the two are never added up. Prices past the included amounts and their cost show
+// only while extra usage is on or paused.
+function Statement({
   budget,
   extra,
-  usageHref,
+  seats,
 }: {
   budget: BudgetUsage;
   extra: ExtraUsage | null;
-  usageHref: string;
+  seats: OrgSeats;
 }): React.JSX.Element {
   const priced = extra && extra.state !== "off" ? extra : null;
   const closing = priced ? extraUsageRows(priced, budget.month) : [];
+  const charges: ExtraRow[] = seats.paid
+    ? [
+        {
+          label: "Pro plan",
+          note: `includes ${PRO_INCLUDED_DEVELOPER_SEATS} developer seats`,
+          amount: euros(UNIT_PRICE_EUR * 100),
+        },
+        ...(seats.extraSeats > 0
+          ? [
+              {
+                label: "Extra seats",
+                note: `${seats.extraSeats} × €${UNIT_PRICE_EUR}`,
+                amount: euros(seats.extraSeats * UNIT_PRICE_EUR * 100),
+              },
+            ]
+          : []),
+      ]
+    : [];
+  const eachMonth = euros((1 + seats.extraSeats) * UNIT_PRICE_EUR * 100);
+  const money = priced !== null || seats.paid;
   const lines = (priced ? withStorageNote(METERED_ROWS) : METERED_ROWS).map(
     (row) => {
       const used = budget.counted[row.key];
@@ -392,10 +415,16 @@ function UsageCard({
 
       return {
         row: row,
-        used: formatAmount(used, row.unit),
-        included: budget.caps
-          ? formatAmount(budget.caps[row.share], row.unit)
-          : "No limit",
+        used: (
+          <span className="tabular-nums">
+            {formatAmount(used, row.unit)}
+            <span className="text-muted-foreground">
+              {budget.caps
+                ? ` of ${formatAmount(budget.caps[row.share], row.unit)}`
+                : ", no limit"}
+            </span>
+          </span>
+        ),
         bar: (
           <SplitBar
             share={share}
@@ -419,91 +448,125 @@ function UsageCard({
       };
     },
   );
+  const span = priced ? 4 : 3;
 
   return (
     <div className="@container overflow-hidden rounded-2xl border border-border bg-card">
-      <div className="hidden @2xl:block">
-        <Table regionLabel="Usage this month">
+      <div className="hidden @3xl:block">
+        <Table regionLabel="Statement" className="table-fixed">
           <TableHeader>
             <TableRow>
-              <TableHead>This month</TableHead>
-              <TableHead className="text-right">Used</TableHead>
-              <TableHead className="text-right">Included</TableHead>
-              <TableHead className="w-1/4 min-w-24" />
+              <TableHead className="w-57.5">
+                {monthName(budget.month)}
+              </TableHead>
+              <TableHead />
+              <TableHead className="w-37.5 text-right">Used</TableHead>
               {priced && (
-                <>
-                  <TableHead className="text-right">Then</TableHead>
-                  <TableHead className="text-right">Extra so far</TableHead>
-                </>
+                <TableHead className="w-37.5 text-right">
+                  Past included
+                </TableHead>
+              )}
+              {money && (
+                <TableHead className="w-32.5 text-right">Cost</TableHead>
               )}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {lines.map(({ row, used, included, bar, price, cost, costs }) => (
+            {charges.map((row) => (
+              <TableRow key={row.label}>
+                <TableCell>{row.label}</TableCell>
+                <TableCell colSpan={span - 1}>
+                  <span className="text-muted-foreground">{row.note}</span>
+                </TableCell>
+                <TableCell className="text-right">
+                  <span className="tabular-nums">{row.amount}</span>
+                </TableCell>
+              </TableRow>
+            ))}
+            {seats.paid && (
+              <TableRow>
+                <TableCell colSpan={span}>
+                  <TotalLabel label="Each month" />
+                </TableCell>
+                <TableCell className="text-right">
+                  <TotalAmount amount={eachMonth} />
+                </TableCell>
+              </TableRow>
+            )}
+            {lines.map(({ row, used, bar, price, cost, costs }) => (
               <TableRow key={row.key}>
                 <TableCell>
                   <ResourceLabel row={row} />
                 </TableCell>
-                <TableCell className="text-right">
-                  <span className="tabular-nums">{used}</span>
-                </TableCell>
-                <TableCell className="text-right">
-                  <span className="tabular-nums text-muted-foreground">
-                    {included}
-                  </span>
-                </TableCell>
                 <TableCell>{bar}</TableCell>
+                <TableCell className="text-right">{used}</TableCell>
                 {priced && (
-                  <>
-                    <TableCell className="text-right">
-                      <span className="tabular-nums text-muted-foreground">
-                        {price}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <span
-                        className={cn(
-                          "tabular-nums",
-                          !costs && "text-muted-foreground",
-                        )}
-                      >
-                        {cost}
-                      </span>
-                    </TableCell>
-                  </>
+                  <TableCell className="text-right">
+                    <span className="tabular-nums text-muted-foreground">
+                      {price}
+                    </span>
+                  </TableCell>
+                )}
+                {money && (
+                  <TableCell className="text-right">
+                    <span
+                      className={cn(
+                        "tabular-nums",
+                        !costs && "text-muted-foreground",
+                      )}
+                    >
+                      {cost}
+                    </span>
+                  </TableCell>
                 )}
               </TableRow>
             ))}
             {closing.map((row) => (
               <TableRow key={row.label}>
-                <TableCell colSpan={5} className="whitespace-normal">
-                  <ClosingLabel row={row} />
+                <TableCell colSpan={span} className="whitespace-normal">
+                  <TotalLabel label={row.label} note={row.note} />
                 </TableCell>
                 <TableCell className="text-right">
-                  <span className="font-semibold tabular-nums">
-                    {row.amount}
-                  </span>
+                  <TotalAmount amount={row.amount} />
                 </TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
       </div>
-      <ul className="grid divide-y divide-border text-sm @2xl:hidden">
-        {lines.map(({ row, used, included, bar, price, cost, costs }) => (
+      <ul className="grid divide-y divide-border text-sm @3xl:hidden">
+        <li className="px-3 py-2 font-medium text-muted-foreground">
+          {monthName(budget.month)}
+        </li>
+        {charges.map((row) => (
+          <li
+            key={row.label}
+            className="flex items-start justify-between gap-4 px-3 py-2.5"
+          >
+            <span>
+              {row.label}
+              <span className="block text-muted-foreground">{row.note}</span>
+            </span>
+            <span className="tabular-nums">{row.amount}</span>
+          </li>
+        ))}
+        {seats.paid && (
+          <li className="flex items-baseline justify-between gap-4 px-3 py-2">
+            <TotalLabel label="Each month" />
+            <TotalAmount amount={eachMonth} />
+          </li>
+        )}
+        {lines.map(({ row, used, bar, price, cost, costs }) => (
           <li key={row.key} className="grid gap-2 px-3 py-2.5">
             <div className="flex items-center justify-between gap-4">
               <ResourceLabel row={row} />
-              <span className="tabular-nums">
-                {used}
-                <span className="text-muted-foreground"> of {included}</span>
-              </span>
+              {used}
             </div>
             {bar}
             {priced && (
               <div className="flex items-center justify-between gap-4 tabular-nums text-muted-foreground">
-                <span>Then {price}</span>
-                {costs && <span className="text-foreground">{cost} extra</span>}
+                <span>Past included {price}</span>
+                <span className={cn(costs && "text-foreground")}>{cost}</span>
               </div>
             )}
           </li>
@@ -511,26 +574,41 @@ function UsageCard({
         {closing.map((row) => (
           <li
             key={row.label}
-            className="flex items-baseline justify-between gap-4 px-3 py-2.5"
+            className="flex items-baseline justify-between gap-4 px-3 py-2"
           >
-            <ClosingLabel row={row} />
-            <span className="font-semibold tabular-nums">{row.amount}</span>
+            <TotalLabel label={row.label} note={row.note} />
+            <TotalAmount amount={row.amount} />
           </li>
         ))}
       </ul>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-3 py-2.5">
-        <p className="text-sm text-muted-foreground">{alsoInPro()}</p>
-        <ViewUsage href={usageHref} />
-      </div>
     </div>
   );
 }
 
-function ClosingLabel({ row }: { row: ExtraRow }): React.JSX.Element {
+function TotalAmount({ amount }: { amount: string }): React.JSX.Element {
   return (
-    <span>
-      <span className="font-semibold">{row.label}</span>
-      <span className="text-muted-foreground"> · {row.note}</span>
+    <span className="my-1 inline-block text-base font-semibold tabular-nums">
+      {amount}
+    </span>
+  );
+}
+
+function TotalLabel({
+  label,
+  note,
+}: {
+  label: string;
+  note?: string;
+}): React.JSX.Element {
+  return (
+    <span className="my-1 block">
+      <span className="text-base font-semibold">{label}</span>
+      {note && (
+        <span className="block text-sm text-muted-foreground @3xl:inline">
+          <span className="hidden @3xl:inline"> · </span>
+          {note}
+        </span>
+      )}
     </span>
   );
 }
@@ -740,10 +818,13 @@ function AddSeatButton({ seats }: { seats: OrgSeats }): React.JSX.Element {
   );
 }
 
+// `bill` is off where the statement above already holds what is paid each month.
 function SeatsSection({
   seats,
+  bill,
 }: {
   seats: OrgSeats;
+  bill: boolean;
 }): React.JSX.Element | null {
   const owner = seats.enforced && seats.isOwner;
   const holders = useQuery(api.stripe.listSeatHolders, owner ? {} : "skip");
@@ -790,7 +871,7 @@ function SeatsSection({
           </div>
         )}
       </Section>
-      {paid && <MonthlyBill extraSeats={extraSeats} />}
+      {bill && paid && <MonthlyBill extraSeats={extraSeats} />}
     </>
   );
 }
