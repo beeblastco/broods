@@ -30,60 +30,7 @@ export async function handleSandboxConfigRoute(
   sandboxId?: string,
 ): Promise<Response> {
   if (!sandboxId) {
-    if (req.method === "GET") {
-      if (new URL(req.url).searchParams.get("view") === "instances") {
-        const scope = await resolveStageScope(
-          ctx,
-          req,
-          accountId,
-          "Sandbox instances",
-        );
-        if (scope instanceof Response) return scope;
-        const rows = await ctx.runQuery(
-          internal.sandbox.instances.listForStage,
-          {
-            accountId: accountId,
-            ...scope,
-          },
-        );
-
-        return json({
-          instances: rows.map((row) => ({
-            instanceId: row._id,
-            name: row.name,
-            provider: row.provider,
-            status: row.status,
-            createdAt: row.createdAt,
-            lastUsedAt: row.lastUsedAt,
-            ephemeral: row.ephemeral === true,
-            ...(row.sandboxConfigId && !row.ephemeral
-              ? {
-                  sandboxId: row.sandboxConfigId,
-                  reservationKey: row.reservationKey,
-                }
-              : {}),
-          })),
-        });
-      }
-      const cipher = await accountCipherForAction(ctx, accountId, "read");
-
-      return collectionPage("sandboxes", req, {
-        all: () =>
-          ctx.runQuery(internal.sandbox.configs.list, {
-            accountId: accountId,
-          }),
-        item: async (record) =>
-          toPublicSandboxConfigResponse(
-            record,
-            await decryptSandboxConfig(cipher, record),
-          ),
-        page: (options) =>
-          ctx.runQuery(internal.sandbox.configs.listPage, {
-            accountId: accountId,
-            paginationOpts: options,
-          }),
-      });
-    }
+    if (req.method === "GET") return await listSandboxes(ctx, req, accountId);
     if (req.method === "POST") {
       const input = normalizeCreateSandboxConfigInput(await req.json());
       // API-created sandboxes are account-scoped and boot only account-scoped snapshots.
@@ -298,4 +245,67 @@ async function encryptSandboxConfig(
     "sandboxConfigs:encryptedConfig",
     config as unknown as Record<string, unknown>,
   );
+}
+
+async function listSandboxInstances(
+  ctx: ActionCtx,
+  req: Request,
+  accountId: Id<"accounts">,
+): Promise<Response> {
+  const scope = await resolveStageScope(
+    ctx,
+    req,
+    accountId,
+    "Sandbox instances",
+  );
+  if (scope instanceof Response) return scope;
+  const rows = await ctx.runQuery(internal.sandbox.instances.listForStage, {
+    accountId: accountId,
+    ...scope,
+  });
+
+  return json({
+    instances: rows.map((row) => ({
+      instanceId: row._id,
+      name: row.name,
+      provider: row.provider,
+      status: row.status,
+      createdAt: row.createdAt,
+      lastUsedAt: row.lastUsedAt,
+      ephemeral: row.ephemeral === true,
+      ...(row.sandboxConfigId && !row.ephemeral
+        ? {
+            sandboxId: row.sandboxConfigId,
+            reservationKey: row.reservationKey,
+          }
+        : {}),
+    })),
+  });
+}
+
+async function listSandboxes(
+  ctx: ActionCtx,
+  req: Request,
+  accountId: Id<"accounts">,
+): Promise<Response> {
+  if (new URL(req.url).searchParams.get("view") === "instances")
+    return await listSandboxInstances(ctx, req, accountId);
+  const cipher = await accountCipherForAction(ctx, accountId, "read");
+
+  return collectionPage("sandboxes", req, {
+    all: () =>
+      ctx.runQuery(internal.sandbox.configs.list, {
+        accountId: accountId,
+      }),
+    item: async (record) =>
+      toPublicSandboxConfigResponse(
+        record,
+        await decryptSandboxConfig(cipher, record),
+      ),
+    page: (options) =>
+      ctx.runQuery(internal.sandbox.configs.listPage, {
+        accountId: accountId,
+        paginationOpts: options,
+      }),
+  });
 }

@@ -173,31 +173,8 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
     });
-    const live = sandboxCli("instances", "--stage", "development");
-    assertStep(
-      "a login can discover a suspended reservation in its stage",
-      live.ok &&
-        live.output.includes(reservationKey) &&
-        live.output.includes(sandboxId) &&
-        live.output.includes("suspended"),
-      live.output,
-    );
     asAdmin("stage:create", { projectId: projectId, name: "staging" });
-    const staging = sandboxCli("instances", "--stage", "staging");
-    assertStep(
-      "a second stage cannot see the development reservation",
-      staging.ok &&
-        JSON.stringify(JSON.parse(staging.output)) === '{"instances":[]}',
-      staging.output,
-    );
-    const missing = sandboxCli("instances", "--stage", "missing");
-    assertStep(
-      "an unknown stage never falls back to the account",
-      !missing.ok &&
-        !missing.output.includes(reservationKey) &&
-        missing.output.includes("404"),
-      missing.output,
-    );
+    checkInstances(sandboxCli, sandboxId, reservationKey);
     const held = (): number =>
       (
         convexResult(
@@ -391,4 +368,35 @@ async function mcpOnLogin(
     clearTimeout(timer);
     server.kill();
   }
+}
+
+function checkInstances(
+  sandboxCli: (...args: string[]) => { ok: boolean; output: string },
+  sandboxId: string,
+  reservationKey: string,
+): void {
+  const live = sandboxCli("instances", "--stage", "development");
+  assertStep(
+    "a login can discover a suspended reservation in its stage",
+    live.ok &&
+      live.output.includes(reservationKey) &&
+      live.output.includes(sandboxId) &&
+      live.output.includes("suspended"),
+    live.output,
+  );
+  const staging = sandboxCli("instances", "--stage", "staging");
+  assertStep(
+    "a second stage cannot see the development reservation",
+    staging.ok &&
+      JSON.stringify(JSON.parse(staging.output)) === '{"instances":[]}',
+    staging.output,
+  );
+  const missing = sandboxCli("instances", "--stage", "missing");
+  assertStep(
+    "an unknown stage never falls back to the account",
+    !missing.ok &&
+      !missing.output.includes(reservationKey) &&
+      missing.output.includes("404"),
+    missing.output,
+  );
 }
