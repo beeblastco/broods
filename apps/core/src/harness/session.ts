@@ -2693,6 +2693,11 @@ function validateApprovalAnswers(
   entries: StoredConversationEntry[],
   answers: ToolModelMessage[],
 ): void {
+  if (answers.length > 1) {
+    throw new Error(
+      "Send all approval decisions for this request in one tool message.",
+    );
+  }
   const calls = new Map<string, string>();
   const completed = new Set<string>();
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -2709,15 +2714,13 @@ function validateApprovalAnswers(
       if (part.type === "tool-result") completed.add(part.toolCallId);
     }
   }
-  for (const answer of answers) {
-    for (const part of answer.content) {
-      if (part.type !== "tool-approval-response") continue;
-      const call = calls.get(part.approvalId);
-      if (!call) throw new Error("This approval is no longer pending.");
-      if (completed.has(call))
-        throw new Error("This approval was already answered.");
-      completed.add(call);
-    }
+  for (const part of answers[0]!.content) {
+    if (part.type !== "tool-approval-response") continue;
+    const call = calls.get(part.approvalId);
+    if (!call) throw new Error("This approval is no longer pending.");
+    if (completed.has(call))
+      throw new Error("This approval was already answered.");
+    completed.add(call);
   }
 }
 

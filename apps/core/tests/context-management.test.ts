@@ -2009,12 +2009,42 @@ describe("ordinary agent approvals", () => {
     }
   });
 
+  it("requires one tool message per submission and accepts multiple decisions in it", async () => {
+    const history = await stubHistory([request]);
+    try {
+      const session = await approvalSession();
+      const yes = reply("call-1");
+      const no = reply("call-2", false);
+      await expect(session.createTurnContext([], [yes, no])).rejects.toThrow(
+        "one tool message",
+      );
+      const batch = {
+        role: "tool" as const,
+        content: [...yes.content, ...no.content],
+      };
+      const turn = await session.createTurnContext([], [batch]);
+      expect(
+        turn.messages.filter((message) => message.role === "tool"),
+      ).toEqual([batch]);
+    } finally {
+      history.restore();
+    }
+  });
+
   it("refuses duplicate IDs in one submission", async () => {
     const history = await stubHistory([request]);
     try {
       const session = await approvalSession();
       await expect(
-        session.createTurnContext([], [reply("call-1"), reply("call-1")]),
+        session.createTurnContext(
+          [],
+          [
+            {
+              role: "tool",
+              content: [...reply("call-1").content, ...reply("call-1").content],
+            },
+          ],
+        ),
       ).rejects.toThrow("This approval was already answered.");
     } finally {
       history.restore();

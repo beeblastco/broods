@@ -8076,7 +8076,7 @@ components:
           example: tool-approval-response
         approvalId:
           type: string
-          description: Matches a pending tool call. For agents without a harness, a saved result or a newer user message invalidates this ID.
+          description: Matches a pending tool call. For agents without a harness, send one tool message per request. A saved result or a newer user message invalidates this ID.
         approved:
           type: boolean
           description: Set to false to deny the tool execution
