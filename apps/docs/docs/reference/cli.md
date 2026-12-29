@@ -1,5 +1,7 @@
 ---
-title: CLI
+title: "Broods CLI reference: dev, deploy, run and logs"
+description: "Reference for the broods CLI on Bun and Node: sync projects, deploy stages, manage env vars and orgs, chat in the terminal and stream agent logs."
+sidebar_label: CLI
 ---
 
 # CLI reference

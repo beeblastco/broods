@@ -1,3 +1,9 @@
+---
+title: Expose Broods AI agents as MCP server tools
+description: Connect Claude Code and other MCP clients to your deployed Broods agents over HTTP at /mcp with OAuth sign-in, API keys and MCP task support.
+sidebar_label: Agents as MCP tools
+---
+
 # Agents as MCP tools
 
 Broods serves your agents on an MCP server at `/mcp`. A client such as Claude Code lists them, asks one, and gets its answer back.

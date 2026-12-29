@@ -176,9 +176,23 @@ private def vercelLifecycle (config sandbox : Json) (key : String) : Prog Unit :
       ["fi", "} 9>&-"])
   let _ ← vercelShell config sandbox script (some "/") []
 
+/-- `#assertStillMounted`: a call by a workspace's key alone cannot mount it again. -/
+private def vercelAssertStillMounted (config request : Json) : Prog Unit := do
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
+  if !truthy key then return
+  if !truthy (← Prog.effect "isWorkspaceKey" [key]) then return
+  let dir := (← vercelWorkspaceRoot config) ++ "/" ++ (← folderOf (string key))
+  let quoted ← Prog.effect "shellQuote" [toJson dir]
+  let check ← Prog.effect "sandbox.runCommand"
+    [Json.mkObj [("cmd", toJson "bash"),
+      ("args", toJson [toJson "-lc", toJson s!"mountpoint -q {string quoted}"])]]
+  if field check "exitCode" != toJson (0 : Nat) then
+    let _ ← Prog.effect "assertNamesWorkspace" [request, key]
+
 private def vercelEnsureMount (self config sandbox request : Json) (persistent : Bool) :
     Prog Unit := do
-  if !truthy (← Prog.effect "mountsWorkspace" [request]) then return
+  if !truthy (← Prog.effect "mountsWorkspace" [request]) then
+    return ← vercelAssertStillMounted config request
   let root ← vercelWorkspaceRoot config
   let mountPath ← Prog.effect "workspacePath" [request, toJson root]
   let now := intOf (← Prog.effect "Date.now") / 1000
@@ -224,10 +238,12 @@ private def vercelReattach (self config request key storedName : Json) : Prog (O
         [provider, key, storedName, field (field config "controlPlane") "accountId"]
       vercelUpsert config sandbox request key storedName
       return some sandbox
+    let _ ← Prog.effect "assertNamesWorkspace" [request, key]
     let _ ← Prog.effect "sandbox.delete"
     vercelForget config key storedName
     return none) fun error => do
     if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
+    let _ ← Prog.effect "assertNamesWorkspace" [request, key]
     vercelForget config key storedName
     return none
 
@@ -265,6 +281,8 @@ private def vercelAcquire (self config request : Json) : Prog Json :=
     if truthy storedName then
       if let some sandbox ← vercelReattach self config request key storedName then
         return sandbox
+    else
+      let _ ← Prog.effect "assertNamesWorkspace" [request, key]
     vercelCreateClaimed config request key) fun error => do
     Prog.fail (← Prog.effect "classifyVercelError" [error])
 

@@ -234,7 +234,8 @@ private def driverSession (call : Json) (sandbox : Json) : Prog Json := do
      ("description", jsStr ("Broods Workdir sandbox " ++ str (field sandbox "id"))),
      ("defaultWorkingDirectory", if nullish dir then jsStr "/workspace" else dir),
      ("env", env), ("ports", if nullish ports then .arr #[] else ports),
-     ("previewKey", previewKey), ("customHost", toJson (!undef customUrl)), ("shared", toJson (field opts "shared" == toJson true))]]
+     ("previewKey", previewKey), ("customHost", toJson (!undef customUrl)),
+     ("bridge", toJson (field opts "bridge" == toJson true)), ("shared", toJson (field opts "shared" == toJson true))]]
 
 private def optionalSignal (options : Json) : List (String × Json) :=
   if truthy (field options "abortSignal") then [("abortSignal", field options "abortSignal")] else []

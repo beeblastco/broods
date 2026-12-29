@@ -1,3 +1,9 @@
+---
+title: Agent tools, MCP servers and tool approvals
+description: Give Broods agents provider tools, Streamable HTTP MCP servers with OAuth, tool approvals, sandbox stand-in tools and built-in agent tools.
+sidebar_label: Tools and MCP
+---
+
 # Tools
 
 An agent gets tools from four places:
@@ -255,6 +261,8 @@ export const researcher = defineAgent({
 | SSE or `broods run`     | The stream sends an approval request. Resume with a `tool-approval-response`.     |
 | Background run          | Status becomes `awaiting_approval` with an `approvals` list.                      |
 | Channel                 | The tool is denied with "Tool approval is only supported through the direct API." |
+
+For Deep Agents and OpenCode, send one tool message with one decision per pending approval ID. You can approve some calls and deny others. A partial answer runs no tools and lists the missing IDs. Retry with the full set before sending another message. Duplicate and unknown IDs are refused.
 
 Keep approval off for agents that only live in channels. Approval also breaks subagents that inherit it. See [Subagents](subagents.md).
 

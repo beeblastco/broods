@@ -158,6 +158,12 @@ const TRACE: readonly DockTracePart[] = [
 ];
 
 const MESSAGES: readonly CopilotMessage[] = [
+  { id: "list:you", role: "user", text: "add an agent" },
+  {
+    id: "list:broods",
+    role: "broods",
+    text: "Which kind of agent should I add? Options:\n\n- **A new agent in code**, with its own file in `broods/` next to `notes`, deployed from GitHub. Tell me its name and what it should do.\n\n- **A copy of `notes`'s setup** (same model and MCP servers) under a new name.\n\nThen I will:\n\n1. Write the file.\n2. Show you the diff.",
+  },
   { id: "ask:you", role: "user", text: "connect deepwiki to broods" },
   {
     answeredAt: 9_400,

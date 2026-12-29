@@ -59,6 +59,7 @@ import {
   isUserConversationKey,
 } from "../shared/runtime-keys.ts";
 import { isMissingS3Error, readS3TextHead } from "../shared/s3.ts";
+import { ISOLATED_SANDBOX_RELEASE_SECONDS } from "../shared/sandbox.ts";
 import { getStorage } from "../shared/storage.ts";
 import {
   resolveAgentRuntime,
@@ -192,6 +193,8 @@ export interface StepBoundary {
 export interface TurnContextSnapshot {
   channelContextCursor?: string;
   messages: ModelMessage[];
+  // Asked for in the history and still answerable by a person. `messages` leaves them out.
+  openApprovalIds?: string[];
   system: SystemModelMessage[];
   // Also inside `system`; kept apart so a prepareStep rebuild does not drop them.
   ephemeralSystem: SystemModelMessage[];
@@ -1009,6 +1012,11 @@ export class Session {
 
     return {
       messages: messages,
+      // Nobody can answer on a channel, and a subagent, which has no delivery, answers to a parent.
+      openApprovalIds:
+        this.delivery && this.delivery.kind !== "channel"
+          ? openApprovalIds(history.entries)
+          : [],
       system: system,
       ephemeralSystem: ephemeralSystem,
       systemContextSnapshot: systemContextSnapshot,
@@ -2235,6 +2243,27 @@ function missingHarnessRole(
   return messages.some((message) => message.role === "user")
     ? undefined
     : "user";
+}
+
+function openApprovalIds(entries: StoredConversationEntry[]): string[] {
+  // By then the machine that waits for the answer is released.
+  const oldest = new Date(
+    Date.now() - ISOLATED_SANDBOX_RELEASE_SECONDS * 1000,
+  ).toISOString();
+  const open = new Set<string>();
+  for (const { createdAt, event } of entries) {
+    if (createdAt < oldest || typeof event.message.content === "string") {
+      continue;
+    }
+    for (const part of event.message.content) {
+      if (part.type === "tool-approval-request") open.add(part.approvalId);
+      else if (part.type === "tool-approval-response") {
+        open.delete(part.approvalId);
+      }
+    }
+  }
+
+  return [...open];
 }
 
 function projectActiveConversationEntries(

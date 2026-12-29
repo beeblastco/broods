@@ -3,6 +3,7 @@ import { action, type ActionCtx } from "../_generated/server";
 import type { Id } from "../_generated/dataModel";
 import { api, internal } from "../_generated/api";
 import { authKit } from "../auth";
+import type { ApiErrorBody } from "../model/apiError";
 import { ClientError } from "../model/clientError";
 import { serviceEnv, serviceHeaders } from "../model/serviceBridge";
 
@@ -236,6 +237,11 @@ async function callLifecycle(
     });
 
     return null;
+  }
+  if (res.status === 409) {
+    // A refusal says what to do next, and Convex hides the text of any other error.
+    const { error } = (await res.json()) as ApiErrorBody;
+    throw new ClientError(error.message, "conflict");
   }
   if (!res.ok) {
     throw new Error(

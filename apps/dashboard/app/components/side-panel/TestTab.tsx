@@ -367,7 +367,7 @@ const MessageBubble = memo(function MessageBubble({
         {text.trim() && (
           <Streamdown
             components={MARKDOWN_IMAGE_COMPONENTS}
-            className="min-w-0 text-sm [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_pre]:max-w-full [&_pre]:overflow-x-auto"
+            className="markdown-lists min-w-0 text-sm [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_pre]:max-w-full [&_pre]:overflow-x-auto"
           >
             {text}
           </Streamdown>

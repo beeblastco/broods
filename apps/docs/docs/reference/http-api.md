@@ -1,5 +1,7 @@
 ---
-title: HTTP and WebSocket API
+title: HTTP and WebSocket API for running AI agents
+description: "Call Broods AI agents from any language over HTTP, SSE and WebSocket: authenticate requests, start or poll runs, answer questions and steer turns."
+sidebar_label: HTTP and WebSocket
 ---
 
 # HTTP and WebSocket API
