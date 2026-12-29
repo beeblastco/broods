@@ -162,10 +162,14 @@ test("workspace files keep credentials private and require confirmation before c
         switch (url.searchParams.get("path")) {
           case "bad":
             return new Response(new Uint8Array([255]));
+          case "limit":
+            return new Response("a".repeat(512 * 1024));
+          case "redirect":
+            return Response.redirect(url.origin + "/content");
           case "large":
             return new Response(new Uint8Array(512 * 1024 + 1));
-          case "missing":
-            return new Response(null, { status: 404 });
+          case "failed":
+            return new Response(null, { status: 500 });
           default:
             return new Response("\uFEFFhello");
         }
@@ -249,13 +253,17 @@ test("workspace files keep credentials private and require confirmation before c
     "POST",
     "DELETE",
   ]);
-  expect(await call("read", { path: "large" })).toContain("512 KiB");
-  expect(await call("read", { path: "missing" })).toContain("HTTP 404");
-  const invalid = await client.callTool({
-    name: "workspace-file",
-    arguments: { workspaceId: "ws", path: "bad", action: "read" },
-  });
-  expect(invalid.isError).toBe(true);
+  const atLimit = await call("read", { path: "limit" });
+  expect(atLimit).toContain("a".repeat(512 * 1024));
+  for (const path of ["bad", "large", "failed", "redirect"]) {
+    const invalid = await client.callTool({
+      name: "workspace-file",
+      arguments: { workspaceId: "ws", path: path, action: "read" },
+    });
+    expect(invalid.isError).toBe(true);
+    if (path === "large") expect(resultText(invalid)).toContain("512 KiB");
+    if (path === "failed") expect(resultText(invalid)).toContain("HTTP 500");
+  }
 });
 
 test("an account credential registers the config plane, without the destructive or CLI tools", async (): Promise<void> => {
