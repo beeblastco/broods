@@ -316,7 +316,8 @@ async function mcpOnLogin(
       "MCP shows a temporary instance without a reservation key",
       listed.ok &&
         listed.text.includes("one-call") &&
-        !listed.text.includes("reservationKey"),
+        !listed.text.includes("reservationKey") &&
+        !listed.text.includes("sandboxId"),
       listed.text,
     );
     const made = await call("create-resource", {

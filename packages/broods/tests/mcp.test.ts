@@ -45,6 +45,73 @@ afterEach(async (): Promise<void> => {
   }
 });
 
+test("sandbox discovery uses stage defaults but controls need an exact reservation", async (): Promise<void> => {
+  const calls: string[] = [];
+  openPlane = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req): Response => {
+      const url = new URL(req.url);
+      calls.push(url.pathname + url.search);
+
+      return Response.json(
+        req.method === "GET" ? { instances: [] } : { status: "ok" },
+      );
+    },
+  });
+  const login = new BroodsAccountClient({
+    baseUrl: openPlane.url.origin,
+    sessionToken: "bcli_test",
+  });
+  const client = await connect({
+    login: login,
+    scope: { project: "demo", stage: "dev" },
+  });
+  const call = async (args: Record<string, unknown>): Promise<boolean> =>
+    (await client.callTool({ name: "sandbox-action", arguments: args }))
+      .isError === true;
+  expect(await call({ action: "list" })).toBe(false);
+  expect(await call({ action: "list", stage: "qa" })).toBe(false);
+  expect(calls.splice(0)).toEqual([
+    "/v1/sandboxes?project=demo&stage=dev&view=instances",
+    "/v1/sandboxes?project=demo&stage=qa&view=instances",
+  ]);
+  for (const action of [
+    "suspend",
+    "resume",
+    "terminate",
+    "open-terminal",
+    "snapshot",
+  ]) {
+    const target = {
+      action: action,
+      sandboxId: "box",
+      reservationKey: "key",
+      name: "image",
+    };
+    expect(await call({ action: action, sandboxId: "box" })).toBe(true);
+    expect(await call({ action: action, reservationKey: "key" })).toBe(true);
+    expect(await call({ ...target, stage: "qa" })).toBe(true);
+    expect(await call({ ...target, project: "other" })).toBe(true);
+    expect(calls).toEqual([]);
+    expect(await call(target)).toBe(false);
+    expect(calls.splice(0)).toEqual([
+      "/v1/sandboxes/box/" + (action === "open-terminal" ? "terminal" : action),
+    ]);
+  }
+  await client.close();
+  const bare = await connect({ login: login });
+  expect(
+    (
+      await bare.callTool({
+        name: "sandbox-action",
+        arguments: { action: "list" },
+      })
+    ).isError,
+  ).toBe(true);
+  expect(calls).toEqual([]);
+});
+
 test("a stored login alone serves the config plane and the log, trace and usage reads", async (): Promise<void> => {
   const client = await connect({
     login: new BroodsAccountClient({
