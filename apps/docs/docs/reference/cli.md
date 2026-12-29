@@ -679,7 +679,7 @@ claude mcp add broods -- broods mcp
 
 Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `sandbox-action` suspends, resumes, terminates, snapshots or opens a terminal on a reservation. The others are `list-machines`, `set-machine-agents`, `list-cron-runs`, `dreams`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
-Use `workspace-file` with a `workspaceId` and an `action`. Use `list` with an optional folder `path`, or `read` with a file `path`. Reads and uploads support up to 512 KiB per file. Set `encoding` to `base64` for binary files. The default is UTF-8 text.
+Use `workspace-file` with a `workspaceId` and an `action`. Use `list` with an optional folder `path`, or `read` with a file `path`. A read returns `content` and `encoding`. Reads and uploads support up to 512 KiB per file. Set `encoding` to `base64` for binary files. The default is UTF-8 text.
 
 The following actions require `path` and `confirm: true`. The agent can set this flag itself. `upload` writes `content` using the selected encoding and can replace a file. `move` takes a `newPath`. Both `move` and `delete` include everything under a folder. `link` creates a download URL that anyone can use for one day by default. Set `expiresInSeconds` for a different lifetime up to 30 days.
 

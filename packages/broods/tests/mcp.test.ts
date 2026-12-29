@@ -159,7 +159,16 @@ test("workspace files keep credentials private and require confirmation before c
       if (url.pathname === "/content") {
         expect(req.headers.has("authorization")).toBe(false);
 
-        return new Response("hello");
+        switch (url.searchParams.get("path")) {
+          case "bad":
+            return new Response(new Uint8Array([255]));
+          case "large":
+            return new Response(new Uint8Array(512 * 1024 + 1));
+          case "missing":
+            return new Response(null, { status: 404 });
+          default:
+            return new Response("\uFEFFhello");
+        }
       }
       calls.push(req.method);
       expect(req.headers.get("authorization")).toBe("Bearer bcli_test");
@@ -173,7 +182,7 @@ test("workspace files keep credentials private and require confirmation before c
       if (req.method === "GET")
         return Response.json(
           url.searchParams.has("path")
-            ? { url: url.origin + "/content" }
+            ? { url: url.origin + "/content" + url.search }
             : { files: [{ path: "dir/file" }, { path: "dir2/file" }] },
         );
       if (req.method === "POST") {
@@ -212,9 +221,15 @@ test("workspace files keep credentials private and require confirmation before c
   for (const action of ["upload", "move", "delete", "link"])
     expect(await call(action)).toContain("confirm:true");
   expect(calls).toEqual([]);
-  expect(await call("list", { path: "dir" })).toBe('[{"path":"dir/file"}]');
-  expect(await call("read")).toBe('"hello"');
-  expect(await call("read", { encoding: "base64" })).toBe('"aGVsbG8="');
+  expect(await call("list", { path: " dir " })).toBe('[{"path":"dir/file"}]');
+  expect(JSON.parse(await call("read"))).toEqual({
+    content: "\uFEFFhello",
+    encoding: "text",
+  });
+  expect(JSON.parse(await call("read", { encoding: "base64" }))).toEqual({
+    content: "77u/aGVsbG8=",
+    encoding: "base64",
+  });
   expect(await call("upload", { content: "hello", confirm: true })).toContain(
     "dir/file",
   );
@@ -234,6 +249,13 @@ test("workspace files keep credentials private and require confirmation before c
     "POST",
     "DELETE",
   ]);
+  expect(await call("read", { path: "large" })).toContain("512 KiB");
+  expect(await call("read", { path: "missing" })).toContain("HTTP 404");
+  const invalid = await client.callTool({
+    name: "workspace-file",
+    arguments: { workspaceId: "ws", path: "bad", action: "read" },
+  });
+  expect(invalid.isError).toBe(true);
 });
 
 test("an account credential registers the config plane, without the destructive or CLI tools", async (): Promise<void> => {

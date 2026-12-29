@@ -298,7 +298,7 @@ async function readWorkspaceContent(
 
   return encoding === "base64"
     ? bytes.toString("base64")
-    : new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    : new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
 function requireScope(
@@ -543,6 +543,98 @@ export function registerDestructive(
 
 function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   server.registerTool(
+    "workspace-file",
+    {
+      description: `List or read files by workspaceId. Read returns UTF-8 text or base64, up to 512 KiB. Upload takes text or base64 content and can overwrite. Move and delete include folders. Link allows anyone with the URL to download. All four need confirm:true. ${UNTRUSTED}`,
+      inputSchema: {
+        action: z.enum(["list", "read", "upload", "move", "delete", "link"]),
+        workspaceId: z.string().min(1),
+        path: z.string().min(1).optional(),
+        newPath: z.string().min(1).optional(),
+        content: z.string().optional(),
+        encoding: z.enum(["text", "base64"]).default("text"),
+        expiresInSeconds: z.number().int().positive().max(2592000).optional(),
+        confirm: z.boolean().optional(),
+      },
+    },
+    async ({
+      action,
+      workspaceId,
+      path,
+      newPath,
+      content,
+      encoding,
+      expiresInSeconds,
+      confirm,
+    }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        if (action === "list") {
+          const files = await client.listWorkspaceFiles(workspaceId);
+          const prefix = path?.trim().replace(/^\/+|\/+$/g, "");
+
+          return prefix
+            ? files.filter(
+                (file): boolean =>
+                  file.path === prefix || file.path.startsWith(`${prefix}/`),
+              )
+            : files;
+        }
+        if (!path) throw new Error(`${action} needs path`);
+        if (action === "read") {
+          const url = await client.getWorkspaceFileUrl(workspaceId, path);
+          if (!url) throw new Error("File not found");
+
+          return {
+            content: await readWorkspaceContent(url, encoding),
+            encoding: encoding,
+          };
+        }
+        assertConfirmed(confirm, `Confirm ${action} for ${path}.`);
+        switch (action) {
+          case "upload": {
+            if (content === undefined) throw new Error("upload needs content");
+            const bytes = Buffer.from(
+              content,
+              encoding === "text" ? "utf8" : "base64",
+            );
+            const base64 = bytes.toString("base64");
+            if (encoding === "base64" && base64 !== content)
+              throw new Error("Invalid base64 content");
+
+            return await client.uploadWorkspaceFile(workspaceId, {
+              path: path,
+              contentBase64: base64,
+            });
+          }
+          case "move":
+            if (!newPath) throw new Error("move needs newPath");
+
+            return {
+              renamed: await client.renameWorkspaceFile(
+                workspaceId,
+                path,
+                newPath,
+              ),
+            };
+          case "delete":
+            return {
+              deleted: await client.deleteWorkspaceFile(workspaceId, path),
+            };
+          case "link": {
+            const link = await client.createWorkspaceDownloadLink(
+              workspaceId,
+              path,
+              { expiresInSeconds: expiresInSeconds },
+            );
+            if (!link) throw new Error("File not found");
+
+            return link;
+          }
+        }
+      }),
+  );
+
+  server.registerTool(
     "list-machines",
     {
       description:
@@ -662,95 +754,6 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
               reservationKey,
               name,
             );
-        }
-      }),
-  );
-
-  server.registerTool(
-    "workspace-file",
-    {
-      description: `List or read files by workspaceId. Read returns UTF-8 text or base64, up to 512 KiB. Upload takes text or base64 content and can overwrite. Move and delete include folders. Link allows anyone with the URL to download. All four need confirm:true. ${UNTRUSTED}`,
-      inputSchema: {
-        action: z.enum(["list", "read", "upload", "move", "delete", "link"]),
-        workspaceId: z.string().min(1),
-        path: z.string().min(1).optional(),
-        newPath: z.string().min(1).optional(),
-        content: z.string().optional(),
-        encoding: z.enum(["text", "base64"]).default("text"),
-        expiresInSeconds: z.number().int().positive().max(2592000).optional(),
-        confirm: z.boolean().optional(),
-      },
-    },
-    async ({
-      action,
-      workspaceId,
-      path,
-      newPath,
-      content,
-      encoding,
-      expiresInSeconds,
-      confirm,
-    }): Promise<CallToolResult> =>
-      await attempt(async (): Promise<unknown> => {
-        if (action === "list") {
-          const files = await client.listWorkspaceFiles(workspaceId);
-          const prefix = path?.replace(/^\/+|\/+$/g, "");
-
-          return prefix
-            ? files.filter(
-                (file): boolean =>
-                  file.path === prefix || file.path.startsWith(`${prefix}/`),
-              )
-            : files;
-        }
-        if (!path) throw new Error(`${action} needs path`);
-        if (action === "read") {
-          const url = await client.getWorkspaceFileUrl(workspaceId, path);
-          if (!url) throw new Error("File not found");
-
-          return await readWorkspaceContent(url, encoding);
-        }
-        assertConfirmed(confirm, `Confirm ${action} for ${path}.`);
-        switch (action) {
-          case "upload": {
-            if (content === undefined) throw new Error("upload needs content");
-            const bytes = Buffer.from(
-              content,
-              encoding === "text" ? "utf8" : "base64",
-            );
-            const base64 = bytes.toString("base64");
-            if (encoding === "base64" && base64 !== content)
-              throw new Error("Invalid base64 content");
-
-            return await client.uploadWorkspaceFile(workspaceId, {
-              path: path,
-              contentBase64: base64,
-            });
-          }
-          case "move":
-            if (!newPath) throw new Error("move needs newPath");
-
-            return {
-              renamed: await client.renameWorkspaceFile(
-                workspaceId,
-                path,
-                newPath,
-              ),
-            };
-          case "delete":
-            return {
-              deleted: await client.deleteWorkspaceFile(workspaceId, path),
-            };
-          case "link": {
-            const link = await client.createWorkspaceDownloadLink(
-              workspaceId,
-              path,
-              { expiresInSeconds: expiresInSeconds },
-            );
-            if (!link) throw new Error("File not found");
-
-            return link;
-          }
         }
       }),
   );
