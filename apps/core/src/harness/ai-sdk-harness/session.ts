@@ -179,7 +179,11 @@ export async function openAiSdkHarnessSession(
     harnessSessionParking(options.type) === "checkpoint"
       ? stored?.checkpoint?.state
       : stored?.resumeState;
-  const fresh = { sessionId: crypto.randomUUID() };
+  // A session that lost its turn keeps its id: the SDK names the folder with the files after it.
+  const fresh = {
+    sessionId:
+      stored && resumeFrom === null ? stored.sessionId : crypto.randomUUID(),
+  };
   if (!stored || !resumeFrom) {
     return startHarnessSession(options, createSession, fresh);
   }

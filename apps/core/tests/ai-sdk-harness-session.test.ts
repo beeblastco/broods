@@ -112,6 +112,31 @@ describe("openAiSdkHarnessSession", () => {
     );
   });
 
+  it("starts again under the same id when the stored session lost its turn", async () => {
+    const createSession = mock(async () => ({ sessionId: "native-session" }));
+
+    await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
+      agent: { createSession: createSession } as never,
+      sandbox: { createSession: async () => ({}) } as never,
+      stored: {
+        harnessType: "deepagents",
+        sessionId: "native-session",
+        resumeState: null,
+        machine: "workdir:machine",
+      },
+      type: "deepagents",
+    });
+
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "native-session" }),
+    );
+    expect(createSession).not.toHaveBeenCalledWith(
+      expect.objectContaining({ resumeFrom: expect.anything() }),
+    );
+  });
+
   // A core without this field ran the session on a machine under another key.
   it("starts fresh from a row that names no machine, though this turn's machine is there", async () => {
     const createSession = mock(async () => ({ sessionId: "fresh" }));

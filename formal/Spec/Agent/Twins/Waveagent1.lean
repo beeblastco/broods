@@ -1546,7 +1546,8 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
   let parking ← Prog.effect "harnessSessionParking" [kind]
   let resumeFrom := if parking == toJson "checkpoint"
     then field (field stored "checkpoint") "state" else field stored "resumeState"
-  let id ← Prog.effect "crypto.randomUUID"
+  let id ← if hasStored && resumeFrom == Json.null
+    then pure (field stored "sessionId") else Prog.effect "crypto.randomUUID"
   let fresh := Prog.effect "startHarnessSession" [opts, create, obj [("sessionId", id)]]
   if !hasStored || !truth resumeFrom then
     return ← fresh
