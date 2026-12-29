@@ -2035,6 +2035,7 @@ describe("ordinary agent approvals", () => {
         [reply("call-2", false)],
       );
       expect(turn.messages.at(-1)).toEqual(reply("call-2", false));
+      expect(JSON.stringify(turn.messages)).toContain("tool-approval-request");
     } finally {
       history.restore();
     }

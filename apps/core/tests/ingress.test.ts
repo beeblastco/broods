@@ -1614,6 +1614,9 @@ describe("queued command and approval admission", (): void => {
         ],
       },
     ];
+    expect(
+      await admittedMode({ events: events, requestedMode: "reject" }),
+    ).toBe("reject");
     for (const mode of ["steer", "collect"] as const) {
       expect(await admittedMode({ events: events, requestedMode: mode })).toBe(
         "followup",

@@ -278,11 +278,12 @@ export async function acceptIngress(
     (input.requestedMode === "steer" || input.requestedMode === "collect");
   const candidate: IngressCandidate =
     ownTurn ||
-    input.events.some(
-      (event) =>
-        event.role === "tool" &&
-        event.content.some((part) => part.type === "tool-approval-response"),
-    ) ||
+    (input.requestedMode !== "reject" &&
+      input.events.some(
+        (event) =>
+          event.role === "tool" &&
+          event.content.some((part) => part.type === "tool-approval-response"),
+      )) ||
     queuedCommand(
       input.events,
       input.delivery.kind === "channel" ? input.delivery.channel : undefined,
