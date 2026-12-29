@@ -1,5 +1,6 @@
+import { HarnessAgent, type HarnessAgentAdapter } from "@ai-sdk/harness/agent";
 import { describe, expect, it, jest, mock, spyOn } from "bun:test";
-import type { ModelMessage } from "ai";
+import { jsonSchema, tool, type ModelMessage, type ToolSet } from "ai";
 import type { AiSdkHarnessRuntime } from "../src/harness/ai-sdk-harness/runtime.ts";
 import {
   harnessReservationKey,
@@ -27,8 +28,6 @@ const RESUME_STATE = {
   specificationVersion: "harness-v1",
   data: { threadId: "thread-1" },
 } as const;
-// What a detach returns: the address of the bridge that stays up.
-const ATTACH_STATE = { ...RESUME_STATE, data: { bridge: { port: 4321 } } };
 const CHECKPOINT: HarnessCheckpoint = {
   openApprovals: ["approval-1"],
   state: { runId: "run-1", data: "log" } as never,
@@ -284,6 +283,7 @@ describe("openAiSdkHarnessSession", () => {
               return {
                 sessionId: start.sessionId,
                 ...(v2 ? { runId: "run-1" } : {}),
+                hasUnfinishedTurn: (): boolean => false,
                 stop: async () => RESUME_STATE,
               };
             },
@@ -312,11 +312,9 @@ describe("openAiSdkHarnessSession", () => {
               stored = state;
             },
           } as never,
-          isStored: stored !== null,
           machine: machine,
           reservationKey: "conversation",
           settled: true,
-          successful: true,
           type: type,
         });
 
@@ -499,7 +497,6 @@ describe("prepareHarnessTurn", () => {
       log.mockRestore();
 
       expect(logged).toBe(0);
-      expect(turn.isStored).toBe(true);
       expect(machine.destroy).not.toHaveBeenCalled();
       expect(machine.stop).toHaveBeenCalledTimes(1);
       expect(save.mock.calls.map(([row]) => row)).toMatchObject(
@@ -544,6 +541,7 @@ describe("prepareHarnessTurn", () => {
 
   const waitingState = {
     ...RESUME_STATE,
+    data: { ...RESUME_STATE.data, bridge: { port: 4321 } },
     continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
   } as never;
 
@@ -597,11 +595,11 @@ describe("prepareHarnessTurn", () => {
       await expect(prepareHarnessTurn(options)).rejects.toThrow(
         "The last turn was ended and cannot go on.",
       );
-      expect(native.destroy).toHaveBeenCalledTimes(1);
+      expect(native.destroy).not.toHaveBeenCalled();
       expect(machine.stop).toHaveBeenCalledTimes(1);
       expect(machine.destroy).not.toHaveBeenCalled();
-      expect(save.mock.calls).toMatchObject([
-        [{ sessionId: "native-session", resumeState: null }],
+      expect(save.mock.calls.map(([row]) => row.resumeState)).toEqual([
+        RESUME_STATE,
       ]);
     },
   );
@@ -660,24 +658,9 @@ describe("prepareHarnessTurn", () => {
     },
   );
 
-  it("keeps the bridge of a deepagents chat when an answer finds nothing waiting", async () => {
-    const { machine, native, options, save } = storedTurn("deepagents");
-    native.hasUnfinishedTurn = (): boolean => false;
-    options.turnContext.messages = [request, answer];
-
-    await expect(prepareHarnessTurn(options)).rejects.toThrow(
-      "Nothing is waiting for an answer any more.",
-    );
-    expect(native.detach).toHaveBeenCalledTimes(1);
-    expect(native.stop).not.toHaveBeenCalled();
-    expect(machine.stop).not.toHaveBeenCalled();
-    expect(save.mock.calls).toMatchObject([
-      [{ sessionId: "native-session", resumeState: ATTACH_STATE }],
-    ]);
-  });
-
   it.each([
     ["no id", []],
+    ["a duplicate id", ["approval-1", "approval-1"]],
     ["an unknown id", ["unknown"]],
     ["an unknown id beside the right one", ["approval-1", "unknown"]],
     ["an older, answered id", ["approval-0"]],
@@ -715,6 +698,41 @@ describe("prepareHarnessTurn", () => {
       expect(native.destroy).not.toHaveBeenCalled();
 
       history.push(answers(["approval-1"]));
+      options.turnContext = await turnContextOf(history);
+      const turn = await prepareHarnessTurn(options);
+      turn.stopLeaseMonitor();
+    },
+  );
+
+  it.each(["deepagents", "opencode"] as const)(
+    "%s keeps both approvals after separate answers and takes a complete retry",
+    async (type) => {
+      const ids = ["approval-1", "approval-2"];
+      const waiting = {
+        ...RESUME_STATE,
+        harnessId: type,
+        continueFrom: {
+          pendingToolApprovals: ids.map((id) => ({ approvalId: id })),
+        },
+      } as never;
+      const { options, save, native } = storedTurn(type, waiting);
+      const history = [message, asks("1"), asks("2")];
+      for (const [id, missing] of [
+        [ids[0]!, ids[1]!],
+        [ids[1]!, ids[0]!],
+      ] as const) {
+        history.push(answers([id]));
+        options.turnContext = await turnContextOf(history);
+        await expect(prepareHarnessTurn(options)).rejects.toThrow(
+          `Answer all pending approvals together. Missing IDs: ${missing}`,
+        );
+        expect(save).toHaveBeenLastCalledWith(
+          expect.objectContaining({ resumeState: waiting }),
+        );
+        expect(native.destroy).not.toHaveBeenCalled();
+      }
+      expect(options.turnContext.openApprovalIds).toEqual([]);
+      history.push(answers(ids));
       options.turnContext = await turnContextOf(history);
       const turn = await prepareHarnessTurn(options);
       turn.stopLeaseMonitor();
@@ -998,7 +1016,7 @@ describe("prepareHarnessTurn", () => {
       sessionId: "native-session",
       ...(type === "codex" ? { runId: "run-1" } : {}),
       destroy: mock(async (): Promise<void> => {}),
-      detach: mock(async () => ATTACH_STATE),
+      detach: mock(async () => resumeState),
       hasUnfinishedTurn: (): boolean => true,
       stop: mock(async () => resumeState),
     };
@@ -1099,35 +1117,35 @@ describe("prepareHarnessTurn", () => {
 
 describe("parkAiSdkHarnessSession", () => {
   function parked(overrides: {
-    detach?: () => Promise<unknown>;
-    save?: () => Promise<void>;
+    load?: () => Promise<unknown>;
+    save?: (state: unknown) => Promise<void>;
     stop?: () => Promise<unknown>;
   }) {
     const native = {
       sessionId: "native-session",
       destroy: mock(async (): Promise<void> => {}),
-      detach: mock(overrides.detach ?? (async () => RESUME_STATE)),
+      hasUnfinishedTurn: (): boolean => false,
       stop: mock(overrides.stop ?? (async () => RESUME_STATE)),
     };
     const machine = {
       destroy: mock(async (): Promise<void> => {}),
       stop: mock(async (): Promise<void> => {}),
     };
-    const save = mock(overrides.save ?? (async (): Promise<void> => {}));
+    const save = mock(
+      overrides.save ?? (async (_state: unknown): Promise<void> => {}),
+    );
 
     return {
       native: native,
       machine: machine,
       save: save,
-      park: (turn: {
-        isStored?: boolean;
-        successful: boolean;
-        type: "deepagents" | "opencode";
-      }) =>
+      park: (turn: { settled?: boolean; type: "deepagents" | "opencode" }) =>
         parkAiSdkHarnessSession({
           agent: {} as never,
-          isStored: false,
-          broodsSession: { saveHarnessSession: save } as never,
+          broodsSession: {
+            loadHarnessSession: overrides.load ?? (async () => null),
+            saveHarnessSession: save,
+          } as never,
           nativeSession: native as never,
           openApprovals: [],
           settled: true,
@@ -1139,41 +1157,24 @@ describe("parkAiSdkHarnessSession", () => {
     };
   }
 
-  it("detaches successful Deep Agents sessions before saving and leaves the machine running", async () => {
-    const { native, machine, save, park } = parked({});
-    await park({ successful: true, type: "deepagents" });
+  it.each(["deepagents", "opencode"] as const)(
+    "stops a %s session and its machine, then saves",
+    async (type) => {
+      const { native, machine, save, park } = parked({});
+      await park({ type: type });
 
-    expect(native.detach).toHaveBeenCalledTimes(1);
-    expect(native.stop).not.toHaveBeenCalled();
-    expect(machine.stop).not.toHaveBeenCalled();
-    expect(machine.destroy).not.toHaveBeenCalled();
-    expect(save).toHaveBeenCalledWith({
-      harnessType: "deepagents",
-      sessionId: "native-session",
-      resumeState: RESUME_STATE,
-      reservationKey: "acct:a:agent:b:sandbox",
-      machine: "workdir:machine",
-    });
-  });
-
-  it("stops snapshot-backed adapters and their machine after successful turns", async () => {
-    const { native, machine, park } = parked({});
-    await park({ successful: true, type: "opencode" });
-
-    expect(native.detach).not.toHaveBeenCalled();
-    expect(native.stop).toHaveBeenCalledTimes(1);
-    expect(machine.stop).toHaveBeenCalledTimes(1);
-    expect(machine.destroy).not.toHaveBeenCalled();
-  });
-
-  it("stops failed sessions instead of leaving live compute", async () => {
-    const { native, machine, park } = parked({});
-    await park({ successful: false, type: "deepagents" });
-
-    expect(native.detach).not.toHaveBeenCalled();
-    expect(native.stop).toHaveBeenCalledTimes(1);
-    expect(machine.stop).toHaveBeenCalledTimes(1);
-  });
+      expect(native.stop).toHaveBeenCalledTimes(1);
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+      expect(machine.destroy).not.toHaveBeenCalled();
+      expect(save).toHaveBeenCalledWith({
+        harnessType: type,
+        sessionId: "native-session",
+        resumeState: RESUME_STATE,
+        reservationKey: "acct:a:agent:b:sandbox",
+        machine: "workdir:machine",
+      });
+    },
+  );
 
   it("stops the machine even when the native stop fails", async () => {
     const { machine, save, park } = parked({
@@ -1182,31 +1183,43 @@ describe("parkAiSdkHarnessSession", () => {
       },
     });
 
-    await expect(park({ successful: true, type: "opencode" })).rejects.toThrow(
-      "stop failed",
-    );
+    await expect(park({ type: "opencode" })).rejects.toThrow("stop failed");
     expect(machine.stop).toHaveBeenCalledTimes(1);
     expect(machine.destroy).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])(
-    "ends the session when the detach fails, and keeps the machine of a stored one: %p",
-    async (isStored) => {
-      const { native, machine, park } = parked({
-        detach: async (): Promise<never> => {
-          throw new Error("detach failed");
-        },
-      });
-
-      await expect(
-        park({ isStored: isStored, successful: true, type: "deepagents" }),
-      ).rejects.toThrow("detach failed");
-      expect(native.destroy).toHaveBeenCalledTimes(1);
-      expect(machine.destroy).toHaveBeenCalledTimes(isStored ? 0 : 1);
-      expect(machine.stop).toHaveBeenCalledTimes(isStored ? 1 : 0);
+  const ended = {
+    harnessType: "deepagents",
+    sessionId: "native-session",
+    machine: "workdir:machine",
+    resumeState: {
+      ...RESUME_STATE,
+      data: { ...RESUME_STATE.data, bridge: { port: 4321 } },
+      continueFrom: { ...RESUME_STATE, type: "continue-turn" },
     },
-  );
+  };
+
+  it.each([
+    ["drops the ended turn from the row", ended, false, true],
+    ["keeps a turn that still waits", ended, true, false],
+    ["leaves another session", { ...ended, sessionId: "other" }, false, false],
+    ["leaves another machine", { ...ended, machine: "other" }, false, false],
+  ])("%s when the save fails", async (_what, row, unfinished, dropped) => {
+    const { native, save, park } = parked({
+      load: async () => row,
+      stop: async (): Promise<never> => {
+        native.hasUnfinishedTurn = (): boolean => true;
+        throw new Error("not saved");
+      },
+    });
+    native.hasUnfinishedTurn = (): boolean => unfinished;
+
+    await expect(park({ type: "deepagents" })).rejects.toThrow("not saved");
+    expect(save.mock.calls).toEqual(
+      dropped ? [[{ ...ended, resumeState: RESUME_STATE }]] : [],
+    );
+  });
 
   it("keeps a parked machine when the owner-fenced save is refused", async () => {
     const { machine, park } = parked({
@@ -1215,11 +1228,36 @@ describe("parkAiSdkHarnessSession", () => {
       },
     });
 
-    await expect(
-      park({ successful: true, type: "deepagents" }),
-    ).rejects.toThrow("stale owner");
+    await expect(park({ type: "deepagents" })).rejects.toThrow("stale owner");
     expect(machine.destroy).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["drops an answered turn from the row", ended, true],
+    [
+      "keeps a saved checkpoint without a waiting turn",
+      { ...ended, resumeState: RESUME_STATE },
+      false,
+    ],
+    ["leaves another session", { ...ended, sessionId: "other" }, false],
+  ])(
+    "abandons an unsettled harness-v1 turn without calling stop and %s",
+    async (_what, row, dropped) => {
+      const { machine, native, save, park } = parked({
+        load: async () => row,
+      });
+
+      await expect(
+        park({ settled: false, type: "deepagents" }),
+      ).rejects.toThrow("did not end in time");
+      expect(native.stop).not.toHaveBeenCalled();
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+      expect(machine.destroy).not.toHaveBeenCalled();
+      expect(save.mock.calls).toEqual(
+        dropped ? [[{ ...ended, resumeState: RESUME_STATE }]] : [],
+      );
+    },
+  );
 });
 
 describe("parkAiSdkHarnessSession on harness-v2", () => {
@@ -1233,12 +1271,10 @@ describe("parkAiSdkHarnessSession on harness-v2", () => {
         broodsSession: { saveHarnessSession: save } as never,
         nativeSession: { runId: "run-1", sessionId: "native-session" } as never,
         openApprovals: CHECKPOINT.openApprovals,
-        isStored: true,
         machine: "workdir:machine",
         reservationKey: "acct:a:agent:b:sandbox",
         sandboxSession: { stop: stop } as never,
         settled: settled,
-        successful: true,
         type: "codex",
       });
 
@@ -1282,6 +1318,119 @@ describe("streamHarnessTurn on harness-v1", () => {
     });
 
     await expect(streamed).rejects.toThrow(shown);
+  });
+
+  it("abandons a stopped turn when a host tool never resolves instead of hanging in stop()", async () => {
+    const called = Promise.withResolvers<void>();
+    const stopAdapter = mock(async () => RESUME_STATE);
+    const suspendAdapter = mock(async () => ({
+      type: "continue-turn",
+      harnessId: "deepagents",
+      specificationVersion: "harness-v1",
+      data: { threadId: "thread-1" },
+    }));
+    const adapter = {
+      specificationVersion: "harness-v1",
+      harnessId: "deepagents",
+      builtinTools: {},
+      doStart: async () => ({
+        doPromptTurn: async ({
+          abortSignal,
+          emit,
+        }: {
+          abortSignal?: AbortSignal;
+          emit: (event: object) => void;
+        }) => {
+          queueMicrotask(() =>
+            emit({
+              type: "tool-call",
+              toolCallId: "call-1",
+              toolName: "hang",
+              input: "{}",
+            }),
+          );
+
+          return {
+            done: new Promise<void>((_resolve, reject) => {
+              abortSignal?.addEventListener("abort", () =>
+                reject(abortSignal.reason),
+              );
+            }),
+            submitToolResult: async (): Promise<void> => {},
+          };
+        },
+        doStop: stopAdapter,
+        doSuspendTurn: suspendAdapter,
+        doDestroy: async (): Promise<void> => {},
+      }),
+    } as unknown as HarnessAgentAdapter;
+    const agent = new HarnessAgent<HarnessAgentAdapter, ToolSet>({
+      harness: adapter,
+      model: "claude-haiku-5-5",
+      tools: {
+        hang: tool({
+          description: "never resolves",
+          inputSchema: jsonSchema<Record<string, never>>({
+            type: "object",
+            properties: {},
+          }),
+          execute: async (): Promise<string> => {
+            called.resolve();
+
+            return await new Promise<string>(() => {});
+          },
+        }),
+      },
+    });
+    const machine = {
+      id: "sandbox-1",
+      ports: [],
+      run: async () => ({ exitCode: 0, stdout: "/workspace", stderr: "" }),
+      readTextFile: async () => null,
+      writeTextFile: async () => {},
+      stop: mock(async (): Promise<void> => {}),
+    };
+    const nativeSession = await agent.createSession({
+      sessionId: "native-session",
+      sandboxSession: machine as never,
+    });
+    const abort = new AbortController();
+    const turn = await streamHarnessTurn({
+      abortSignal: abort.signal,
+      agent: agent,
+      approvalAnswers: [],
+      messages: [{ role: "user", content: "run hang" }],
+      nativeSession: nativeSession,
+      openApprovals: [],
+    });
+    await called.promise;
+    abort.abort(new Error("stopped by user"));
+    const sleep = spyOn(Bun, "sleep").mockResolvedValue(undefined as never);
+    try {
+      const settled = await turn.settled();
+      expect(settled).toBe(false);
+      await expect(
+        parkAiSdkHarnessSession({
+          agent: agent,
+          broodsSession: {
+            loadHarnessSession: async () => null,
+            saveHarnessSession: mock(async (): Promise<void> => {}),
+          } as never,
+          machine: "workdir:machine",
+          nativeSession: nativeSession,
+          openApprovals: [],
+          reservationKey: "acct:a:agent:b:sandbox",
+          sandboxSession: machine as never,
+          settled: settled,
+          type: "deepagents",
+        }),
+      ).rejects.toThrow("The stopped harness turn did not end in time");
+      expect(stopAdapter).not.toHaveBeenCalled();
+      expect(suspendAdapter).not.toHaveBeenCalled();
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+    } finally {
+      sleep.mockRestore();
+    }
   });
 });
 

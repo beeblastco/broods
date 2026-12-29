@@ -278,7 +278,8 @@ private def createHarnessSandbox (driverLabel providerPrefix : String) (setup : 
     [literal [("reservationKey", reservationKey),
       ("config", withKeys compute [("onCreate", arr onCreate)]),
       ("metadata", field options "metadata"), ("onUsage", field options "onUsage"),
-      ("ports", arr [bridgePort]), ("shared", field options "shared")]]
+      ("ports", arr [bridgePort]), ("bridge", toJson (field options "harnessV2" != toJson true)),
+      ("shared", field options "shared")]]
   let v2 ← Prog.effect "harnessV2Session" [options]
   let sandbox ← Prog.effect "createBroodsSandbox"
     [withKeys v2 [("driver", driver), ("providerId", str s!"{providerPrefix}{text type}")]]

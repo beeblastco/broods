@@ -883,23 +883,19 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   if truthy storedSession && isNewMessage && isOlderHarness then
     if truthy (← Prog.effect "nativeSession.hasUnfinishedTurn") then
       let _ ← Prog.effect "stopLeaseMonitor"
-      match ← Prog.attempt "session .saveHarnessSession"
-          [storedSession.setObjVal! "resumeState" Json.null] with
-      | .ok _ => pure ()
-      | .threw error _ => do
-        let _ ← Prog.attempt "nativeSession.detach"
-        throw error
-      | .pending => Prog.unsupported "the save never settled"
-      let _ ← Prog.effect "destroyHarnessSession" [harnessSession, toJson true]
-      return ← Prog.throwError "Error" "The last turn was ended and cannot go on. Your files are still there, but the agent starts over and knows at most a summary of this conversation. Send any message to continue; your last one is included."
+      let _ ← Prog.attempt "nativeSession.detach"
+      let kept ← Prog.effect "withoutTurn" [storedSession]
+      let _ ← Prog.effect "session.saveHarnessSession" [kept]
+      let _ ← Prog.attempt "harnessSession.sandboxSession.stop"
+      return ← Prog.throwError "Error" "The last turn was ended and cannot go on. Your files are still there, but the agent may not remember that turn. Send any message to continue; your last one is included."
   let dispose : Prog Unit := do
     let _ ← Prog.effect "stopLeaseMonitor"
     if truthy storedSession && field storedSession "machine" == machine then
       let parked := [
         ("agent", field runtime "agent"), ("broodsSession", session),
-        ("isStored", toJson true), ("machine", machine),
-        ("reservationKey", reservationKey), ("settled", toJson false),
-        ("successful", toJson true), ("type", type)]
+        ("machine", machine),
+        ("reservationKey", reservationKey), ("settled", toJson true),
+        ("type", type)]
       let outcome ←
         if isOlderHarness then
           Prog.attempt "parkAiSdkHarnessSession"
@@ -917,20 +913,25 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
     let answered := items (← Prog.effect "approvalIds"
       [toJson [newest], toJson "tool-approval-response"])
     let waits := (items waiting).map (fun approval => field approval "approvalId")
-    if !truthy unfinished || answered.isEmpty ||
+    if !truthy unfinished || answered.isEmpty || answered.eraseDups.length != answered.length ||
         answered.any (fun id => !waits.contains id || !asked.contains id) then
       dispose
       return ← Prog.throwError "Error"
         (if truthy unfinished && waits.any (fun id => asked.contains id || answerable.contains id) then
           "Your answer does not match the approval that is waiting. Approve or deny that one."
         else "Nothing is waiting for an answer any more. Send a message to continue.")
+    let missing := waits.filter (fun id => !answered.contains id)
+    if !missing.isEmpty then
+      dispose
+      return ← Prog.throwError "Error"
+        ("Answer all pending approvals together. Missing IDs: " ++ String.intercalate ", " (missing.map text))
   let environment ← Prog.catchFail (turnEnvironment session sandbox compute runtime shared)
     (fun error => do
       dispose
       throw error)
   let extras := [
     ("dispose", Json.mkObj [("$fn", toJson "dispose")]), ("environment", environment),
-    ("isStored", toJson (truthy storedSession)), ("machine", machine),
+    ("machine", machine),
     ("reservationKey", reservationKey), ("runtime", runtime),
     ("stopLeaseMonitor", stop)]
   return extras.foldl (fun (acc : Json) entry => acc.setObjVal! entry.1 entry.2) harnessSession
