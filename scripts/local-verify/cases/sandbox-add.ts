@@ -316,6 +316,17 @@ async function mcpOnLogin(
       deleted.ok,
       deleted.text,
     );
+    const file = {
+      action: "delete",
+      workspaceId: "ws_test",
+      path: "example.txt",
+    };
+    const refusal = await call("workspace-file", file);
+    assertStep(
+      "a file deletion needs confirmation",
+      !refusal.ok && refusal.text.includes("confirm:true"),
+      refusal.text,
+    );
     await moveLogin();
     for (const [tool, args] of [
       [
@@ -326,6 +337,7 @@ async function mcpOnLogin(
         },
       ],
       ["create-project", { name: "astray" }],
+      ["workspace-file", { ...file, confirm: true }],
     ] as const) {
       const astray = await call(tool, args);
       assertStep(

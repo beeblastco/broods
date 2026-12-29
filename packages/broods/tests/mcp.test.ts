@@ -149,6 +149,93 @@ test("audit answers to the shell's credential, so a role's policy still bounds i
   expect(new Set(seen)).toEqual(new Set(["Bearer bsts_role"]));
 });
 
+test("workspace files keep credentials private and require confirmation before changes or sharing", async (): Promise<void> => {
+  const calls: string[] = [];
+  openPlane = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (req): Promise<Response> => {
+      const url = new URL(req.url);
+      if (url.pathname === "/content") {
+        expect(req.headers.has("authorization")).toBe(false);
+
+        return new Response("hello");
+      }
+      calls.push(req.method);
+      expect(req.headers.get("authorization")).toBe("Bearer bcli_test");
+      if (url.pathname.endsWith("/download-links"))
+        return Response.json({
+          downloadPath: "/share",
+          path: "dir/file",
+          expiresInSeconds: 60,
+        });
+      expect(url.pathname).toBe("/v1/workspaces/ws/files");
+      if (req.method === "GET")
+        return Response.json(
+          url.searchParams.has("path")
+            ? { url: url.origin + "/content" }
+            : { files: [{ path: "dir/file" }, { path: "dir2/file" }] },
+        );
+      if (req.method === "POST") {
+        expect(await req.json()).toEqual({
+          path: "dir/file",
+          contentBase64: "aGVsbG8=",
+        });
+
+        return Response.json({ file: { path: "dir/file" } });
+      }
+
+      return Response.json({ renamed: 1, deleted: 1 });
+    },
+  });
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: openPlane.url.origin,
+      sessionToken: "bcli_test",
+    }),
+  });
+  const call = async (
+    action: string,
+    args: Record<string, unknown> = {},
+  ): Promise<string> =>
+    resultText(
+      await client.callTool({
+        name: "workspace-file",
+        arguments: {
+          workspaceId: "ws",
+          path: "dir/file",
+          action: action,
+          ...args,
+        },
+      }),
+    );
+  for (const action of ["upload", "move", "delete", "link"])
+    expect(await call(action)).toContain("confirm:true");
+  expect(calls).toEqual([]);
+  expect(await call("list", { path: "dir" })).toBe('[{"path":"dir/file"}]');
+  expect(await call("read")).toBe('"hello"');
+  expect(await call("read", { encoding: "base64" })).toBe('"aGVsbG8="');
+  expect(await call("upload", { content: "hello", confirm: true })).toContain(
+    "dir/file",
+  );
+  expect(await call("move", { newPath: "new", confirm: true })).toBe(
+    '{"renamed":1}',
+  );
+  expect(await call("link", { expiresInSeconds: 60, confirm: true })).toContain(
+    "/share",
+  );
+  expect(await call("delete", { confirm: true })).toBe('{"deleted":1}');
+  expect(calls).toEqual([
+    "GET",
+    "GET",
+    "GET",
+    "POST",
+    "PATCH",
+    "POST",
+    "DELETE",
+  ]);
+});
+
 test("an account credential registers the config plane, without the destructive or CLI tools", async (): Promise<void> => {
   const client = await connectWithSecret({});
 
@@ -158,7 +245,7 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).toContain("set-machine-agents");
   expect(names).toContain("create-resource");
   expect(names).toContain("sandbox-action");
-  expect(names.length).toBeLessThanOrEqual(25);
+  expect(names.length).toBeLessThanOrEqual(26);
   expect(names).toContain("upload-skill");
   expect(names).toContain("assume-role");
   expect(names).toContain("get-account");
