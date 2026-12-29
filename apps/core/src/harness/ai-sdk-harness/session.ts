@@ -444,6 +444,7 @@ export async function prepareHarnessTurn(
     if (
       !unfinished ||
       answered.length === 0 ||
+      new Set(answered).size !== answered.length ||
       answered.some((id) => !waiting.includes(id) || !asked.includes(id))
     ) {
       await dispose();
@@ -455,6 +456,13 @@ export async function prepareHarnessTurn(
           )
           ? WRONG_ANSWER_TEXT
           : NOTHING_WAITS_TEXT,
+      );
+    }
+    const missing = waiting.filter((id) => !answered.includes(id));
+    if (missing.length > 0) {
+      await dispose();
+      throw new Error(
+        `Answer all pending approvals together. Missing IDs: ${missing.join(", ")}`,
       );
     }
   }

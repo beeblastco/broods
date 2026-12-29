@@ -635,6 +635,7 @@ describe("prepareHarnessTurn", () => {
 
   it.each([
     ["no id", []],
+    ["a duplicate id", ["approval-1", "approval-1"]],
     ["an unknown id", ["unknown"]],
     ["an unknown id beside the right one", ["approval-1", "unknown"]],
     ["an older, answered id", ["approval-0"]],
@@ -672,6 +673,41 @@ describe("prepareHarnessTurn", () => {
       expect(native.destroy).not.toHaveBeenCalled();
 
       history.push(answers(["approval-1"]));
+      options.turnContext = await turnContextOf(history);
+      const turn = await prepareHarnessTurn(options);
+      turn.stopLeaseMonitor();
+    },
+  );
+
+  it.each(["deepagents", "opencode"] as const)(
+    "%s keeps both approvals after separate answers and takes a complete retry",
+    async (type) => {
+      const ids = ["approval-1", "approval-2"];
+      const waiting = {
+        ...RESUME_STATE,
+        harnessId: type,
+        continueFrom: {
+          pendingToolApprovals: ids.map((id) => ({ approvalId: id })),
+        },
+      } as never;
+      const { options, save, native } = storedTurn(type, waiting);
+      const history = [message, asks("1"), asks("2")];
+      for (const [id, missing] of [
+        [ids[0]!, ids[1]!],
+        [ids[1]!, ids[0]!],
+      ] as const) {
+        history.push(answers([id]));
+        options.turnContext = await turnContextOf(history);
+        await expect(prepareHarnessTurn(options)).rejects.toThrow(
+          `Answer all pending approvals together. Missing IDs: ${missing}`,
+        );
+        expect(save).toHaveBeenLastCalledWith(
+          expect.objectContaining({ resumeState: waiting }),
+        );
+        expect(native.destroy).not.toHaveBeenCalled();
+      }
+      expect(options.turnContext.openApprovalIds).toEqual([]);
+      history.push(answers(ids));
       options.turnContext = await turnContextOf(history);
       const turn = await prepareHarnessTurn(options);
       turn.stopLeaseMonitor();

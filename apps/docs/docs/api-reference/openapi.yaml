@@ -8066,6 +8066,7 @@ components:
 
     ToolApprovalResponseContent:
       type: object
+      description: Deep Agents and OpenCode require exactly one decision for every pending approval ID in a single tool message. Retry rejected answers with the complete set before sending another message.
       required:
         - type
         - approvalId

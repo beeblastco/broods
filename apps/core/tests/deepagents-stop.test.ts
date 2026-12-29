@@ -189,7 +189,7 @@ describe.skipIf(!Bun.which("setsid"))("the real Deep Agents bridge", () => {
   ])("a command it runs %s", async (_what, turnState, isPickedUp, failSave) => {
     const isStopped = turnState !== "ended";
     await using machine = await realBridge(
-      `timeout 60 sh -c 'until [ -e stopped ]; do sleep 0.01; done; touch finished' & echo $! > child.pid; touch running; ${isStopped ? "sleep 60" : "true"}`,
+      `timeout 60 sh -c 'until [ -e stopped ]; do sleep 0.01; done; touch finished' & cat /proc/$!/stat > child.pid; touch running; ${isStopped ? "sleep 60" : "true"}`,
     );
     const run = new AbortController();
     let session = await machine.start({ abortSignal: run.signal });
@@ -426,16 +426,26 @@ async function realBridge(command: string): Promise<RealBridge> {
       const pidText = await Bun.file(`${home}/child.pid`)
         .text()
         .catch(() => "");
-      const childPid = Number(pidText.trim());
+      const original = pidText.split(" ");
+      const pid = original[0];
+      const childPid = Number(pid);
       if (Number.isInteger(childPid) && childPid > 0) {
-        for (const target of [-childPid, childPid]) {
+        const current = await Bun.file(`/proc/${childPid}/stat`)
+          .text()
+          .catch(() => "");
+        const fields = current.split(" ");
+        if (
+          fields[4] === pid &&
+          fields[5] === original[5] &&
+          fields[21] === original[21]
+        ) {
           try {
-            process.kill(target, "SIGKILL");
+            process.kill(-childPid, "SIGKILL");
           } catch {}
         }
         for (let i = 0; i < 50; i++) {
           try {
-            process.kill(childPid, 0);
+            process.kill(-childPid, 0);
             await Bun.sleep(10);
           } catch {
             break;

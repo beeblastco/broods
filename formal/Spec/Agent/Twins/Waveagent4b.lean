@@ -913,13 +913,18 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
     let answered := items (← Prog.effect "approvalIds"
       [toJson [newest], toJson "tool-approval-response"])
     let waits := (items waiting).map (fun approval => field approval "approvalId")
-    if !truthy unfinished || answered.isEmpty ||
+    if !truthy unfinished || answered.isEmpty || answered.eraseDups.length != answered.length ||
         answered.any (fun id => !waits.contains id || !asked.contains id) then
       dispose
       return ← Prog.throwError "Error"
         (if truthy unfinished && waits.any (fun id => asked.contains id || answerable.contains id) then
           "Your answer does not match the approval that is waiting. Approve or deny that one."
         else "Nothing is waiting for an answer any more. Send a message to continue.")
+    let missing := waits.filter (fun id => !answered.contains id)
+    if !missing.isEmpty then
+      dispose
+      return ← Prog.throwError "Error"
+        ("Answer all pending approvals together. Missing IDs: " ++ String.intercalate ", " (missing.map text))
   let environment ← Prog.catchFail (turnEnvironment session sandbox compute runtime shared)
     (fun error => do
       dispose
