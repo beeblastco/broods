@@ -42,6 +42,9 @@ describe("describeSchedule", () => {
     expect(describeSchedule("cron(0 9 ? * 2 *)", undefined)).toBe(
       "Mondays 09:00",
     );
+    expect(describeSchedule("cron(0 9 ? * 02 *)", undefined)).toBe(
+      "Mondays 09:00",
+    );
     expect(describeSchedule("cron(0 9 ? * 7 *)", undefined)).toBe(
       "Saturdays 09:00",
     );
@@ -54,6 +57,9 @@ describe("describeSchedule", () => {
     expect(describeSchedule("at(2026-10-07T09:00:00)", undefined)).toBe(
       "Once at Oct 7, 09:00",
     );
+    expect(
+      describeSchedule("at(2026-03-29T02:30:00)", "Europe/Amsterdam"),
+    ).toBe("Once at Mar 29, 03:30");
     expect(describeSchedule("at(2026-10-07T09:00:00)", "Invalid/Zone")).toBe(
       "at(2026-10-07T09:00:00)",
     );
@@ -62,6 +68,9 @@ describe("describeSchedule", () => {
   test("falls back to the expression it cannot phrase", () => {
     expect(describeSchedule("rate(0 minutes)", undefined)).toBe(
       "rate(0 minutes)",
+    );
+    expect(describeSchedule("rate(1 constructor)", undefined)).toBe(
+      "rate(1 constructor)",
     );
     expect(describeSchedule("cron(0 9 ? * 0 *)", undefined)).toBe(
       "cron(0 9 ? * 0 *)",

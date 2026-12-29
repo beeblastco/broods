@@ -31,6 +31,8 @@ const DAY_NAMES: Record<string, string> = {
   "7": "Saturdays",
 };
 
+const timezoneFormatters = new Map<string, Intl.DateTimeFormat>();
+
 export function describeSchedule(
   expression: string,
   timezone: string | undefined,
@@ -42,6 +44,14 @@ export function describeSchedule(
   if (cron) return describeCron(expression, (cron[1] ?? "").trim());
 
   return expression;
+}
+
+function cronDayName(dayOfWeek: string): string | undefined {
+  const key = /^\d+$/.test(dayOfWeek)
+    ? String(Number(dayOfWeek))
+    : dayOfWeek.toUpperCase();
+
+  return Object.hasOwn(DAY_NAMES, key) ? DAY_NAMES[key] : undefined;
 }
 
 function describeAt(expression: string, timezone: string | undefined): string {
@@ -67,25 +77,29 @@ function describeAt(expression: string, timezone: string | undefined): string {
     Number(second),
   );
   if (Number.isNaN(asUtc)) return expression;
-  if (timezone !== undefined) {
+  let timestamp = asUtc;
+  if (timezone) {
     try {
-      Intl.DateTimeFormat("en-US", { timeZone: timezone }).resolvedOptions();
+      // Second pass reads the offset at the target instant, avoiding DST boundary drift.
+      const adjusted = asUtc - timezoneOffsetMs(asUtc, timezone);
+      timestamp = asUtc - timezoneOffsetMs(adjusted, timezone);
     } catch {
       return expression;
     }
   }
+  const zone = timezone ?? "UTC";
   // Date and time are formatted apart: the joined form varies by ICU version.
-  const at = new Date(asUtc);
+  const at = new Date(timestamp);
   const datePart = at.toLocaleDateString([], {
     month: "short",
     day: "numeric",
-    timeZone: "UTC",
+    timeZone: zone,
   });
   const clock = at.toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-    timeZone: "UTC",
+    timeZone: zone,
   });
 
   return `Once at ${datePart}, ${clock}`;
@@ -94,17 +108,17 @@ function describeAt(expression: string, timezone: string | undefined): string {
 function describeCron(expression: string, fields: string): string {
   const parts = fields.split(/\s+/);
   if (parts.length !== 6) return expression;
-  const [
-    minute = "",
-    hour = "",
-    dayOfMonth = "",
-    month = "",
-    dayOfWeek = "",
-    year = "",
-  ] = parts;
-  if (year !== "*") return expression;
-  for (const field of [minute, hour, dayOfMonth, month, dayOfWeek]) {
-    if (/[LW#]/i.test(field)) return expression;
+  const [minute, hour, dayOfMonth, month, dayOfWeek, year] = parts;
+  if (
+    !minute ||
+    !hour ||
+    !dayOfMonth ||
+    !month ||
+    !dayOfWeek ||
+    year !== "*" ||
+    /[LW#]/i.test(fields)
+  ) {
+    return expression;
   }
   if (!/^\d+$/.test(minute) || !/^\d+$/.test(hour)) return expression;
   if ((dayOfMonth !== "*" && dayOfMonth !== "?") || month !== "*") {
@@ -112,7 +126,7 @@ function describeCron(expression: string, fields: string): string {
   }
   const clock = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
   if (dayOfWeek === "*" || dayOfWeek === "?") return `Every day ${clock}`;
-  const day = DAY_NAMES[dayOfWeek.toUpperCase()];
+  const day = cronDayName(dayOfWeek);
 
   return day ? `${day} ${clock}` : expression;
 }
@@ -122,12 +136,50 @@ function describeRate(
   count: number,
   unitName: string,
 ): string {
-  const unitMs = RATE_MS_PER_UNIT[unitName];
-  if (!unitMs || count < 1) return expression;
-  const ms = count * unitMs;
+  if (!Object.hasOwn(RATE_MS_PER_UNIT, unitName) || count < 1) {
+    return expression;
+  }
+  const ms = count * RATE_MS_PER_UNIT[unitName];
   const unit = UNIT_WORD.find(([size]) => ms % size === 0);
   if (!unit) return expression;
   const scaled = ms / unit[0];
 
   return scaled === 1 ? `Every ${unit[1]}` : `Every ${scaled} ${unit[1]}s`;
+}
+
+function timezoneFormatter(timezone: string): Intl.DateTimeFormat {
+  let formatter = timezoneFormatters.get(timezone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      hour12: false,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    timezoneFormatters.set(timezone, formatter);
+  }
+
+  return formatter;
+}
+
+function timezoneOffsetMs(timestamp: number, timezone: string): number {
+  const formatter = timezoneFormatter(timezone);
+  const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+  for (const part of formatter.formatToParts(new Date(timestamp))) {
+    parts[part.type] = part.value;
+  }
+  const asUtc = Date.UTC(
+    Number(parts.year),
+    Number(parts.month) - 1,
+    Number(parts.day),
+    Number(parts.hour === "24" ? "0" : parts.hour),
+    Number(parts.minute),
+    Number(parts.second),
+  );
+
+  return asUtc - timestamp;
 }

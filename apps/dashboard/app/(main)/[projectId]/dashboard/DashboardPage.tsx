@@ -209,6 +209,8 @@ export function DashboardPage(): React.JSX.Element {
   const projectSlug = activeDeployment?.projectSlug;
   const stageSlug = activeDeployment?.stageSlug;
 
+  if (project === undefined) return <DashboardLoading />;
+
   if (project === null) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -228,7 +230,12 @@ export function DashboardPage(): React.JSX.Element {
         ? "max-w-none"
         : "max-w-6xl";
 
-  const keyResolving = stagesLoading || stageSession === undefined;
+  const keyResolving =
+    stagesLoading ||
+    stageSession === undefined ||
+    (Boolean(observabilityApiKey) && activeDeployment === undefined);
+  const observabilityReady =
+    Boolean(observabilityApiKey) && activeDeployment !== undefined;
   const observabilityFallback = keyResolving ? (
     <ObservabilityLoading />
   ) : (
@@ -242,7 +249,7 @@ export function DashboardPage(): React.JSX.Element {
   const renderPanel = (): React.JSX.Element => {
     switch (activeTab) {
       case "monitoring":
-        return observabilityApiKey ? (
+        return observabilityReady && observabilityApiKey ? (
           <MonitoringPanel
             projectSlug={projectSlug}
             stageSlug={stageSlug}
@@ -254,7 +261,7 @@ export function DashboardPage(): React.JSX.Element {
           observabilityFallback
         );
       case "tracing":
-        return observabilityApiKey ? (
+        return observabilityReady && observabilityApiKey ? (
           <TracingTab
             projectSlug={projectSlug}
             stageSlug={stageSlug}
@@ -315,19 +322,15 @@ export function DashboardPage(): React.JSX.Element {
         )}
       >
         <h1 className="sr-only">{tab.label}</h1>
-        {project === undefined ? (
-          <DashboardLoading />
-        ) : (
-          <div
-            className={cn(
-              "mx-auto w-full",
-              contentMaxWidth,
-              fillsPage ? "flex min-h-0 flex-1 flex-col" : "px-6 pt-6 pb-12",
-            )}
-          >
-            {renderPanel()}
-          </div>
-        )}
+        <div
+          className={cn(
+            "mx-auto w-full",
+            contentMaxWidth,
+            fillsPage ? "flex min-h-0 flex-1 flex-col" : "px-6 pt-6 pb-12",
+          )}
+        >
+          {renderPanel()}
+        </div>
       </div>
 
       {copyableKey && keyDialogWanted && (

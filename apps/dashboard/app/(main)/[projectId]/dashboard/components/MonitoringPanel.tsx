@@ -419,6 +419,26 @@ function detailRows(entry: ObservabilityLogEntry): DetailRow[] {
   return rows;
 }
 
+function isolateUsage(data: unknown): IsolateUsage | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return undefined;
+  }
+  const toolName =
+    "toolName" in data && typeof data.toolName === "string"
+      ? data.toolName
+      : undefined;
+  const cpuMs =
+    "cpuMs" in data &&
+    typeof data.cpuMs === "number" &&
+    Number.isFinite(data.cpuMs)
+      ? data.cpuMs
+      : undefined;
+
+  return toolName !== undefined || cpuMs !== undefined
+    ? { toolName: toolName, cpuMs: cpuMs }
+    : undefined;
+}
+
 function matchesLogQuery(
   entry: ObservabilityLogEntry,
   query: Query<LogQueryField>,
@@ -548,10 +568,8 @@ const LogRow = memo(function LogRow({
       </td>
       <td className="px-3 py-1.5 max-w-0 truncate text-foreground/90">
         {parsed.summary}
-        {typeof meter?.toolName === "string" && (
-          <span> · {meter.toolName}</span>
-        )}
-        {typeof meter?.cpuMs === "number" && (
+        {meter?.toolName !== undefined && <span> · {meter.toolName}</span>}
+        {meter?.cpuMs !== undefined && (
           <span className="text-muted-foreground">
             {" "}
             · {meter.cpuMs.toFixed(2)} ms CPU
@@ -566,17 +584,3 @@ const LogRow = memo(function LogRow({
     </DataTableRow>
   );
 });
-
-function isolateUsage(data: unknown): IsolateUsage | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const toolName =
-    "toolName" in data && typeof data.toolName === "string"
-      ? data.toolName
-      : undefined;
-  const cpuMs =
-    "cpuMs" in data && typeof data.cpuMs === "number" ? data.cpuMs : undefined;
-
-  return toolName !== undefined || cpuMs !== undefined
-    ? { toolName: toolName, cpuMs: cpuMs }
-    : undefined;
-}

@@ -13,42 +13,23 @@ type RouterPrefetchOptions = Parameters<
 // A dynamic route then reuses the whole prefetched tree instead of loading partially.
 export const FULL_ROUTE_PREFETCH = { kind: "full" } as RouterPrefetchOptions;
 
+const settledListeners = new Set<() => void>();
+let loadingObserver: MutationObserver | undefined;
+let loadingFallback: ReturnType<typeof setTimeout> | undefined;
+let loadingFrame: number | undefined;
+
 /** Runs `warm` once the load event and the open page's initial loading have passed. */
 export function afterLoad(warm: () => void): () => void {
   let cancel = (): void => {};
-  let observer: MutationObserver | undefined;
-  let fallback: ReturnType<typeof setTimeout> | undefined;
+  let cancelSettled = (): void => {};
   let disposed = false;
-
-  const stopWaiting = (): void => {
-    observer?.disconnect();
-    observer = undefined;
-    clearTimeout(fallback);
-    fallback = undefined;
-  };
-
-  const start = (): void => {
-    stopWaiting();
-    if (disposed) return;
-    cancel = inBackground(warm);
-  };
 
   const schedule = (): void => {
     if (disposed) return;
-    if (!document.body || document.querySelector(LOADING_SELECTOR) === null) {
-      start();
-      return;
-    }
-    observer = new MutationObserver((): void => {
-      if (document.querySelector(LOADING_SELECTOR) === null) start();
+    cancelSettled = onSettled((): void => {
+      if (disposed) return;
+      cancel = inBackground(warm);
     });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["data-slot", "data-loading", "data-history-state"],
-    });
-    fallback = setTimeout(start, LOADING_WAIT_FALLBACK_MS);
   };
 
   if (document.readyState === "complete") schedule();
@@ -57,7 +38,7 @@ export function afterLoad(warm: () => void): () => void {
   return () => {
     disposed = true;
     window.removeEventListener("load", schedule);
-    stopWaiting();
+    cancelSettled();
     cancel();
   };
 }
@@ -83,4 +64,69 @@ export function inBackground(task: () => void): () => void {
   const timer = setTimeout(task);
 
   return () => clearTimeout(timer);
+}
+
+function checkSettled(): void {
+  loadingFrame = undefined;
+  if (!isPageLoading()) flushSettled();
+}
+
+function flushSettled(): void {
+  stopLoadingWait();
+  const pending = [...settledListeners];
+  settledListeners.clear();
+  for (const listener of pending) listener();
+}
+
+function isPageLoading(): boolean {
+  return (
+    Boolean(document.body) && document.querySelector(LOADING_SELECTOR) !== null
+  );
+}
+
+function onSettled(listener: () => void): () => void {
+  if (!isPageLoading()) {
+    listener();
+    return (): void => {};
+  }
+  settledListeners.add(listener);
+  if (!loadingObserver && document.body) {
+    loadingObserver = new MutationObserver(scheduleCheck);
+    loadingObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-slot", "data-loading", "data-history-state"],
+    });
+    loadingFallback = setTimeout(flushSettled, LOADING_WAIT_FALLBACK_MS);
+  }
+
+  return (): void => {
+    settledListeners.delete(listener);
+    if (settledListeners.size === 0) stopLoadingWait();
+  };
+}
+
+function scheduleCheck(): void {
+  if (typeof requestAnimationFrame === "undefined") {
+    checkSettled();
+    return;
+  }
+  if (loadingFrame === undefined) {
+    loadingFrame = requestAnimationFrame(checkSettled);
+  }
+}
+
+function stopLoadingWait(): void {
+  loadingObserver?.disconnect();
+  loadingObserver = undefined;
+  clearTimeout(loadingFallback);
+  loadingFallback = undefined;
+  if (
+    loadingFrame !== undefined &&
+    typeof cancelAnimationFrame !== "undefined"
+  ) {
+    cancelAnimationFrame(loadingFrame);
+  }
+  loadingFrame = undefined;
 }
