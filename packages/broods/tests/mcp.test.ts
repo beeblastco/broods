@@ -176,12 +176,20 @@ test("workspace files keep credentials private and require confirmation before c
       }
       calls.push(req.method);
       expect(req.headers.get("authorization")).toBe("Bearer bcli_test");
-      if (url.pathname.endsWith("/download-links"))
+      if (url.searchParams.get("path") === "unsupported")
+        return Response.json({ url: "data:text/plain,unexpected" });
+      if (url.searchParams.get("path") === "missing")
+        return new Response(null, { status: 404 });
+      if (url.pathname.endsWith("/download-links")) {
+        if ((await req.json()).path === "missing")
+          return new Response(null, { status: 404 });
+
         return Response.json({
           downloadPath: "/share",
           path: "dir/file",
           expiresInSeconds: 60,
         });
+      }
       expect(url.pathname).toBe("/v1/workspaces/ws/files");
       if (req.method === "GET")
         return Response.json(
@@ -224,6 +232,15 @@ test("workspace files keep credentials private and require confirmation before c
     );
   for (const action of ["upload", "move", "delete", "link"])
     expect(await call(action)).toContain("confirm:true");
+  expect(
+    await call("upload", {
+      content: "a".repeat(512 * 1024 + 1),
+      confirm: true,
+    }),
+  ).toContain("512 KiB");
+  expect(
+    await call("upload", { content: "!!", encoding: "base64", confirm: true }),
+  ).toContain("Invalid base64");
   expect(calls).toEqual([]);
   expect(await call("list", { path: " dir " })).toBe('[{"path":"dir/file"}]');
   expect(JSON.parse(await call("read"))).toEqual({
@@ -253,6 +270,24 @@ test("workspace files keep credentials private and require confirmation before c
     "POST",
     "DELETE",
   ]);
+  expect(
+    await call("upload", {
+      content: "aGVsbG8=",
+      encoding: "base64",
+      confirm: true,
+    }),
+  ).toContain("dir/file");
+  expect(await call("read", { path: "unsupported" })).toContain(
+    "Invalid file download URL",
+  );
+  expect(await call("read", { path: "missing" })).toContain("File not found");
+  expect(await call("link", { path: "missing", confirm: true })).toContain(
+    "File not found",
+  );
+  expect(await call("list", { path: undefined })).toContain("dir2/file");
+  expect(await call("upload", { confirm: true })).toContain("needs content");
+  expect(await call("move", { confirm: true })).toContain("needs newPath");
+  expect(await call("read", { path: undefined })).toContain("needs path");
   const atLimit = await call("read", { path: "limit" });
   expect(atLimit).toContain("a".repeat(512 * 1024));
   for (const path of ["bad", "large", "failed", "redirect"]) {
@@ -275,6 +310,7 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).toContain("set-machine-agents");
   expect(names).toContain("create-resource");
   expect(names).toContain("sandbox-action");
+  expect(names).toContain("workspace-file");
   expect(names.length).toBeLessThanOrEqual(26);
   expect(names).toContain("upload-skill");
   expect(names).toContain("assume-role");

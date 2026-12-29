@@ -42,6 +42,8 @@ export interface McpScopeDefaults {
   stage?: string;
 }
 
+const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
+
 const SCOPE_FIELDS = {
   project: z.string().optional(),
   stage: z.string().optional(),
@@ -288,7 +290,7 @@ async function readWorkspaceContent(
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > 512 * 1024) {
+    if (size > MAX_WORKSPACE_FILE_BYTES) {
       await reader.cancel();
       throw new Error("File exceeds 512 KiB");
     }
@@ -597,6 +599,8 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
               content,
               encoding === "text" ? "utf8" : "base64",
             );
+            if (bytes.byteLength > MAX_WORKSPACE_FILE_BYTES)
+              throw new Error("File exceeds 512 KiB");
             const base64 = bytes.toString("base64");
             if (encoding === "base64" && base64 !== content)
               throw new Error("Invalid base64 content");
