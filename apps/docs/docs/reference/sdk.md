@@ -358,6 +358,8 @@ The entry point has no dependencies and uses plain `fetch`, so it runs in Convex
 | Channels      | `listChannels`, `createChannel`, `getChannel`, `updateChannel`, `deleteChannel`                                                                                                   |
 | Skills        | `listSkills`, `createSkill`, `getSkill`, `uploadSkill`, `deleteSkill`                                                                                                             |
 
+Use `listSandboxInstances({ project, stage })` for the dashboard’s last recorded status of up to 100 instances. Pass the returned `sandboxId` and `reservationKey` to lifecycle methods. Temporary instances omit both fields. The caller needs permission to list sandbox configurations across the account. A role pinned to one stage cannot list this collection.
+
 Behavior shared by every method:
 
 - On a 404, `get*` and `update*` return `null` and `delete*` returns `false`, so upserts need no try/catch. `getAccount` and `getStorageTrust` throw instead, `deleteAccount` returns `{ deleted: false }`, and `deleteWorkspaceFile` returns how many files it deleted.

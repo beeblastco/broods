@@ -47,11 +47,6 @@ const SCOPE_FIELDS = {
   stage: z.string().optional(),
 };
 
-const LIFECYCLE_FIELDS = {
-  sandboxId: z.string().min(1),
-  reservationKey: z.string().min(1),
-};
-
 const RESOURCE_NAMES = [
   "agent",
   "cron",
@@ -236,7 +231,7 @@ export function registerBroodsTools(
   login: BroodsAccountClient = client,
 ): void {
   registerResources(server, client, scope);
-  registerExtras(server, client);
+  registerExtras(server, client, scope);
   registerObservability(server, client, login, scope);
 }
 
@@ -276,12 +271,19 @@ function requireScope(
   stage: string | undefined,
 ): StageScope | undefined {
   if (!RESOURCES[resource].scoped) return undefined;
+
+  return stageScope(defaults, project, stage);
+}
+
+function stageScope(
+  defaults: McpScopeDefaults,
+  project: string | undefined,
+  stage: string | undefined,
+): StageScope {
   const resolvedProject = project ?? defaults.project;
   const resolvedStage = stage ?? defaults.stage;
   if (!resolvedProject || !resolvedStage)
-    throw new Error(
-      `${resource} lives in one stage, so this call needs both 'project' and 'stage'`,
-    );
+    throw new Error("This call needs both 'project' and 'stage'");
 
   return { project: resolvedProject, stage: resolvedStage };
 }
@@ -509,7 +511,11 @@ export function registerDestructive(
   }
 }
 
-function registerExtras(server: McpServer, client: BroodsAccountClient): void {
+function registerExtras(
+  server: McpServer,
+  client: BroodsAccountClient,
+  defaults: McpScopeDefaults,
+): void {
   server.registerTool(
     "list-machines",
     {
@@ -593,16 +599,19 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "sandbox-action",
     {
       description:
-        "Act on one persistent sandbox reservation. suspend and resume keep its state. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket and, unlike the rest, refuses a broods login. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
+        "list shows the last recorded instances for project and stage. Other actions need sandboxId and reservationKey from list. suspend and resume keep its state. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket and, unlike the rest, refuses a broods login. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
       inputSchema: {
         action: z.enum([
+          "list",
           "suspend",
           "resume",
           "terminate",
           "open-terminal",
           "snapshot",
         ]),
-        ...LIFECYCLE_FIELDS,
+        ...SCOPE_FIELDS,
+        sandboxId: z.string().min(1).optional(),
+        reservationKey: z.string().min(1).optional(),
         name: z.string().min(1).optional(),
       },
     },
@@ -611,8 +620,20 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
       name,
       reservationKey,
       sandboxId,
+      project,
+      stage,
     }): Promise<CallToolResult> =>
       await attempt(async (): Promise<unknown> => {
+        if (action === "list")
+          return await client.listSandboxInstances(
+            stageScope(defaults, project, stage),
+          );
+        if (project !== undefined || stage !== undefined)
+          throw new Error(
+            "Only list accepts project and stage. Other actions use the sandboxId and reservationKey.",
+          );
+        if (!sandboxId || !reservationKey)
+          throw new Error(`${action} needs sandboxId and reservationKey`);
         switch (action) {
           case "suspend":
             return await client.suspendSandbox(sandboxId, reservationKey);

@@ -17,6 +17,7 @@ import {
   jsonError,
   methodNotAllowed,
   collectionPage,
+  resolveStageScope,
   terminateReservedInstances,
   writeAudit,
 } from "./shared";
@@ -30,6 +31,40 @@ export async function handleSandboxConfigRoute(
 ): Promise<Response> {
   if (!sandboxId) {
     if (req.method === "GET") {
+      if (new URL(req.url).searchParams.get("view") === "instances") {
+        const scope = await resolveStageScope(
+          ctx,
+          req,
+          accountId,
+          "Sandbox instances",
+        );
+        if (scope instanceof Response) return scope;
+        const rows = await ctx.runQuery(
+          internal.sandbox.instances.listForStage,
+          {
+            accountId: accountId,
+            ...scope,
+          },
+        );
+
+        return json({
+          instances: rows.map((row) => ({
+            instanceId: row._id,
+            name: row.name,
+            provider: row.provider,
+            status: row.status,
+            createdAt: row.createdAt,
+            lastUsedAt: row.lastUsedAt,
+            ephemeral: row.ephemeral === true,
+            ...(row.sandboxConfigId && !row.ephemeral
+              ? {
+                  sandboxId: row.sandboxConfigId,
+                  reservationKey: row.reservationKey,
+                }
+              : {}),
+          })),
+        });
+      }
       const cipher = await accountCipherForAction(ctx, accountId, "read");
 
       return collectionPage("sandboxes", req, {

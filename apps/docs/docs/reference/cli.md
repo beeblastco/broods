@@ -476,6 +476,7 @@ Adds a sandbox without code, reads and deletes the sandboxes your agent code dec
 ```bash
 broods sandbox add <name> [--agent <name>]
 broods sandbox list
+broods sandbox instances --project my-app --stage development
 broods sandbox get <sandbox>
 broods sandbox delete <sandbox> [--yes]
 broods sandbox suspend <sandbox> --key <reservation-key>
@@ -484,6 +485,7 @@ broods sandbox terminate <sandbox> --key <reservation-key> [--yes]
 broods sandbox snapshot <sandbox> <name> --key <reservation-key>
 ```
 
+- `instances` shows the last recorded status of up to 100 instances in one stage, including suspended ones. It does not poll the provider. Use the returned `sandboxId` and `reservationKey` for lifecycle commands. Temporary instances have no controls. In `broods mcp`, call `sandbox-action` with `action: "list"`, `project` and `stage`.
 - `--key` names the reservation, the key a persistent sandbox keeps one machine under, such as a conversation.
 - `get` shows the config with secrets redacted.
 - `snapshot` makes an image that this provider's sandboxes can pin. On `lambda` it builds for a few minutes.

@@ -4326,28 +4326,87 @@ paths:
           $ref: "#/components/responses/Forbidden"
     get:
       tags: [Sandboxes]
-      summary: List sandboxes
+      summary: List sandbox configurations or recorded instances
+      description: With view=instances, project and stage are required. Returns up to 100 recorded instances like the dashboard, without polling providers. Limit and cursor apply only to configurations.
       security:
         - BearerAuth: []
       parameters:
+        - name: view
+          in: query
+          schema: { type: string, enum: [instances] }
+        - name: project
+          in: query
+          schema: { type: string }
+        - name: stage
+          in: query
+          schema: { type: string }
         - $ref: "#/components/parameters/PageLimit"
         - $ref: "#/components/parameters/PageCursor"
       responses:
         "200":
-          description: List of sandboxes
+          description: Sandbox configurations or stage instances
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  sandboxes:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Sandbox"
-                  hasMore:
-                    type: boolean
-                  nextCursor:
-                    type: [string, "null"]
+                oneOf:
+                  - type: object
+                    required: [sandboxes]
+                    properties:
+                      sandboxes:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Sandbox"
+                      hasMore:
+                        type: boolean
+                      nextCursor:
+                        type: [string, "null"]
+                  - type: object
+                    required: [instances]
+                    properties:
+                      instances:
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: object
+                          required:
+                            [
+                              instanceId,
+                              name,
+                              provider,
+                              status,
+                              createdAt,
+                              lastUsedAt,
+                              ephemeral,
+                            ]
+                          properties:
+                            instanceId: { type: string }
+                            name: { type: string }
+                            provider: { type: string }
+                            status:
+                              {
+                                type: string,
+                                enum:
+                                  [
+                                    running,
+                                    suspending,
+                                    suspended,
+                                    terminating,
+                                    error,
+                                  ],
+                              }
+                            createdAt:
+                              { type: integer, description: Unix milliseconds }
+                            lastUsedAt:
+                              { type: integer, description: Unix milliseconds }
+                            ephemeral: { type: boolean }
+                            sandboxId: { type: string }
+                            reservationKey:
+                              {
+                                type: string,
+                                description: Only for controllable reservations,
+                              }
+        "404":
+          description: Project or stage not found
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":

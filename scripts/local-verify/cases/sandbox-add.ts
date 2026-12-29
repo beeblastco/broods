@@ -173,6 +173,31 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
     });
+    const live = sandboxCli("instances", "--stage", "development");
+    assertStep(
+      "a login can discover a suspended reservation in its stage",
+      live.ok &&
+        live.output.includes(reservationKey) &&
+        live.output.includes(sandboxId) &&
+        live.output.includes("suspended"),
+      live.output,
+    );
+    asAdmin("stage:create", { projectId: projectId, name: "staging" });
+    const staging = sandboxCli("instances", "--stage", "staging");
+    assertStep(
+      "a second stage cannot see the development reservation",
+      staging.ok &&
+        JSON.stringify(JSON.parse(staging.output)) === '{"instances":[]}',
+      staging.output,
+    );
+    const missing = sandboxCli("instances", "--stage", "missing");
+    assertStep(
+      "an unknown stage never falls back to the account",
+      !missing.ok &&
+        !missing.output.includes(reservationKey) &&
+        missing.output.includes("404"),
+      missing.output,
+    );
     const held = (): number =>
       (
         convexResult(
@@ -210,10 +235,30 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
       terminated.ok && terminated.output.includes("terminated") && held() === 0,
       terminated.output,
     );
+    importRow(context, cwd, "sandboxInstances", "reservationKey", {
+      accountId: accountId,
+      ...scope,
+      provider: "lambda",
+      reservationKey: "temporary-" + context.runId,
+      sandboxConfigId: sandboxId,
+      externalId: "one-call-" + context.runId,
+      ephemeral: true,
+      name: "one-call",
+      status: "running",
+      specs: { vcpu: 1, memoryMb: 2048 },
+      createdAt: Date.now(),
+      lastUsedAt: Date.now(),
+    });
     asAdmin("org/lifecycle:provision", { orgId: otherOrgId });
     await mcpOnLogin(
       cwd,
-      { ...env, BROODS_BASE_URL: context.edgeUrl, BROODS_TOKEN: token },
+      {
+        ...env,
+        BROODS_BASE_URL: context.edgeUrl,
+        BROODS_TOKEN: token,
+        BROODS_PROJECT: project,
+        BROODS_STAGE: "development",
+      },
       async (): Promise<void> => {
         const moved = await fetch(`${context.edgeUrl}/v1/account/onboarding`, {
           method: "POST",
@@ -289,6 +334,14 @@ async function mcpOnLogin(
     server.kill();
   }, 30_000);
   try {
+    const listed = await call("sandbox-action", { action: "list" });
+    assertStep(
+      "MCP shows a temporary instance without a reservation key",
+      listed.ok &&
+        listed.text.includes("one-call") &&
+        !listed.text.includes("reservationKey"),
+      listed.text,
+    );
     const made = await call("create-resource", {
       resource: "sandbox",
       body: { name: "from-mcp", config: { provider: "lambda" } },

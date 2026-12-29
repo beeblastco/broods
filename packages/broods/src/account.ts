@@ -155,6 +155,18 @@ export interface AccountSandbox {
   [key: string]: unknown;
 }
 
+export interface SandboxInstance {
+  instanceId: string;
+  name: string;
+  provider: string;
+  status: "running" | "suspending" | "suspended" | "terminating" | "error";
+  createdAt: number;
+  lastUsedAt: number;
+  ephemeral: boolean;
+  sandboxId?: string;
+  reservationKey?: string;
+}
+
 export interface AccountPolicy {
   accountId: string;
   policyId: string;
@@ -1338,6 +1350,25 @@ export class BroodsAccountClient {
     );
 
     return result?.deleted ?? 0;
+  }
+
+  async listSandboxInstances(scope: StageScope): Promise<SandboxInstance[]> {
+    const path = `/v1/sandboxes${stageScopeQuery(scope)}&view=instances`;
+    const result = await this.request<{ instances: SandboxInstance[] }>(
+      "GET",
+      path,
+    );
+    if (!result)
+      throw new BroodsAccountApiError(
+        "GET",
+        path,
+        404,
+        "Project or stage not found",
+      );
+    if (!result.instances)
+      throw new Error("This server does not support listing sandbox instances");
+
+    return result.instances;
   }
 
   async listSandboxes(): Promise<AccountSandbox[]> {
