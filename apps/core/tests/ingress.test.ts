@@ -1575,7 +1575,7 @@ describe("channel commands", (): void => {
   });
 });
 
-describe("queued /compact admission", (): void => {
+describe("queued command and approval admission", (): void => {
   async function admittedMode(
     overrides: Partial<IngressCandidate>,
   ): Promise<unknown> {
@@ -1600,6 +1600,22 @@ describe("queued /compact admission", (): void => {
   it("waits as a follow-up whatever mode the caller asked for", async (): Promise<void> => {
     for (const mode of ["steer", "collect", "reject", "followup"] as const) {
       expect(await admittedMode({ events: compact, requestedMode: mode })).toBe(
+        "followup",
+      );
+    }
+  });
+
+  it("queues approval answers until the current turn saves its result", async (): Promise<void> => {
+    const events: IngressCandidate["events"] = [
+      {
+        role: "tool",
+        content: [
+          { type: "tool-approval-response", approvalId: "a", approved: true },
+        ],
+      },
+    ];
+    for (const mode of ["steer", "collect"] as const) {
+      expect(await admittedMode({ events: events, requestedMode: mode })).toBe(
         "followup",
       );
     }

@@ -974,8 +974,14 @@ export class Session {
     }
     // A fenced turn writes its rows with the first step boundary: one mutation fewer.
     const unwritten = [...this.pendingStoredEvents, ...appended];
-    const fenced = this.ownerGeneration !== undefined;
-    if (fenced) this.pendingStoredEvents.push(...appended);
+    const answers = this.agentConfig.harness
+      ? []
+      : input.persisted.filter(isToolApprovalResponseMessage);
+    const saveInput = (): Promise<void> | void => {
+      if (this.ownerGeneration === undefined)
+        return this.appendStoredEvents(appended);
+      this.pendingStoredEvents.push(...appended);
+    };
     const phases: ContextPreparePhases = {
       historyMs: 0,
       historyRows: 0,
@@ -987,12 +993,16 @@ export class Session {
     };
     const [history] = await Promise.all([
       this.loadTurnHistory(phases, unwritten, turnContent),
-      fenced ? undefined : this.appendStoredEvents(appended),
+      answers.length ? undefined : saveInput(),
       timePhase(phases, "runtimeMs", () => this.ensureResolvedRuntime()),
       timePhase(phases, "memoryMs", () => this.loadMemoryFiles()),
       timePhase(phases, "skillsMs", () => this.loadSkillMetadata()),
       timePhase(phases, "subagentsMs", () => this.loadSubagentMetadata()),
     ]);
+    if (answers.length) {
+      validateApprovalAnswers(history.entries, answers);
+      await saveInput();
+    }
     this.noteSensitiveEntries(history.entries);
     const systemContextSnapshot = createSystemContextSnapshot(history.entries);
     let messages = history.messages;
@@ -2676,6 +2686,39 @@ function withStorableToolResults<P extends StoredContentPart>(
         }
       : part,
   );
+}
+
+// An interrupted turn may have saved the answer before the tool produced a result.
+function validateApprovalAnswers(
+  entries: StoredConversationEntry[],
+  answers: ToolModelMessage[],
+): void {
+  const calls = new Map<string, string>();
+  const completed = new Set<string>();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const message = entries[i]!.event.message;
+    if (
+      message.role === "user" ||
+      (message.role === "system" && isCompactionSummaryMessage(message))
+    )
+      break;
+    if (typeof message.content === "string") continue;
+    for (const part of message.content) {
+      if (part.type === "tool-approval-request")
+        calls.set(part.approvalId, part.toolCallId);
+      if (part.type === "tool-result") completed.add(part.toolCallId);
+    }
+  }
+  for (const answer of answers) {
+    for (const part of answer.content) {
+      if (part.type !== "tool-approval-response") continue;
+      const call = calls.get(part.approvalId);
+      if (!call) throw new Error("This approval is no longer pending.");
+      if (completed.has(call))
+        throw new Error("This approval was already answered.");
+      completed.add(call);
+    }
+  }
 }
 
 // A lease-free context write can land before this run's rows: merge by cursor.

@@ -150,6 +150,7 @@ export interface Skill {
 }
 
 export interface ToolApprovalSummary {
+  /** Without a harness, this ID expires on a saved result or a newer user message. */
   approvalId: string;
   toolCallId: string;
   toolName: string;
