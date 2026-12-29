@@ -1,7 +1,7 @@
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation } from "convex/react";
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 const RENEW_LEAD_MS = 5 * 60 * 1000;
 const RETRY_MS = 30 * 1000;
@@ -21,7 +21,7 @@ export function useStageSession(
   const [session, setSession] = useState<StageSession | undefined>(undefined);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- ticket renewal timer
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!projectId || !stageId) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;

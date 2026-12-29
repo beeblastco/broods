@@ -32,14 +32,21 @@ import { toErrorMessage } from "@/app/lib/errors";
 
 function ObservabilityLoading(): React.JSX.Element {
   return (
-    <div className="flex h-full min-h-64 items-center justify-center">
+    <div
+      data-loading=""
+      className="flex h-full min-h-64 items-center justify-center"
+    >
       <p className="text-sm text-muted-foreground">Loading…</p>
     </div>
   );
 }
 
 function ColumnLoading(): React.JSX.Element {
-  return <p className="text-sm text-muted-foreground">Loading…</p>;
+  return (
+    <p data-loading="" className="text-sm text-muted-foreground">
+      Loading…
+    </p>
+  );
 }
 
 const TracingPanel = lazyComponent(loadTracingPanel, ObservabilityLoading);
@@ -202,8 +209,6 @@ export function DashboardPage(): React.JSX.Element {
   const projectSlug = activeDeployment?.projectSlug;
   const stageSlug = activeDeployment?.stageSlug;
 
-  if (project === undefined) return <DashboardLoading />;
-
   if (project === null) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -310,15 +315,19 @@ export function DashboardPage(): React.JSX.Element {
         )}
       >
         <h1 className="sr-only">{tab.label}</h1>
-        <div
-          className={cn(
-            "mx-auto w-full",
-            contentMaxWidth,
-            fillsPage ? "flex min-h-0 flex-1 flex-col" : "px-6 pt-6 pb-12",
-          )}
-        >
-          {renderPanel()}
-        </div>
+        {project === undefined ? (
+          <DashboardLoading />
+        ) : (
+          <div
+            className={cn(
+              "mx-auto w-full",
+              contentMaxWidth,
+              fillsPage ? "flex min-h-0 flex-1 flex-col" : "px-6 pt-6 pb-12",
+            )}
+          >
+            {renderPanel()}
+          </div>
+        )}
       </div>
 
       {copyableKey && keyDialogWanted && (

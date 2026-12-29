@@ -2,6 +2,10 @@
 
 import type { useRouter } from "next/navigation";
 
+const LOADING_SELECTOR =
+  '[data-slot="skeleton"], [data-loading], [data-history-state="loading"]';
+const LOADING_WAIT_FALLBACK_MS = 2_000;
+
 type RouterPrefetchOptions = Parameters<
   ReturnType<typeof useRouter>["prefetch"]
 >[1];
@@ -9,17 +13,51 @@ type RouterPrefetchOptions = Parameters<
 // A dynamic route then reuses the whole prefetched tree instead of loading partially.
 export const FULL_ROUTE_PREFETCH = { kind: "full" } as RouterPrefetchOptions;
 
-/** Runs `warm` once the load event has passed, so a warmed chunk is not part of a cold load. */
+/** Runs `warm` once the load event and the open page's initial loading have passed. */
 export function afterLoad(warm: () => void): () => void {
   let cancel = (): void => {};
-  const schedule = (): void => {
+  let observer: MutationObserver | undefined;
+  let fallback: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+
+  const stopWaiting = (): void => {
+    observer?.disconnect();
+    observer = undefined;
+    clearTimeout(fallback);
+    fallback = undefined;
+  };
+
+  const start = (): void => {
+    stopWaiting();
+    if (disposed) return;
     cancel = inBackground(warm);
   };
+
+  const schedule = (): void => {
+    if (disposed) return;
+    if (!document.body || document.querySelector(LOADING_SELECTOR) === null) {
+      start();
+      return;
+    }
+    observer = new MutationObserver((): void => {
+      if (document.querySelector(LOADING_SELECTOR) === null) start();
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-slot", "data-loading", "data-history-state"],
+    });
+    fallback = setTimeout(start, LOADING_WAIT_FALLBACK_MS);
+  };
+
   if (document.readyState === "complete") schedule();
   else window.addEventListener("load", schedule, { once: true });
 
   return () => {
+    disposed = true;
     window.removeEventListener("load", schedule);
+    stopWaiting();
     cancel();
   };
 }

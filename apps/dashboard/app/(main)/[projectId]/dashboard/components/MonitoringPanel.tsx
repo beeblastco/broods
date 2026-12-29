@@ -23,7 +23,6 @@ import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { fadeBelow } from "@/app/lib/fadeBelow";
-import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { formatDateTimeMillis, formatTime } from "@/app/lib/formatTime";
 import { tabHref } from "@/app/lib/navigation";
 import {
@@ -107,6 +106,11 @@ interface Props {
   apiKey: string | undefined;
   agents?: readonly AgentName[];
   onAgentsWanted?: () => void;
+}
+
+interface IsolateUsage {
+  toolName?: string;
+  cpuMs?: number;
 }
 
 export function MonitoringPanel({
@@ -515,9 +519,7 @@ const LogRow = memo(function LogRow({
   const parsed = useMemo(() => parseLogMessage(entry.message), [entry.message]);
   const eventType = parsed.eventType ?? entry.eventType;
   const meter =
-    parsed.summary === "isolate.usage"
-      ? parseOr(configObject, entry.data)
-      : undefined;
+    parsed.summary === "isolate.usage" ? isolateUsage(entry.data) : undefined;
 
   return (
     <DataTableRow
@@ -564,3 +566,17 @@ const LogRow = memo(function LogRow({
     </DataTableRow>
   );
 });
+
+function isolateUsage(data: unknown): IsolateUsage | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const toolName =
+    "toolName" in data && typeof data.toolName === "string"
+      ? data.toolName
+      : undefined;
+  const cpuMs =
+    "cpuMs" in data && typeof data.cpuMs === "number" ? data.cpuMs : undefined;
+
+  return toolName !== undefined || cpuMs !== undefined
+    ? { toolName: toolName, cpuMs: cpuMs }
+    : undefined;
+}

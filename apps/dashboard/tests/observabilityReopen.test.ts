@@ -650,7 +650,9 @@ test("a trace lookup that never gets an answer does not let the list grow", () =
   openList({ rangeMs: HOUR });
   advance(1_000);
   sockets.at(-1)!.isMute = true;
-  act(() => expect(fetchTrace("trace-gone")).toBe(true));
+  act(() => {
+    expect(fetchTrace("trace-gone")).toBe(true);
+  });
   sockets.at(-1)!.isMute = false;
   publish(5_300);
   advance(6_000);
@@ -684,8 +686,11 @@ test("dropping looked-up runs from before the range leaves its older pages", () 
   openList({ rangeMs: HOUR });
   advance(1_000);
   expect(hasOlder).toBe(true);
-  for (const traceId of ["old-1", "old-2"])
-    act(() => expect(fetchTrace(traceId)).toBe(true));
+  for (const traceId of ["old-1", "old-2"]) {
+    act(() => {
+      expect(fetchTrace(traceId)).toBe(true);
+    });
+  }
   expect(held).toHaveLength(52);
   publish(5_001);
   advance(6_000);
@@ -697,7 +702,9 @@ test("dropping looked-up runs from before the range leaves its older pages", () 
   pageBack({ rangeMs: HOUR });
   switchTo({ rangeMs: HOUR });
   advance(2_000);
-  act(() => expect(fetchTrace("old-3")).toBe(true));
+  act(() => {
+    expect(fetchTrace("old-3")).toBe(true);
+  });
   publish(2);
   advance(2_000);
   expect(held.some(({ traceId }) => traceId === "trace-old-3")).toBe(false);

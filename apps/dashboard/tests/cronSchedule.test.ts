@@ -24,17 +24,26 @@ function cron(
 describe("describeSchedule", () => {
   test("puts the common shapes into words", () => {
     expect(describeSchedule("rate(1 hour)", undefined)).toBe("Every hour");
+    expect(describeSchedule("rate(60 minutes)", undefined)).toBe("Every hour");
+    expect(describeSchedule("rate(24 hours)", undefined)).toBe("Every day");
     expect(describeSchedule("rate(15 minutes)", undefined)).toBe(
       "Every 15 minutes",
     );
+    expect(describeSchedule("rate(2 days)", undefined)).toBe("Every 2 days");
     expect(describeSchedule("cron(0 9 * * ? *)", undefined)).toBe(
       "Every day 09:00",
     );
     expect(describeSchedule("cron(30 9 ? * MON *)", "Europe/Amsterdam")).toBe(
       "Mondays 09:30",
     );
+    expect(describeSchedule("cron(0 9 ? * 1 *)", undefined)).toBe(
+      "Sundays 09:00",
+    );
     expect(describeSchedule("cron(0 9 ? * 2 *)", undefined)).toBe(
       "Mondays 09:00",
+    );
+    expect(describeSchedule("cron(0 9 ? * 7 *)", undefined)).toBe(
+      "Saturdays 09:00",
     );
   });
 
@@ -45,9 +54,24 @@ describe("describeSchedule", () => {
     expect(describeSchedule("at(2026-10-07T09:00:00)", undefined)).toBe(
       "Once at Oct 7, 09:00",
     );
+    expect(describeSchedule("at(2026-10-07T09:00:00)", "Invalid/Zone")).toBe(
+      "at(2026-10-07T09:00:00)",
+    );
   });
 
   test("falls back to the expression it cannot phrase", () => {
+    expect(describeSchedule("rate(0 minutes)", undefined)).toBe(
+      "rate(0 minutes)",
+    );
+    expect(describeSchedule("cron(0 9 ? * 0 *)", undefined)).toBe(
+      "cron(0 9 ? * 0 *)",
+    );
+    expect(describeSchedule("cron(0 9 * * ? 2026)", undefined)).toBe(
+      "cron(0 9 * * ? 2026)",
+    );
+    expect(describeSchedule("cron(0 9 L * ? *)", undefined)).toBe(
+      "cron(0 9 L * ? *)",
+    );
     expect(describeSchedule("cron(*/5 * * * ? *)", undefined)).toBe(
       "cron(*/5 * * * ? *)",
     );

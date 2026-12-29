@@ -644,7 +644,7 @@ export function useObservabilityStream(
   ]);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- the observability WebSocket
-  useEffect(() => {
+  useLayoutEffect(() => {
     connectRef.current = connect;
     destroyedRef.current = false;
     attemptRef.current = 0;
