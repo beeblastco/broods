@@ -68,6 +68,7 @@ export interface AsyncStatus {
   response?: unknown;
   error?: string;
   stoppedByUser?: boolean;
+  /** For Deep Agents and OpenCode, answer every pending ID once in one tool message. */
   approvals?: ToolApprovalSummary[];
   questions?: PendingQuestion[];
   /** ISO 8601 time the run was accepted. */

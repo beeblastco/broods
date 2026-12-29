@@ -160,6 +160,27 @@ describe("MicrovmHarnessDriver", () => {
     expect(executor.commandCalls).toBe(commandCalls);
   });
 
+  test("looks at a bridge no more once its session stops", async () => {
+    const executor = fakeExecutor(true);
+    executor.runProcessesUntilKilled(new Uint8Array());
+    const driver = new MicrovmHarnessDriver(
+      { ...driverOptions(), bridge: true },
+      executor.value as never,
+    );
+    const { session } = await driver.createSession({
+      identity: "bootstrap-v1",
+    });
+    const bridge = await session.spawnCommand({ command: "node bridge.mjs" });
+    const ended = bridge.wait().then(null, (error: Error) => error.message);
+    await session.stop();
+
+    expect(await ended).toBe("The harness session is stopped");
+    const commandCalls = executor.commandCalls;
+    await Bun.sleep(200);
+    expect(executor.commandCalls).toBe(commandCalls);
+    expect(executor.runningProcesses).toBe(1);
+  });
+
   test("refuses to stitch a file that changed between chunks", async () => {
     const executor = fakeExecutor(true);
     const driver = new MicrovmHarnessDriver(

@@ -264,6 +264,8 @@ For agents without a harness, you can answer pending approvals in separate reque
 | Background run          | Status becomes `awaiting_approval` with an `approvals` list.                      |
 | Channel                 | The tool is denied with "Tool approval is only supported through the direct API." |
 
+For Deep Agents and OpenCode, send one tool message with one decision per pending approval ID. You can approve some calls and deny others. A partial answer runs no tools and lists the missing IDs. Retry with the full set before sending another message. Duplicate and unknown IDs are refused.
+
 Keep approval off for agents that only live in channels. Approval also breaks subagents that inherit it. See [Subagents](subagents.md).
 
 ## Asking the user
