@@ -95,7 +95,11 @@ private def createCapacityErrorCode (error : Json) : Prog (Option String) := do
     return ← Prog.unsupported "whether this error class extends DaytonaError"
   return some code
 
-private def rethrowCapacity {α : Type} (error : Json) : Prog α := do
+private def rethrowCapacity {α : Type} (queuedWaitTimeout : Bool) (error : Json) : Prog α := do
+  if queuedWaitTimeout then
+    let capacity ← Prog.effect "new SandboxCapacityError"
+      [jsStr "Daytona cannot place a sandbox in the selected region right now (QUEUE_TIMEOUT). Retry, or pick another region."]
+    return ← Prog.fail capacity
   match ← Prog.effect "createCapacityErrorCode" [error] with
   | .str code =>
     let capacity ← Prog.effect "new SandboxCapacityError"
@@ -118,31 +122,36 @@ private def isV0Gone (error : Json) : Prog Bool := do
 become a capacity error, anything else passes through. -/
 private def create (client createArg : Json) : Prog Json := do
   let registryImage := field createArg "registryImage"
-  catching
+  let sandbox ← catching
     (do
       let name ← if truthy registryImage then Prog.effect "pulledImageName" [client, registryImage]
         else pure (field createArg "snapshot")
-      let sandbox ← match ← Prog.attempt "client .create" [name, field createArg "options"] with
-        | .ok sandbox => pure sandbox
-        | .threw error _ =>
-          let thrown := field error "$error"
-          let cls := field thrown "$class"
-          if cls == jsStr "SandboxTerminalStateError" || cls == jsStr "QueueTimeoutError" then
-            Prog.spawn "client.delete" [field (field thrown "fields") "sandboxId"]
-            let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", jsStr "Promise")]]
-          return ← Prog.fail error
-        | .pending => return ← Prog.unsupported "client.create never settled"
-      if (sandbox.getObjVal? "$opaque").isOk then
-        return ← Prog.unsupported "an SDK Sandbox whose state is behind getters"
-      if field sandbox "state" != jsStr "started" then
-        match ← Prog.attempt "sandbox.wait" [postCreateWaitOptions] with
-        | .ok _ => pure ()
-        | .threw error _ =>
-          ignoring "sandbox.delete" []
-          return ← Prog.fail error
-        | .pending => return ← Prog.unsupported "sandbox.wait never settled"
-      pure sandbox)
-    rethrowCapacity
+      match ← Prog.attempt "client .create" [name, field createArg "options"] with
+      | .ok sandbox => pure sandbox
+      | .threw error _ =>
+        let thrown := field error "$error"
+        let cls := field thrown "$class"
+        if cls == jsStr "SandboxTerminalStateError" || cls == jsStr "QueueTimeoutError" then
+          Prog.spawn "client.delete" [field (field thrown "fields") "sandboxId"]
+          let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", jsStr "Promise")]]
+        return ← Prog.fail error
+      | .pending => return ← Prog.unsupported "client.create never settled")
+    (rethrowCapacity false)
+  if (sandbox.getObjVal? "$opaque").isOk then
+    return ← Prog.unsupported "an SDK Sandbox whose state is behind getters"
+  if field sandbox "state" != jsStr "started" then
+    match ← Prog.attempt "sandbox .wait" [postCreateWaitOptions] with
+    | .ok _ => pure ()
+    | .threw error _ =>
+      let thrown := field error "$error"
+      let cls := str (field thrown "$class")
+      let queuedTimeout :=
+        field sandbox "state" == jsStr "queued" &&
+        (cls == "RequestTimeoutError" || cls == "ImageBuildTimeoutError")
+      ignoring "sandbox.delete" []
+      return ← rethrowCapacity queuedTimeout error
+    | .pending => return ← Prog.unsupported "sandbox.wait never settled"
+  return sandbox
 
 /-- `DISABLED` from `@daytona/sdk/v2`, which turns a lifecycle timer off. -/
 private def disabled : Int := -1

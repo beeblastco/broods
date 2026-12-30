@@ -12,6 +12,7 @@ import {
   type NetworkPolicyInput,
   type ProcessResult,
   QueueTimeoutError,
+  RequestTimeoutError,
   type Sandbox,
   SandboxTerminalStateError,
 } from "@daytona/sdk/v2";
@@ -572,6 +573,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     client: DaytonaV2Client,
     { snapshot, registryImage, options }: DaytonaCreate,
   ): Promise<Sandbox> {
+    let queuedWaitTimeout = false;
     try {
       const image = registryImage
         ? await pulledImageName(client, registryImage)
@@ -599,6 +601,9 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         await sandbox
           .wait({ timeoutSeconds: POST_CREATE_WAIT_SECONDS })
           .catch(async (error: unknown): Promise<never> => {
+            queuedWaitTimeout =
+              sandbox.state === "queued" &&
+              error instanceof RequestTimeoutError;
             await sandbox.delete().catch(() => {});
             throw error;
           });
@@ -606,7 +611,9 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
 
       return sandbox;
     } catch (err) {
-      const code = createCapacityErrorCode(err);
+      const code = queuedWaitTimeout
+        ? "QUEUE_TIMEOUT"
+        : createCapacityErrorCode(err);
       if (code) {
         throw new SandboxCapacityError(
           `Daytona cannot place a sandbox in the selected region right now (${code}). Retry, or pick another region.`,

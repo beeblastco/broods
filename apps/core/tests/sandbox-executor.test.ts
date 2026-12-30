@@ -19,6 +19,7 @@ import {
   LimitExceededError,
   OverloadedError,
   QueueTimeoutError,
+  RequestTimeoutError,
   SandboxTerminalStateError,
   ServiceUnavailableError,
 } from "@daytona/sdk/v2";
@@ -4457,6 +4458,60 @@ describe("createSandboxExecutor", () => {
       "echo ok",
     );
     expect(waitQueueResult.provider).toBe("lambda");
+
+    daytonaDeleteMock.mockClear();
+    daytonaCreateMock.mockImplementationOnce(async () => {
+      const box = {
+        id: "daytona-late-queued",
+        state: "queued",
+        ...DAYTONA_SIZE,
+        process: { run: daytonaRunMock },
+        updateLifecyclePolicy: daytonaUpdateLifecycleMock,
+        delete: mock(async (_id?: string) => {
+          box.state = "destroyed";
+          await daytonaDeleteMock(box.id);
+        }),
+        wait: async () => {
+          throw new RequestTimeoutError("wait timed out");
+        },
+      };
+
+      return box;
+    });
+    const lateQueuedResult = await runSandbox(
+      {
+        provider: "daytona",
+        fallbackProvider: "lambda",
+        options: { apiKey: "daytona-key" },
+      },
+      undefined,
+      "echo ok",
+    );
+    expect(lateQueuedResult.provider).toBe("lambda");
+    expect(daytonaDeleteMock).toHaveBeenCalledWith("daytona-late-queued");
+
+    daytonaCreateMock.mockImplementationOnce(async () => ({
+      id: "daytona-slow-boot",
+      state: "starting",
+      ...DAYTONA_SIZE,
+      process: { run: daytonaRunMock },
+      updateLifecyclePolicy: daytonaUpdateLifecycleMock,
+      delete: daytonaDeleteMock,
+      wait: async () => {
+        throw new RequestTimeoutError("boot timed out");
+      },
+    }));
+    await expect(
+      runSandbox(
+        {
+          provider: "daytona",
+          fallbackProvider: "lambda",
+          options: { apiKey: "daytona-key" },
+        },
+        undefined,
+        "echo ok",
+      ),
+    ).rejects.toBeInstanceOf(RequestTimeoutError);
 
     daytonaPullMock.mockImplementationOnce(async () => {
       throw new ImageBuildTimeoutError("builder queue timed out", {

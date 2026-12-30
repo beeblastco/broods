@@ -106,10 +106,16 @@ class DaytonaError extends Error {
   }
 }
 
-class ImageBuildTimeoutError extends DaytonaError {
+class RequestTimeoutError extends DaytonaError {
+  constructor(message: string) {
+    super(message, "REQUEST_TIMEOUT");
+  }
+}
+
+class ImageBuildTimeoutError extends RequestTimeoutError {
   readonly reason?: string;
   constructor(message: string, options?: { reason?: string }) {
-    super(message, "REQUEST_TIMEOUT");
+    super(message);
     this.reason = options?.reason;
   }
 }
@@ -138,6 +144,7 @@ await mock.module("@daytona/sdk/v2", () => ({
   ImageBuildTimeoutError: ImageBuildTimeoutError,
   LimitExceededError: LimitExceededError,
   QueueTimeoutError: QueueTimeoutError,
+  RequestTimeoutError: RequestTimeoutError,
   SandboxTerminalStateError: SandboxTerminalStateError,
 }));
 
