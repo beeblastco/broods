@@ -583,7 +583,7 @@ private def pathTwins : List Spec.Twin :=
         match Spec.Twin.arg args 0 with
         | .str path => fromExcept (parsePublicEndpointPath path)
         | _ => Spec.Twin.unsupported "path is not a string" },
-    { source := source ++ "#parseStatusPath"
+    { source := source ++ "#runIdFromPath"
       run := fun args =>
         match Spec.Twin.arg args 0 with
         | .str path =>
@@ -598,12 +598,15 @@ private def pathTwins : List Spec.Twin :=
             | _ => .ok ""
           match raw with
           | .error message => Spec.Twin.threw message
-          | .ok runId =>
-            if !isRunId runId then Spec.Twin.threw "Run id is not one this API issued"
-            else
-              Json.mkObj
-                [("accountId", field (Spec.Twin.arg args 1) "accountId"), ("runId", toJson runId)]
-        | _ => Spec.Twin.unsupported "path is not a string" } ]
+          | .ok runId => toJson runId
+        | _ => Spec.Twin.unsupported "path is not a string" },
+    { source := source ++ "#assertRunId"
+      run := fun args =>
+        match Spec.Twin.arg args 0 with
+        | .str runId =>
+          if isRunId runId then toJson runId
+          else Spec.Twin.threw "Run id is not one this API issued"
+        | _ => Spec.Twin.unsupported "run id is not a string" } ]
 
 private def authTwins : List Spec.Twin :=
   [ { source := source ++ "#deploymentMatchesPath"

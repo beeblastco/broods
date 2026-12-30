@@ -38,6 +38,8 @@ export interface MicrovmHarnessDriverOptions {
   onUsage?: (usage: SandboxUsage) => void;
   ports?: ReadonlyArray<number>;
   shared?: boolean;
+  /** The harness runs behind a bridge, which a stopped session no longer looks at. */
+  bridge?: boolean;
 }
 
 interface MicrovmHarnessExecutor {
@@ -181,6 +183,7 @@ export class MicrovmHarnessDriver implements BroodsSandboxDriver {
         this.#options.defaultWorkingDirectory ?? DEFAULT_WORKING_DIRECTORY,
       env: stringRecord(this.#options.config.envVars),
       ports: this.#options.ports ?? [],
+      bridge: this.#options.bridge === true,
       shared: this.#options.shared === true,
     });
   }
@@ -194,6 +197,7 @@ interface MicrovmHarnessSessionOptions {
   env: Record<string, string>;
   ports: ReadonlyArray<number>;
   shared: boolean;
+  bridge: boolean;
 }
 
 class MicrovmHarnessSession implements BroodsSandboxDriverSession {
@@ -201,10 +205,12 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
   readonly #reservation: Omit<MicrovmHarnessReservation, "isFirstCreate">;
   readonly #reservationKey: string;
   readonly #shared: boolean;
+  readonly #bridge: boolean;
   readonly #defaultWorkingDirectory: string;
   readonly #env: Record<string, string>;
   readonly #proxy: MicrovmWebSocketProxy;
   readonly #shell: HarnessShellExecutor;
+  #left = false;
 
   readonly id: string;
   readonly description: string;
@@ -215,6 +221,7 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
     this.#reservation = options.reservation;
     this.#reservationKey = options.reservationKey;
     this.#shared = options.shared;
+    this.#bridge = options.bridge;
     this.#defaultWorkingDirectory = options.defaultWorkingDirectory;
     this.#env = options.env;
     this.id = options.reservation.microvmId;
@@ -228,8 +235,11 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
         this.#executor.createHarnessAuthToken(microvmId, port),
     });
     this.#shell = {
-      exec: (command, shellOptions) =>
-        this.#executor.runHarnessCommand({
+      exec: async (command, shellOptions) => {
+        // A look at a bridge left waiting for an approval would keep its machine awake.
+        if (this.#left) throw new Error("The harness session is stopped");
+
+        return this.#executor.runHarnessCommand({
           microvmId: this.#reservation.microvmId,
           endpoint: this.#reservation.endpoint,
           reservationKey: this.#reservationKey,
@@ -241,7 +251,8 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
           ...(shellOptions?.sendSignal
             ? { sendSignal: shellOptions.sendSignal }
             : {}),
-        }),
+        });
+      },
     };
   }
 
@@ -337,6 +348,7 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
 
   // A shared VM idles down on its own; other conversations may still be running on it.
   async stop(): Promise<void> {
+    this.#left = this.#bridge;
     await this.#proxy.close();
     if (this.#shared) return;
     if (!this.#executor.suspend) {

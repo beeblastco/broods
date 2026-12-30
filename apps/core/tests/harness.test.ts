@@ -106,6 +106,7 @@ type StreamTextScenario =
   | "tool-run"
   | "delivery-tool-then-empty"
   | "multi-step-text"
+  | "real-approval"
   | "real-two-step"
   | "silent-endpoint";
 let streamTextScenario: StreamTextScenario = "empty";
@@ -118,6 +119,7 @@ let twoStepAnswerDelayMs = 20;
 let weatherDelayMs = 0;
 let silentEndpointModel: LanguageModel | undefined;
 
+let weatherExecutions = 0;
 const weatherTool = actualAi.tool({
   inputSchema: actualAi.jsonSchema<{ city: string }>({
     type: "object",
@@ -125,6 +127,7 @@ const weatherTool = actualAi.tool({
     required: ["city"],
   }),
   execute: async ({ city }): Promise<{ city: string; tempC: number }> => {
+    weatherExecutions++;
     await Bun.sleep(weatherDelayMs);
 
     return { city: city, tempC: 31 };
@@ -217,8 +220,11 @@ const streamTextMock = mock(
     tools?: unknown;
     toolApproval?: unknown;
   }) => {
-    if (streamTextScenario === "real-two-step") {
-      twoStepModelInUse = twoStepModel();
+    if (
+      streamTextScenario === "real-two-step" ||
+      streamTextScenario === "real-approval"
+    ) {
+      twoStepModelInUse = twoStepModel(streamTextScenario === "real-approval");
 
       return realStreamText({
         ...(options as Parameters<typeof realStreamText>[0]),
@@ -920,6 +926,97 @@ describe("runAgentLoop", () => {
       }),
     ).rejects.toThrow("Stopped by user at the model boundary");
     expect(appendIngressEvents).not.toHaveBeenCalled();
+  });
+
+  it("executes one approved call and stores a separate denial through the SDK", async () => {
+    installHarnessEnv();
+    const { Session } = await import("../src/harness/session.ts");
+    weatherExecutions = 0;
+    const history: ModelMessage[] = [
+      { role: "user", content: "weather?" },
+      {
+        role: "assistant",
+        content: ["a", "b"].flatMap((id) => [
+          {
+            type: "tool-call" as const,
+            toolName: "weather",
+            toolCallId: id,
+            input: { city: "Hanoi" },
+          },
+          {
+            type: "tool-approval-request" as const,
+            approvalId: id,
+            toolCallId: id,
+          },
+        ]),
+      },
+    ];
+    for (const [id, replay] of [
+      ["a", false],
+      ["b", false],
+      ["a", true],
+      ["b", true],
+    ] as const) {
+      const session = new Session({
+        eventId: "answer",
+        accountId: "acct",
+        agentId: "agent",
+        conversationKey: "conversation",
+        agentConfig: { skills: { enabled: false } },
+        ownerGeneration: 3,
+        hasHistory: false,
+      });
+      await session.stageModelMessages(history);
+      const approved = id === "a";
+      const answer = {
+        role: "tool" as const,
+        content: [
+          {
+            type: "tool-approval-response" as const,
+            approvalId: id,
+            approved: replay || approved,
+          },
+        ],
+      };
+      const turn = session.createTurnContext([], [answer]);
+      if (replay) {
+        await expect(turn).rejects.toThrow(
+          "This approval was already answered.",
+        );
+        continue;
+      }
+      history.push(answer);
+      const saved: ModelMessage[] = [];
+      const stream = await startTwoStepTurn(
+        undefined,
+        {},
+        async (messages) => {
+          saved.push(...messages);
+
+          return { renewal: "renewed", steering: null };
+        },
+        "real-approval",
+        (await turn).messages,
+      );
+      await stream.consumeStream();
+      expect(saved).toMatchObject([
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: id,
+              output: approved
+                ? { type: "json", value: { city: "Hanoi", tempC: 31 } }
+                : { type: "execution-denied" },
+            },
+          ],
+        },
+      ]);
+      expect(stream.didFail()).toBe(false);
+      expect(weatherExecutions).toBe(1);
+      history.push(...saved, { role: "assistant", content: "done" });
+    }
   });
 
   it("stores every step of a tool turn", async () => {
@@ -3638,11 +3735,15 @@ function installHarnessEnv(): void {
 async function startTwoStepTurn(
   persistModelMessages: () => Promise<string[]> = async () => [],
   loopOptions: AgentLoopOptions = {},
-  stepBoundary: (...args: unknown[]) => Promise<unknown> = async () => ({
+  stepBoundary: (
+    messages: ModelMessage[],
+    ...args: unknown[]
+  ) => Promise<unknown> = async () => ({
     renewal: "renewed",
     steering: null,
   }),
   scenario: StreamTextScenario = "real-two-step",
+  messages: ModelMessage[] = [{ role: "user", content: "weather in Hanoi?" }],
 ): Promise<AgentLoopStream> {
   installHarnessEnv();
   streamTextScenario = scenario;
@@ -3665,7 +3766,7 @@ async function startTwoStepTurn(
       }),
     } as never,
     {
-      messages: [{ role: "user", content: "weather in Hanoi?" }],
+      messages: messages,
       system: [],
       ephemeralSystem: [],
       systemContextSnapshot: { cursor: null, messages: [] },
@@ -3679,7 +3780,7 @@ async function startTwoStepTurn(
   );
 }
 
-function twoStepModel(): MockLanguageModelV4 {
+function twoStepModel(approvedTurn = false): MockLanguageModelV4 {
   const usage = {
     inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
     outputTokens: { total: 5, text: 5, reasoning: 0 },
@@ -3720,7 +3821,9 @@ function twoStepModel(): MockLanguageModelV4 {
   });
 
   return new MockLanguageModelV4({
-    doStream: [{ stream: step0 }, { stream: step1 }],
+    doStream: approvedTurn
+      ? [{ stream: step1 }]
+      : [{ stream: step0 }, { stream: step1 }],
   });
 }
 

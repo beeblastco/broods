@@ -1948,6 +1948,130 @@ describe("context prepare", () => {
   });
 });
 
+describe("ordinary agent approvals", () => {
+  async function approvalSession(): Promise<Session> {
+    const { Session } = await import("../src/harness/session.ts");
+
+    return new Session({
+      eventId: "answer",
+      conversationKey: "conversation",
+      accountId: "acct",
+      agentId: "agent",
+      agentConfig: { skills: { enabled: false } },
+      ownerGeneration: 3,
+    });
+  }
+
+  const request = row({
+    role: "assistant",
+    content: ["call-1", "call-2"].flatMap((id) => [
+      toolCall(id),
+      {
+        type: "tool-approval-request" as const,
+        approvalId: id,
+        toolCallId: id,
+      },
+    ]),
+  });
+  const reply = (id: string, approved = true): actualAi.ToolModelMessage => ({
+    role: "tool",
+    content: [
+      { type: "tool-approval-response", approvalId: id, approved: approved },
+    ],
+  });
+
+  it.each([
+    ["a result", row(toolResult("done"))],
+    [
+      "a denial",
+      row({
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolName: "bash",
+            toolCallId: "call-1",
+            output: { type: "execution-denied" },
+          },
+        ],
+      }),
+    ],
+    ["a newer message", row({ role: "user", content: "move on" })],
+  ] as const)("refuses a replay after %s", async (_, later) => {
+    const history = await stubHistory([request, later]);
+    try {
+      const session = await approvalSession();
+      await expect(
+        session.createTurnContext([], [reply("call-1")]),
+      ).rejects.toThrow("approval");
+    } finally {
+      history.restore();
+    }
+  });
+
+  it("requires one tool message per submission and accepts multiple decisions in it", async () => {
+    const history = await stubHistory([request]);
+    try {
+      const session = await approvalSession();
+      const yes = reply("call-1");
+      const no = reply("call-2", false);
+      await expect(session.createTurnContext([], [yes, no])).rejects.toThrow(
+        "one tool message",
+      );
+      const batch = {
+        role: "tool" as const,
+        content: [...yes.content, ...no.content],
+      };
+      const turn = await session.createTurnContext([], [batch]);
+      expect(
+        turn.messages.filter((message) => message.role === "tool"),
+      ).toEqual([batch]);
+    } finally {
+      history.restore();
+    }
+  });
+
+  it("refuses duplicate IDs in one submission", async () => {
+    const history = await stubHistory([request]);
+    try {
+      const session = await approvalSession();
+      await expect(
+        session.createTurnContext(
+          [],
+          [
+            {
+              role: "tool",
+              content: [...reply("call-1").content, ...reply("call-1").content],
+            },
+          ],
+        ),
+      ).rejects.toThrow("This approval was already answered.");
+    } finally {
+      history.restore();
+    }
+  });
+
+  it("allows a separate answer and retry without a result", async () => {
+    const history = await stubHistory([
+      request,
+      row(reply("call-1")),
+      row(toolResult("done")),
+      row(reply("call-2")),
+    ]);
+    try {
+      const session = await approvalSession();
+      const turn = await session.createTurnContext(
+        [],
+        [reply("call-2", false)],
+      );
+      expect(turn.messages.at(-1)).toEqual(reply("call-2", false));
+      expect(JSON.stringify(turn.messages)).toContain("tool-approval-request");
+    } finally {
+      history.restore();
+    }
+  });
+});
+
 describe("harness turn history", () => {
   const cases: Array<[string, StoredConversationEventPage["page"]]> = [
     [

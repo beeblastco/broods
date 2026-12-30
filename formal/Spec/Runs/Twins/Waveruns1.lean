@@ -868,7 +868,8 @@ private def pushReplyToChannel (call : Json) : Prog Json := do
     ("startedBy", Twin.sessionStartedBy (Twin.callArg call 0))]]
   return Twin.undefinedJson
 
-private def handleStatusRequest (call : Json) : Prog Json := do
+/-- The envelope's status, or its polling row's while that one still waits for someone. -/
+private def runStatus (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let result := field event "ingress"
   let asyncResult ← if undef (field result "asyncResult") then
@@ -879,6 +880,32 @@ private def handleStatusRequest (call : Json) : Prog Json := do
       (held == .str "processing" && field result "status" != .str "failed" &&
         field result "status" != .str "expired")) then held
     else field result "status"
+  return obj [("asyncResult", asyncResult), ("status", status)]
+
+/-- `handleStopRequest`: the stop is fenced on the named run; a joined run names the one it is in. -/
+private def handleStopRequest (call : Json) : Prog Json := do
+  let event := Twin.callArg call 0
+  let scope := [("accountId", field event "accountId"), ("agentId", field event "agentId")]
+  let outcome ← Prog.effect "runtime.mutate" [.str "stopIngressOwner", obj (scope ++
+    [("conversationKey", field (field event "ingress") "conversationKey"),
+     ("expectedOwnerEventId", field event "eventId")])]
+  let stopped := field outcome "stopped"
+  let current ← Prog.effect "runStatus" [event]
+  let applied := field (field event "ingress") "appliedToEventId"
+  let joined ← if !truthy stopped && truthy applied && applied != field event "eventId" then
+      Prog.effect "getIngressStatusByEventId" [obj (scope ++ [("eventId", applied)])]
+    else pure .null
+  let body ← Prog.effect "stripUndefined" [obj [("runId", field event "runId"), ("stopping", stopped),
+    ("status", field current "status"),
+    ("joinedRunId", if truthy joined then field joined "runId" else Twin.undefinedJson)]]
+  Prog.effect "jsonResponse" [toJson (200 : Nat), body]
+
+private def handleStatusRequest (call : Json) : Prog Json := do
+  let event := Twin.callArg call 0
+  let result := field event "ingress"
+  let current ← Prog.effect "runStatus" [event]
+  let asyncResult := field current "asyncResult"
+  let status := field current "status"
   let scope := [field event "accountId", field event "agentId"]
   let key ← Prog.effect "publicConversationKeyFromScoped" ([field result "conversationKey"] ++ scope)
   let applied ← if undef (field result "appliedToEventId") then pure Twin.undefinedJson else
@@ -1669,6 +1696,8 @@ def twins : List Twin := [
   traced "harness/handler" "settleCronRun" settleCronRun,
   traced "harness/handler" "pushReplyToChannel" pushReplyToChannel,
   traced "harness/handler" "handleStatusRequest" handleStatusRequest,
+  traced "harness/handler" "handleStopRequest" handleStopRequest,
+  traced "harness/handler" "runStatus" runStatus,
   traced "harness/handler" "resolveReentryTarget" resolveReentryTarget,
   traced "harness/handler" "loadReentryTarget" loadReentryTarget,
   traced "harness/ingress" "conversationAgentConfig" conversationAgentConfig,

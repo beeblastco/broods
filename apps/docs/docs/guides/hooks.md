@@ -1,3 +1,9 @@
+---
+title: Agent lifecycle hooks to intercept tool calls
+description: Write inline JavaScript hooks in defineAgent to modify system prompts, approve or edit tool calls, rewrite final answers and filter channel messages.
+sidebar_label: Hooks
+---
+
 # Hooks
 
 Hooks are small JavaScript functions you write inline in `defineAgent`. They run at set points in a run and can change what happens. A hook can add to the system prompt, deny or edit a tool call, rewrite the final answer, reshape a subagent result, or drop a chat message.

@@ -32,14 +32,21 @@ import { toErrorMessage } from "@/app/lib/errors";
 
 function ObservabilityLoading(): React.JSX.Element {
   return (
-    <div className="flex h-full min-h-64 items-center justify-center">
+    <div
+      data-loading=""
+      className="flex h-full min-h-64 items-center justify-center"
+    >
       <p className="text-sm text-muted-foreground">Loading…</p>
     </div>
   );
 }
 
 function ColumnLoading(): React.JSX.Element {
-  return <p className="text-sm text-muted-foreground">Loading…</p>;
+  return (
+    <p data-loading="" className="text-sm text-muted-foreground">
+      Loading…
+    </p>
+  );
 }
 
 const TracingPanel = lazyComponent(loadTracingPanel, ObservabilityLoading);
@@ -218,7 +225,12 @@ export function DashboardPage(): React.JSX.Element {
   const fillsPage = isObservabilityTab || activeTab === "resources";
   const contentMaxWidth = fillsPage ? "max-w-none" : "max-w-6xl";
 
-  const keyResolving = stagesLoading || stageSession === undefined;
+  const keyResolving =
+    stagesLoading ||
+    stageSession === undefined ||
+    (Boolean(observabilityApiKey) && activeDeployment === undefined);
+  const observabilityReady =
+    Boolean(observabilityApiKey) && activeDeployment !== undefined;
   const observabilityFallback = keyResolving ? (
     <ObservabilityLoading />
   ) : (
@@ -232,7 +244,7 @@ export function DashboardPage(): React.JSX.Element {
   const renderPanel = (): React.JSX.Element => {
     switch (activeTab) {
       case "monitoring":
-        return observabilityApiKey ? (
+        return observabilityReady && observabilityApiKey ? (
           <MonitoringPanel
             projectSlug={projectSlug}
             stageSlug={stageSlug}
@@ -244,7 +256,7 @@ export function DashboardPage(): React.JSX.Element {
           observabilityFallback
         );
       case "tracing":
-        return observabilityApiKey ? (
+        return observabilityReady && observabilityApiKey ? (
           <TracingTab
             projectSlug={projectSlug}
             stageSlug={stageSlug}

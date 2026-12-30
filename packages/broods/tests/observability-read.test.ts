@@ -105,6 +105,21 @@ describe("what an agent reads", (): void => {
       )[0]?.schedule,
     ).toBe("daily-standup");
     expect(
+      runSummaries(
+        [
+          span({
+            kind: "task",
+            attributes: { "task.id": "acct:a:agent:b:api:evt-1" },
+          }),
+          span({
+            kind: "task",
+            attributes: { "task.id": "dream:d1", "task.kind": "dream" },
+          }),
+        ],
+        { limit: 5 },
+      ).map((run): string | undefined => run.eventId),
+    ).toEqual(["acct:a:agent:b:api:evt-1", undefined]);
+    expect(
       runSummaries([span({ agentId: "a1" })], { agentId: "a2", limit: 5 }),
     ).toEqual([]);
   });

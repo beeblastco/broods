@@ -1,3 +1,9 @@
+---
+title: Web browsing and headless browsers for agents
+description: Let AI agents read and inspect web pages with the browse tool, Chromium browser images, Cloudflare Browser Run MCP or Chrome DevTools on a machine.
+sidebar_label: Web browsing
+---
+
 # Web browsing
 
 Broods gives an agent a browser in one of four ways. Pick by what the agent has to do on the page:

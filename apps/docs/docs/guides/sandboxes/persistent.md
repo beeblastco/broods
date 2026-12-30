@@ -1,3 +1,9 @@
+---
+title: Persistent AI agent sandboxes and lifecycle
+description: Keep installed packages, local files and background jobs alive across runs with persistent sandboxes, idle scale-down, setup hooks and live terminals.
+sidebar_label: Persistent sandboxes
+---
+
 # Persistent sandboxes
 
 By default a sandbox is ephemeral. Each call creates a machine, runs, and destroys it. Only workspace files survive. Set `persistent: true` to reserve a long-lived machine instead, so installed packages, code on local disk and running processes survive between calls. It scales down when idle and wakes on the next call.

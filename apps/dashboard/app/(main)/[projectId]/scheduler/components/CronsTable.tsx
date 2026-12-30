@@ -6,12 +6,14 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
   DataTableSub,
 } from "@/app/components/DataTable";
 import { DeleteZone } from "@/app/components/DangerZone";
+import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { DetailRows, type DetailRow } from "@/app/components/DetailSections";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState } from "@/app/components/EmptyState";
@@ -19,6 +21,11 @@ import { SearchInput } from "@/app/components/SearchInput";
 import { StatusWord, type StatusTone } from "@/app/components/StatusDot";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
 import {
   Tooltip,
   TooltipContent,
@@ -28,6 +35,7 @@ import { actorName, Who } from "@/app/components/Who";
 import { useListState } from "@/app/hooks/useListState";
 import { useNow } from "@/app/hooks/useNow";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { useSubmit } from "@/app/hooks/useSubmit";
 import {
   describeSchedule,
@@ -43,9 +51,18 @@ import type { SortKey } from "@/app/lib/tableState";
 import { parseAsId } from "@/app/lib/urlState";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import type { OptimisticLocalStore } from "convex/browser";
 import type { FunctionReturnType } from "convex/server";
 import { useMutation, useQuery } from "convex/react";
-import { Plus } from "lucide-react";
+import {
+  ArrowRight,
+  PanelRight,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { useQueryState } from "nuqs";
 import { useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -130,8 +147,21 @@ export function CronsTable({
   agents,
   onCreate,
 }: Props): React.JSX.Element {
+  const { canWrite } = useOrgRole();
+  const update = useMutation(api.agent.cronsPublic.update).withOptimisticUpdate(
+    applyCronStatusUpdate,
+  );
+  const remove = useMutation(api.agent.cronsPublic.remove);
+  const {
+    error: statusError,
+    pending: switching,
+    run: runStatus,
+  } = useSubmit();
   const now = useNow();
   const [selectedId, setSelectedId] = useQueryState("sel", CRON_ID);
+  const [editing, setEditing] = useState<Cron | null>(null);
+  const [deleting, setDeleting] = useState<Cron | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const rows = useMemo((): CronRow[] => {
     const names = new Map(agents.map((agent) => [agent._id, agent.name]));
@@ -186,6 +216,11 @@ export function CronsTable({
           </Button>
         )}
       </Toolbar>
+      {statusError && (
+        <p role="alert" className="px-3 py-1.5 text-sm text-destructive">
+          {statusError}
+        </p>
+      )}
 
       <DetailSplit
         flush
@@ -222,68 +257,163 @@ export function CronsTable({
             </tr>
           </DataTableHeader>
           <DataTableBody>
-            {list.shown.map(({ cron, agentName, next }) => (
-              <DataTableRow
-                key={cron._id}
-                selected={selectedId === cron._id}
-                onClick={() =>
-                  setSelectedId(selectedId === cron._id ? null : cron._id)
-                }
-              >
-                <DataTableCell className="max-w-64 font-medium">
-                  <div className="truncate">{cron.name}</div>
-                  {cron.description && (
-                    <DataTableSub title={cron.description}>
-                      {cron.description}
-                    </DataTableSub>
-                  )}
-                </DataTableCell>
-                <DataTableCell>
-                  <Who
-                    actor={{
-                      kind: "agent",
-                      name: agentName,
-                      agentId: cron.agentId,
-                    }}
-                    projectId={projectId}
-                  />
-                </DataTableCell>
-                <DataTableCell>
-                  <span className="font-mono">{cron.scheduleExpression}</span>
-                  <span className="ml-2.5 text-muted-foreground">
-                    {describeSchedule(cron.scheduleExpression, cron.timezone)}
-                  </span>
-                </DataTableCell>
-                <DataTableCell>
-                  <StatusWord tone={cron.status === "active" ? "ok" : "ended"}>
-                    {cron.status}
-                  </StatusWord>
-                </DataTableCell>
-                <DataTableCell>
-                  {cron.lastStatus ? (
-                    <span className="inline-flex items-center gap-2">
-                      <StatusWord tone={RUN_TONE[cron.lastStatus]}>
-                        {RUN_WORD[cron.lastStatus]}
-                      </StatusWord>
-                      <span className="text-muted-foreground tabular-nums">
-                        {relativeTime(cron.lastInvokedAt, now)}
-                      </span>
+            {list.shown.map(({ cron, agentName, next }) => {
+              const isSelected = selectedId === cron._id;
+
+              return (
+                <DataTableRow
+                  key={cron._id}
+                  selected={isSelected}
+                  onClick={() => setSelectedId(isSelected ? null : cron._id)}
+                  menu={
+                    <>
+                      <ContextMenuGroup>
+                        <ContextMenuItem
+                          className="cursor-pointer"
+                          onClick={() =>
+                            setSelectedId(isSelected ? null : cron._id)
+                          }
+                        >
+                          <PanelRight />
+                          {isSelected ? "Close details" : "Open details"}
+                        </ContextMenuItem>
+                        {canWrite && (
+                          <>
+                            <ContextMenuItem
+                              className="cursor-pointer"
+                              onClick={() => setEditing(cron)}
+                            >
+                              <Pencil />
+                              Edit
+                            </ContextMenuItem>
+                            <ContextMenuItem
+                              className="cursor-pointer"
+                              disabled={switching}
+                              onClick={() =>
+                                void runStatus(() =>
+                                  update({
+                                    cronId: cron._id,
+                                    status:
+                                      cron.status === "active"
+                                        ? "paused"
+                                        : "active",
+                                  }),
+                                )
+                              }
+                            >
+                              {cron.status === "active" ? <Pause /> : <Play />}
+                              {cron.status === "active" ? "Pause" : "Resume"}
+                            </ContextMenuItem>
+                          </>
+                        )}
+                        <DataTableCopyItem
+                          value={cron.scheduleExpression}
+                          label="Copy schedule"
+                        />
+                      </ContextMenuGroup>
+                      {canWrite && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuGroup>
+                            <ContextMenuItem
+                              variant="destructive"
+                              className="cursor-pointer"
+                              onClick={() => setDeleting(cron)}
+                            >
+                              <Trash2 />
+                              Delete
+                            </ContextMenuItem>
+                          </ContextMenuGroup>
+                        </>
+                      )}
+                    </>
+                  }
+                >
+                  <DataTableCell className="max-w-64 font-medium">
+                    <div className="truncate">{cron.name}</div>
+                    {cron.description && (
+                      <DataTableSub title={cron.description}>
+                        {cron.description}
+                      </DataTableSub>
+                    )}
+                  </DataTableCell>
+                  <DataTableCell>
+                    <Who
+                      actor={{
+                        kind: "agent",
+                        name: agentName,
+                        agentId: cron.agentId,
+                      }}
+                      projectId={projectId}
+                    />
+                  </DataTableCell>
+                  <DataTableCell>
+                    <span className="font-mono">{cron.scheduleExpression}</span>
+                    <span className="ml-2.5 text-muted-foreground">
+                      {describeSchedule(cron.scheduleExpression, cron.timezone)}
                     </span>
-                  ) : (
-                    <span className="text-muted-foreground">never</span>
-                  )}
-                </DataTableCell>
-                <DataTableCell align="right" muted className="tabular-nums">
-                  <NextRun cron={cron} next={next} now={now} />
-                </DataTableCell>
-              </DataTableRow>
-            ))}
+                  </DataTableCell>
+                  <DataTableCell>
+                    <StatusWord
+                      tone={cron.status === "active" ? "ok" : "ended"}
+                    >
+                      {cron.status}
+                    </StatusWord>
+                  </DataTableCell>
+                  <DataTableCell>
+                    {cron.lastStatus ? (
+                      <span className="inline-flex items-center gap-2">
+                        <StatusWord tone={RUN_TONE[cron.lastStatus]}>
+                          {RUN_WORD[cron.lastStatus]}
+                        </StatusWord>
+                        <span className="text-muted-foreground tabular-nums">
+                          {relativeTime(cron.lastInvokedAt, now)}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">never</span>
+                    )}
+                  </DataTableCell>
+                  <DataTableCell align="right" muted className="tabular-nums">
+                    <NextRun cron={cron} next={next} now={now} />
+                  </DataTableCell>
+                </DataTableRow>
+              );
+            })}
           </DataTableBody>
         </DataTable>
         {list.shown.length === 0 && (
           <EmptyState title="No schedulers match the current filters." />
         )}
       </DetailSplit>
+      {editing && (
+        <CronDialog
+          mode="edit"
+          cron={editing}
+          agents={agents}
+          onClose={() => setEditing(null)}
+        />
+      )}
+      {deleting && (
+        <DeleteConfirmDialog
+          open
+          onOpenChange={(open) => !open && setDeleting(null)}
+          resourceName={deleting.name}
+          resourceType="scheduler"
+          critical={false}
+          isDeleting={isDeleting}
+          onConfirm={async (): Promise<void> => {
+            setIsDeleting(true);
+            try {
+              await remove({ cronId: deleting._id });
+              if (selectedId === deleting._id) void setSelectedId(null);
+              setDeleting(null);
+            } finally {
+              setIsDeleting(false);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -319,7 +449,9 @@ function CronPanel({
   onClose: () => void;
 }): React.JSX.Element {
   const { canWrite } = useOrgRole();
-  const update = useMutation(api.agent.cronsPublic.update);
+  const update = useMutation(api.agent.cronsPublic.update).withOptimisticUpdate(
+    applyCronStatusUpdate,
+  );
   const remove = useMutation(api.agent.cronsPublic.remove);
   const { error, pending: switching, run } = useSubmit();
   const { cron, zone } = row;
@@ -372,7 +504,7 @@ function CronPanel({
           <>
             <Button
               variant="outline"
-              size="sm"
+              size="xs"
               tone="muted"
               className="cursor-pointer"
               onClick={() => setEditing(true)}
@@ -381,7 +513,7 @@ function CronPanel({
             </Button>
             <Button
               variant="outline"
-              size="sm"
+              size="xs"
               tone="muted"
               className="cursor-pointer"
               disabled={switching}
@@ -495,6 +627,7 @@ function RunsTable({
   projectId: Id<"projects">;
   runs: CronRun[];
 }): React.JSX.Element {
+  const { navigate } = useRouteIntent();
   const searchParams = useSearchParams();
   const stage = searchParams.get("stage");
 
@@ -509,55 +642,90 @@ function RunsTable({
         </tr>
       </DataTableHeader>
       <DataTableBody>
-        {runs.map((run) => (
-          <DataTableRow key={run._id}>
-            <DataTableCell className="font-mono tabular-nums" muted>
-              {formatDateTime(run.startedAt)}
-            </DataTableCell>
-            <DataTableCell>
-              {run.error ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        aria-label={`${RUN_WORD[run.status]}: ${run.error}`}
-                        className="cursor-help"
-                      />
-                    }
+        {runs.map((run) => {
+          const traceHref = dashboardHref(projectId, stage, {
+            tab: "tracing",
+            q: `conv:${run.conversationKey}`,
+          });
+
+          return (
+            <DataTableRow
+              key={run._id}
+              menu={
+                <ContextMenuGroup>
+                  <ContextMenuItem
+                    className="cursor-pointer"
+                    onClick={() => navigate(traceHref)}
                   >
-                    <StatusWord tone={RUN_TONE[run.status]}>
-                      {RUN_WORD[run.status]}
-                    </StatusWord>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-64">
-                    {run.error}
-                  </TooltipContent>
-                </Tooltip>
-              ) : (
-                <StatusWord tone={RUN_TONE[run.status]}>
-                  {RUN_WORD[run.status]}
-                </StatusWord>
-              )}
-            </DataTableCell>
-            <DataTableCell align="right" muted className="tabular-nums">
-              {durationLabel(run)}
-            </DataTableCell>
-            <DataTableCell align="right">
-              <TraceLink
-                href={dashboardHref(projectId, stage, {
-                  tab: "tracing",
-                  q: `conv:${run.conversationKey}`,
-                })}
-              >
-                Trace
-              </TraceLink>
-            </DataTableCell>
-          </DataTableRow>
-        ))}
+                    <ArrowRight />
+                    View trace
+                  </ContextMenuItem>
+                </ContextMenuGroup>
+              }
+            >
+              <DataTableCell className="font-mono tabular-nums" muted>
+                {formatDateTime(run.startedAt)}
+              </DataTableCell>
+              <DataTableCell>
+                {run.error ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={`${RUN_WORD[run.status]}: ${run.error}`}
+                          className="cursor-help"
+                        />
+                      }
+                    >
+                      <StatusWord tone={RUN_TONE[run.status]}>
+                        {RUN_WORD[run.status]}
+                      </StatusWord>
+                    </TooltipTrigger>
+                    <TooltipContent className="max-w-64">
+                      {run.error}
+                    </TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <StatusWord tone={RUN_TONE[run.status]}>
+                    {RUN_WORD[run.status]}
+                  </StatusWord>
+                )}
+              </DataTableCell>
+              <DataTableCell align="right" muted className="tabular-nums">
+                {durationLabel(run)}
+              </DataTableCell>
+              <DataTableCell align="right">
+                <TraceLink href={traceHref}>Trace</TraceLink>
+              </DataTableCell>
+            </DataTableRow>
+          );
+        })}
       </DataTableBody>
     </DataTable>
   );
+}
+
+function applyCronStatusUpdate(
+  localStore: OptimisticLocalStore,
+  args: { cronId: string; status?: "active" | "paused" },
+): void {
+  const status = args.status;
+  if (!status) return;
+  for (const { args: queryArgs, value } of localStore.getAllQueries(
+    api.agent.crons.listForProject,
+  )) {
+    if (!value) continue;
+    let touched = false;
+    const next = value.map((cron) => {
+      if (cron._id !== args.cronId) return cron;
+      touched = true;
+
+      return { ...cron, status: status };
+    });
+    if (!touched) continue;
+    localStore.setQuery(api.agent.crons.listForProject, queryArgs, next);
+  }
 }
 
 function durationMs(run: CronRun, now: number): number {

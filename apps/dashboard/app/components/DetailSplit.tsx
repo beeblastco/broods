@@ -6,6 +6,7 @@ import {
   TABLE_MIN_WIDTH,
 } from "@/app/lib/detailSplit";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { Button } from "@/app/components/ui/button";
 import { cn } from "@/app/lib/utils";
 import { X } from "lucide-react";
 import { observeResize } from "@/app/lib/observeResize";
@@ -67,25 +68,34 @@ export function DetailPanel({
 
   return (
     <>
-      <div ref={header} className="border-b border-border/60 px-3 py-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1 truncate text-sm font-medium">
-            {title}
-          </div>
-          {actions && (
-            <div className="flex shrink-0 items-center gap-1.5">{actions}</div>
-          )}
-          <button
-            type="button"
-            onClick={close}
-            aria-label="Close details"
-            className="cursor-pointer rounded p-1 text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
-          >
-            <X className="size-3.5" />
-          </button>
+      <div
+        ref={header}
+        data-slot="detail-header"
+        className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border px-3"
+      >
+        <div className="min-w-0 flex-1 truncate text-sm font-medium">
+          {title}
         </div>
-        {meta}
+        {actions && (
+          <div className="flex shrink-0 items-center gap-1.5">{actions}</div>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          tone="muted"
+          onClick={close}
+          aria-label="Close details"
+          className="cursor-pointer"
+        >
+          <X />
+        </Button>
       </div>
+      {meta && (
+        <div className="shrink-0 border-b border-border/60 px-3 py-1.5">
+          {meta}
+        </div>
+      )}
       <div className="fade-block min-h-0 flex-1 overflow-auto p-3">
         {children}
       </div>

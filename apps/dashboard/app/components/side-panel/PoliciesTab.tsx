@@ -4,6 +4,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -14,6 +15,11 @@ import {
 } from "@/app/components/side-panel/ConfigControls";
 import { Button } from "@/app/components/ui/button";
 import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -22,6 +28,7 @@ import {
 import { toErrorMessage } from "@/app/lib/errors";
 import { api } from "@broods/convex/_generated/api";
 import { useQuery } from "convex/react";
+import { Unlink } from "lucide-react";
 import { useState } from "react";
 
 interface Props {
@@ -113,7 +120,39 @@ export function PoliciesTab({
             </DataTableHeader>
             <DataTableBody>
               {attached.map((policy) => (
-                <DataTableRow key={policy._id}>
+                <DataTableRow
+                  key={policy._id}
+                  menu={
+                    <>
+                      <ContextMenuGroup>
+                        <DataTableCopyItem
+                          value={policy.name}
+                          label="Copy name"
+                        />
+                      </ContextMenuGroup>
+                      {update && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuGroup>
+                            <ContextMenuItem
+                              className="cursor-pointer"
+                              onClick={() =>
+                                write(
+                                  assignedPolicyIds.filter(
+                                    (id) => id !== policy._id,
+                                  ),
+                                )
+                              }
+                            >
+                              <Unlink />
+                              Detach
+                            </ContextMenuItem>
+                          </ContextMenuGroup>
+                        </>
+                      )}
+                    </>
+                  }
+                >
                   <DataTableCell>{policy.name}</DataTableCell>
                   <DataTableCell muted className="max-w-48 truncate font-mono">
                     {policy.permissions.join(", ") || "—"}

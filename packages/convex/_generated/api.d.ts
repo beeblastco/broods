@@ -10656,6 +10656,61 @@ export declare const internal: {
           workspaceName?: string;
         }>
       >;
+      listForStage: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          projectId: Id<"projects">;
+          stageId: Id<"stages">;
+        },
+        Array<{
+          _creationTime: number;
+          _id: Id<"sandboxInstances">;
+          accountId: Id<"accounts">;
+          agentId?: string;
+          burstBilled?: { gbSeconds: number; vcpuSeconds: number };
+          conversationKey?: string;
+          createdAt: number;
+          createdByTaskId?: string;
+          createdByTraceId?: string;
+          egress?: "allow-all" | "deny-all" | "restricted";
+          ephemeral?: boolean;
+          errorMessage?: string;
+          externalId: string;
+          idleTimeoutSeconds?: number;
+          lastUsedAt: number;
+          lastUsedTaskId?: string;
+          lastUsedTraceId?: string;
+          logStream?: string;
+          meteredUntil?: number;
+          name: string;
+          ownCredentials?: boolean;
+          permissionMode?: "edit" | "ask" | "bypass";
+          projectId?: Id<"projects">;
+          provider:
+            | "sandbox"
+            | "lambda"
+            | "e2b"
+            | "daytona"
+            | "vercel"
+            | "cloudflare"
+            | "worker"
+            | "machine"
+            | "custom";
+          reservationKey: string;
+          sandboxConfigId?: Id<"sandboxConfigs">;
+          snapshotId?: string;
+          specs: { memoryMb: number; storageGb?: number; vcpu: number };
+          specsVerified?: boolean;
+          stageId?: Id<"stages">;
+          status:
+            "running" | "suspending" | "suspended" | "terminating" | "error";
+          suspendedAt?: number;
+          workspaceId?: string;
+          workspaceName?: string;
+        }>
+      >;
       listRunningKeys: FunctionReference<
         "query",
         "internal",

@@ -66,7 +66,7 @@ export function MachinePanel({
         </span>
       }
       meta={
-        <div className="mt-0.5 text-xs text-muted-foreground">
+        <div className="text-xs text-muted-foreground">
           {formatProvider("machine")}
         </div>
       }

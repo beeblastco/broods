@@ -1,3 +1,9 @@
+---
+title: Agent skills for on-demand playbooks and scripts
+description: Package reusable markdown playbooks and scripts as Broods skills that agents load on demand with load_skill without bloating every system prompt.
+sidebar_label: Skills
+---
+
 # Skills
 
 A skill is a folder of instructions, and optionally scripts, that an agent loads only when a request needs it. Use skills for playbooks, workflow rules, formatting standards or support procedures that would bloat every system prompt.

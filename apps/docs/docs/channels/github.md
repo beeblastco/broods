@@ -1,5 +1,7 @@
 ---
-title: GitHub
+title: GitHub App AI agent for issues and pull requests
+description: Connect a GitHub App to a Broods AI agent to respond in repository issues, pull requests and review comment threads using defineGitHubChannel.
+sidebar_label: GitHub
 ---
 
 # GitHub

@@ -1,5 +1,7 @@
 ---
-title: Telegram
+title: Telegram AI agent bot setup in TypeScript
+description: Deploy a TypeScript AI agent as a Telegram bot for private chats, groups and forum topics with webhook verification, reply framing and media support.
+sidebar_label: Telegram
 ---
 
 # Telegram

@@ -4,6 +4,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -12,12 +13,17 @@ import { EmptyState, PageLink } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { StatusWord } from "@/app/components/StatusDot";
 import { Toolbar } from "@/app/components/Toolbar";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+} from "@/app/components/ui/context-menu";
 import { useListState } from "@/app/hooks/useListState";
 import { useNow } from "@/app/hooks/useNow";
 import type { SortKey } from "@/app/lib/tableState";
 import { snapshotStage } from "@/app/lib/sandboxSnapshots";
 import { parseAsId } from "@/app/lib/urlState";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import { PanelRight } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { SandboxSnapshotSheet } from "./SandboxSnapshotSheet";
 import { formatProvider, relativeTime, SNAPSHOT_TONE } from "./sandboxFormat";
@@ -134,6 +140,25 @@ export function SandboxSnapshotsTable({
                   key={snapshot._id}
                   selected={selectedId === snapshot._id}
                   onClick={() => void setSelectedId(snapshot._id)}
+                  menu={
+                    <ContextMenuGroup>
+                      <ContextMenuItem
+                        className="cursor-pointer"
+                        onClick={() => void setSelectedId(snapshot._id)}
+                      >
+                        <PanelRight />
+                        Open details
+                      </ContextMenuItem>
+                      <DataTableCopyItem
+                        value={snapshot.name}
+                        label="Copy name"
+                      />
+                      <DataTableCopyItem
+                        value={snapshot.externalImageId}
+                        label="Copy image ID"
+                      />
+                    </ContextMenuGroup>
+                  }
                 >
                   <DataTableCell className="max-w-64 truncate font-medium">
                     {snapshot.name}

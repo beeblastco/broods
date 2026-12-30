@@ -66,7 +66,9 @@ export default function ProjectsPage(): React.JSX.Element {
   if (projects === undefined) {
     return (
       <div className="flex h-full items-center justify-center">
-        <p className="text-sm text-muted-foreground">Loading projects…</p>
+        <p data-loading="" className="text-sm text-muted-foreground">
+          Loading projects…
+        </p>
       </div>
     );
   }

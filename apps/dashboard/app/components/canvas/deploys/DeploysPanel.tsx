@@ -187,8 +187,11 @@ function DeployRow({
         </DataTableCell>
       </DataTableRow>
       {picked && (
-        <tr className="border-b border-border/40 bg-accent/30">
-          <td colSpan={2} className="px-4 pt-0 pb-3 pl-8 text-xs">
+        <tr className="bg-accent/30">
+          <td
+            colSpan={2}
+            className="border-b border-border/40 px-4 pt-0 pb-3 pl-8 text-xs"
+          >
             {deploy.error && (
               <p className="font-mono whitespace-pre-wrap text-destructive">
                 {deploy.error}

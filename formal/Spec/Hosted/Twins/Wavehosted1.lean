@@ -1129,33 +1129,17 @@ private def cacheKeyFor (call : Json) : Prog Json := do
 
 private def cancelTask (call : Json) : Prog Json := do
   let caller := Twin.callArg call 0
-  let taskId := Twin.callArg call 1
-  let auth := field caller "auth"
-  let kind := field auth "kind"
-  if kind != toJson "account" && kind != toJson "deployment" && kind != toJson "role" then
-    let error ← Prog.effect "unknownTask" [taskId]
-    return ← .fail error
-  let runs ← Prog.effect "resolveTask" [caller, taskId]
-  if kind == toJson "deployment" && field (field auth "stageTicket") "readOnly" == toJson true then
-    let error ← Prog.effect "new ProtocolError" [toJson (-32602 : Int),
-      toJson "This stage session can only read: your role does not allow runs:write"]
-    return ← .fail error
-  if kind == toJson "role" then
-    let may ← Prog.effect "roleMayRun"
-      [field auth "role", field (field runs "root") "agentId", Json.arr #[toJson "runs:write"]]
-    if may != toJson true then
-      let error ← Prog.effect "unknownTask" [taskId]
-      return ← .fail error
-  if ["completed", "failed", "expired"].contains (text (field (field runs "current") "status")) then return Twin.undefinedJson
-  let accountId := field (field auth "account") "accountId"
-  let root := field runs "root"
-  let key ← Prog.effect "scopedDirectConversationKey" [accountId, field root "agentId", field root "conversationKey"]
+  let runs ← Prog.effect "resolveTask" [caller, Twin.callArg call 1]
   let current := field runs "current"
-  let owner ← Prog.effect "scopedDirectEventId"
-    [accountId, field current "agentId", field current "eventId"]
-  let _ ← Prog.effect "runtime.mutate" [toJson "stopIngressOwner", obj
-    [("accountId", accountId), ("agentId", field root "agentId"), ("conversationKey", key),
-     ("expectedOwnerEventId", owner)]]
+  if ["completed", "failed", "expired"].contains (text (field current "status")) then return Twin.undefinedJson
+  let request ← Prog.effect "runRequest"
+    [caller, toJson "POST", toJson "/v1/runs/stop", obj [("runId", field current "runId")]]
+  let response ← Prog.effect "caller.replay" [request]
+  let status := (Js.nat? (field (field response "$response") "status")).getD 0
+  if status < 200 || status >= 300 then
+    let message ← Prog.effect "errorText" [response]
+    let error ← Prog.effect "new ProtocolError" [toJson (-32602 : Int), message]
+    return ← .fail error
   return Twin.undefinedJson
 
 private def updateTask (call : Json) : Prog Json := do

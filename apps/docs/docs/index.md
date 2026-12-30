@@ -1,6 +1,7 @@
 ---
 slug: /
-title: Broods docs
+title: TypeScript AI agents, sandboxes and channels
+description: Build and deploy AI agents in TypeScript with sandboxes, workspaces, MCP tools, subagents, cron jobs and 15 chat channels on Broods.
 sidebar_label: Overview
 ---
 

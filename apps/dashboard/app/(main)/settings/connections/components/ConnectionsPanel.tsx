@@ -143,7 +143,7 @@ export function ConnectionsView({
                       className="cursor-pointer"
                       onClick={() => onDisconnect(connection)}
                     >
-                      <Trash2 className="size-3.5" />
+                      <Trash2 />
                     </Button>
                   </IconTooltip>
                 )

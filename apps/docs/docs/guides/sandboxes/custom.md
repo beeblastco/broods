@@ -1,3 +1,9 @@
+---
+title: Custom HTTP sandbox provider on your own server
+description: Run agent bash commands on your own server, container fleet or job runner over HTTP with the custom Broods sandbox provider and zero compute metering.
+sidebar_label: Your own server
+---
+
 # Your own server as a sandbox
 
 The `custom` provider runs the agent's `bash` tool on a server you operate. Broods POSTs each command to your endpoint and reads the result back. Anything that can answer one JSON request can be a sandbox: a container fleet, a bare-metal box, an existing job runner. The compute is yours, so nothing is metered or held to a plan budget.
