@@ -4,6 +4,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -18,6 +19,11 @@ import { useShortcut } from "@/app/components/ShortcutProvider";
 import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
 import { Input } from "@/app/components/ui/input";
 import { useListState } from "@/app/hooks/useListState";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
@@ -249,7 +255,31 @@ export function EnvironmentVariablesPanel({
             )}
             {list.shown.map((v) => {
               return (
-                <DataTableRow key={v._id}>
+                <DataTableRow
+                  key={v._id}
+                  menu={
+                    <>
+                      <ContextMenuGroup>
+                        <DataTableCopyItem value={v.name} label="Copy name" />
+                      </ContextMenuGroup>
+                      {canWrite && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuGroup>
+                            <ContextMenuItem
+                              variant="destructive"
+                              className="cursor-pointer"
+                              onClick={() => setDeletingVar(v)}
+                            >
+                              <Trash2 />
+                              Delete
+                            </ContextMenuItem>
+                          </ContextMenuGroup>
+                        </>
+                      )}
+                    </>
+                  }
+                >
                   <DataTableCell className="font-mono font-medium">
                     <span className="block max-w-64 truncate">{v.name}</span>
                   </DataTableCell>
@@ -285,7 +315,7 @@ export function EnvironmentVariablesPanel({
                           className="cursor-pointer"
                           onClick={() => setDeletingVar(v)}
                         >
-                          <Trash2 className="size-3.5" />
+                          <Trash2 />
                         </Button>
                       </IconTooltip>
                     )}

@@ -5,6 +5,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -21,6 +22,11 @@ import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
 import {
   Dialog,
   DialogContent,
@@ -49,7 +55,7 @@ import { applyWebhookEnabledToggle } from "@/app/lib/webhooksOptimistic";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
-import { Plus, Trash2 } from "lucide-react";
+import { Pause, Play, Plus, Trash2 } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 
 type AgentWebhooks = {
@@ -239,7 +245,59 @@ export function WebhooksPanel({
           </DataTableHeader>
           <DataTableBody>
             {list.shown.map((webhook) => (
-              <DataTableRow key={`${webhook.agentConfigId}:${webhook.index}`}>
+              <DataTableRow
+                key={`${webhook.agentConfigId}:${webhook.index}`}
+                menu={
+                  canWrite || webhook.url ? (
+                    <>
+                      <ContextMenuGroup>
+                        {canWrite && (
+                          <ContextMenuItem
+                            className="cursor-pointer"
+                            onClick={() =>
+                              void handleToggleWebhook(
+                                webhook.agentConfigId,
+                                webhook.index,
+                                !webhook.enabled,
+                              )
+                            }
+                          >
+                            {webhook.enabled ? <Pause /> : <Play />}
+                            {webhook.enabled ? "Disable" : "Enable"}
+                          </ContextMenuItem>
+                        )}
+                        {webhook.url && (
+                          <DataTableCopyItem
+                            value={webhook.url}
+                            label="Copy URL"
+                          />
+                        )}
+                      </ContextMenuGroup>
+                      {canWrite && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuGroup>
+                            <ContextMenuItem
+                              variant="destructive"
+                              className="cursor-pointer"
+                              onClick={() =>
+                                setDeletingWebhook({
+                                  agentConfigId: webhook.agentConfigId,
+                                  index: webhook.index,
+                                  url: webhook.url ?? "webhook",
+                                })
+                              }
+                            >
+                              <Trash2 />
+                              Remove
+                            </ContextMenuItem>
+                          </ContextMenuGroup>
+                        </>
+                      )}
+                    </>
+                  ) : undefined
+                }
+              >
                 <DataTableCell className="font-medium">
                   <span className="inline-flex items-center gap-2">
                     <DitherAvatarSVG
@@ -327,7 +385,7 @@ export function WebhooksPanel({
                           })
                         }
                       >
-                        <Trash2 className="size-3.5" />
+                        <Trash2 />
                       </Button>
                     </IconTooltip>
                   )}

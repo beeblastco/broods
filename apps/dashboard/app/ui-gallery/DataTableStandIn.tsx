@@ -4,6 +4,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -11,10 +12,17 @@ import {
 import { SearchInput } from "@/app/components/SearchInput";
 import { StatusWord } from "@/app/components/StatusDot";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
 import { Who } from "@/app/components/Who";
 import { useListState } from "@/app/hooks/useListState";
 import type { SortKey } from "@/app/lib/tableState";
 import type { Id } from "@broods/convex/_generated/dataModel";
+import { PanelRight, Trash2 } from "lucide-react";
+import { useState } from "react";
 
 const FIELDS = ["agent", "status"] as const;
 
@@ -37,6 +45,8 @@ const SORT_KEY: Record<Column, (row: Row) => SortKey> = {
 };
 
 export function DataTableStandIn(): React.JSX.Element {
+  const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [lastAction, setLastAction] = useState("");
   const list = useListState({
     rows: ROWS,
     fields: FIELDS,
@@ -85,38 +95,78 @@ export function DataTableStandIn(): React.JSX.Element {
           </tr>
         </DataTableHeader>
         <DataTableBody>
-          {list.shown.map((row) => (
-            <DataTableRow key={row.name}>
-              <DataTableCell className="font-medium">{row.name}</DataTableCell>
-              <DataTableCell>
-                <Who
-                  actor={{
-                    kind: "agent",
-                    name: row.agent,
-                    agentId: row.agent as Id<"agents">,
-                  }}
-                />
-              </DataTableCell>
-              <DataTableCell>
-                <StatusWord
-                  tone={
-                    row.status === "failed"
-                      ? "error"
-                      : row.status === "ok"
-                        ? "ok"
-                        : "running"
-                  }
-                >
-                  {row.status}
-                </StatusWord>
-              </DataTableCell>
-              <DataTableCell muted>{row.at}d ago</DataTableCell>
-            </DataTableRow>
-          ))}
+          {list.shown.map((row) => {
+            const selected = selectedName === row.name;
+
+            return (
+              <DataTableRow
+                key={row.name}
+                selected={selected}
+                onClick={() => setSelectedName(selected ? null : row.name)}
+                menu={
+                  <>
+                    <ContextMenuGroup>
+                      <ContextMenuItem
+                        className="cursor-pointer"
+                        onClick={() =>
+                          setSelectedName(selected ? null : row.name)
+                        }
+                      >
+                        <PanelRight />
+                        {selected ? "Close details" : "Open details"}
+                      </ContextMenuItem>
+                      <DataTableCopyItem value={row.name} label="Copy name" />
+                    </ContextMenuGroup>
+                    <ContextMenuSeparator />
+                    <ContextMenuGroup>
+                      <ContextMenuItem
+                        variant="destructive"
+                        className="cursor-pointer"
+                        onClick={() => setLastAction(`delete ${row.name}`)}
+                      >
+                        <Trash2 />
+                        Delete
+                      </ContextMenuItem>
+                    </ContextMenuGroup>
+                  </>
+                }
+              >
+                <DataTableCell className="font-medium">
+                  {row.name}
+                </DataTableCell>
+                <DataTableCell>
+                  <Who
+                    actor={{
+                      kind: "agent",
+                      name: row.agent,
+                      agentId: row.agent as Id<"agents">,
+                    }}
+                  />
+                </DataTableCell>
+                <DataTableCell>
+                  <StatusWord
+                    tone={
+                      row.status === "failed"
+                        ? "error"
+                        : row.status === "ok"
+                          ? "ok"
+                          : "running"
+                    }
+                  >
+                    {row.status}
+                  </StatusWord>
+                </DataTableCell>
+                <DataTableCell muted>{row.at}d ago</DataTableCell>
+              </DataTableRow>
+            );
+          })}
         </DataTableBody>
       </DataTable>
       <span data-table-query className="sr-only">
         {list.query}
+      </span>
+      <span data-table-action className="sr-only">
+        {lastAction}
       </span>
     </div>
   );

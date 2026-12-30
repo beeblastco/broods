@@ -6,6 +6,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -14,11 +15,16 @@ import { EmptyState, PageLink } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { StatusWord } from "@/app/components/StatusDot";
 import { Toolbar } from "@/app/components/Toolbar";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+} from "@/app/components/ui/context-menu";
 import { useListState } from "@/app/hooks/useListState";
 import type { SortKey } from "@/app/lib/tableState";
 import type { Doc } from "@broods/convex/_generated/dataModel";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import type { CanvasNode } from "@broods/convex/model/canvasShapes";
+import { PanelRight } from "lucide-react";
 import { useParams, useSearchParams } from "next/navigation";
 import {
   egressBadge,
@@ -151,6 +157,23 @@ export function SandboxPolicyTable({
                   <DataTableRow
                     key={instance._id}
                     onClick={href ? () => navigate(href) : undefined}
+                    menu={
+                      <ContextMenuGroup>
+                        {href && (
+                          <ContextMenuItem
+                            className="cursor-pointer"
+                            onClick={() => navigate(href)}
+                          >
+                            <PanelRight />
+                            Open sandbox
+                          </ContextMenuItem>
+                        )}
+                        <DataTableCopyItem
+                          value={instance.name}
+                          label="Copy name"
+                        />
+                      </ContextMenuGroup>
+                    }
                   >
                     <DataTableCell className="max-w-64 truncate font-medium">
                       {instance.name}
