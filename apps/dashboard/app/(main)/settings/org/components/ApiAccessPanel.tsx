@@ -7,6 +7,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -25,6 +26,10 @@ import { useShortcut } from "@/app/components/ShortcutProvider";
 import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+} from "@/app/components/ui/context-menu";
 import {
   Dialog,
   DialogContent,
@@ -74,7 +79,7 @@ import {
 } from "@broods/convex/model/policyRules";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { useAction, useMutation, useQuery } from "convex/react";
-import { Check, ChevronDown, Plus } from "lucide-react";
+import { Check, ChevronDown, PanelRight, Plus } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { useState } from "react";
 import { relativeTime } from "../../../[projectId]/sandbox/components/sandboxFormat";
@@ -301,46 +306,61 @@ export function ApiAccessPanel({ org }: Props): React.JSX.Element {
             </tr>
           </DataTableHeader>
           <DataTableBody>
-            {list.shown.map((key) => (
-              <DataTableRow
-                key={rowId(key)}
-                selected={selectedId === rowId(key)}
-                onClick={() =>
-                  setSelectedId(selectedId === rowId(key) ? null : rowId(key))
-                }
-              >
-                <DataTableCell className="font-medium">
-                  {key.name}
-                </DataTableCell>
-                <DataTableCell muted={!isScoped(key)}>
-                  {isScoped(key) && canWrite ? (
-                    <AccessCell
-                      orgId={org._id}
-                      orgKey={key}
-                      onRestrict={() => setSelectedId(key._id)}
-                    />
-                  ) : (
-                    PRESET_WORDS[presetOf(key)]
-                  )}
-                </DataTableCell>
-                <DataTableCell muted={!key.stageId}>
-                  {scopeLabel(key, stages)}
-                </DataTableCell>
-                <DataTableCell muted={!key.lastUsedAt}>
-                  {key.lastUsedAt
-                    ? relativeTime(key.lastUsedAt, now)
-                    : isScoped(key)
-                      ? "never"
-                      : "—"}
-                </DataTableCell>
-                <DataTableCell>
-                  <ExpiryLabel expiresAt={key.expiresAt} now={now} />
-                </DataTableCell>
-                <DataTableCell>
-                  <Who actor={key.createdBy ?? PLATFORM} />
-                </DataTableCell>
-              </DataTableRow>
-            ))}
+            {list.shown.map((key) => {
+              const id = rowId(key);
+              const isSelected = selectedId === id;
+
+              return (
+                <DataTableRow
+                  key={id}
+                  selected={isSelected}
+                  onClick={() => setSelectedId(isSelected ? null : id)}
+                  menu={
+                    <ContextMenuGroup>
+                      <ContextMenuItem
+                        className="cursor-pointer"
+                        onClick={() => setSelectedId(isSelected ? null : id)}
+                      >
+                        <PanelRight />
+                        {isSelected ? "Close details" : "Open details"}
+                      </ContextMenuItem>
+                      <DataTableCopyItem value={key.name} label="Copy name" />
+                    </ContextMenuGroup>
+                  }
+                >
+                  <DataTableCell className="font-medium">
+                    {key.name}
+                  </DataTableCell>
+                  <DataTableCell muted={!isScoped(key)}>
+                    {isScoped(key) && canWrite ? (
+                      <AccessCell
+                        orgId={org._id}
+                        orgKey={key}
+                        onRestrict={() => setSelectedId(key._id)}
+                      />
+                    ) : (
+                      PRESET_WORDS[presetOf(key)]
+                    )}
+                  </DataTableCell>
+                  <DataTableCell muted={!key.stageId}>
+                    {scopeLabel(key, stages)}
+                  </DataTableCell>
+                  <DataTableCell muted={!key.lastUsedAt}>
+                    {key.lastUsedAt
+                      ? relativeTime(key.lastUsedAt, now)
+                      : isScoped(key)
+                        ? "never"
+                        : "—"}
+                  </DataTableCell>
+                  <DataTableCell>
+                    <ExpiryLabel expiresAt={key.expiresAt} now={now} />
+                  </DataTableCell>
+                  <DataTableCell>
+                    <Who actor={key.createdBy ?? PLATFORM} />
+                  </DataTableCell>
+                </DataTableRow>
+              );
+            })}
           </DataTableBody>
         </DataTable>
         {list.shown.length === 0 && (
@@ -467,7 +487,7 @@ function AccountKeyPanel({
         canWrite && (
           <Button
             variant="outline"
-            size="sm"
+            size="xs"
             tone="muted"
             className="cursor-pointer"
             onClick={() => setRotating(true)}
@@ -1000,7 +1020,7 @@ function ScopedKeyPanel({
         canWrite && (
           <Button
             variant="outline"
-            size="sm"
+            size="xs"
             tone="muted"
             className="cursor-pointer"
             onClick={() => setEditing(true)}

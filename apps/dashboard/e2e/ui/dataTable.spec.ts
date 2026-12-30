@@ -75,3 +75,30 @@ test("an avatar in a cell is one text line tall", async ({ page }) => {
   const box = await avatar.boundingBox();
   expect(box?.height).toBeLessThanOrEqual(lineHeight);
 });
+
+test("right-clicking a row opens its menu without toggling row selection", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const table = page.locator('[data-fixture="data-table"]');
+  const firstRow = table.locator("tbody tr").first();
+  const rowButton = firstRow.locator("button[aria-expanded]");
+  await expect(rowButton).toHaveAttribute("aria-expanded", "false");
+
+  await firstRow.click({ button: "right" });
+  await expect(
+    page.getByRole("menuitem", { name: "Open details" }),
+  ).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Copy name" })).toBeVisible();
+  await expect(rowButton).toHaveAttribute("aria-expanded", "false");
+
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await expect(table.locator("[data-table-action]")).toHaveText(
+    "delete Daily summary",
+  );
+  await expect(rowButton).toHaveAttribute("aria-expanded", "false");
+
+  await firstRow.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open details" }).click();
+  await expect(rowButton).toHaveAttribute("aria-expanded", "true");
+});

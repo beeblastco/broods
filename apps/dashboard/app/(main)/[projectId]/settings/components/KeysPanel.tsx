@@ -8,6 +8,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -23,6 +24,11 @@ import { SearchInput } from "@/app/components/SearchInput";
 import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
 import {
   Dialog,
   DialogContent,
@@ -51,7 +57,7 @@ import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import type { FunctionReturnType } from "convex/server";
 import { useMutation, useQuery } from "convex/react";
-import { Plus } from "lucide-react";
+import { Plus, RotateCw, Trash2 } from "lucide-react";
 import { analytics } from "@/app/lib/analytics";
 import { useState } from "react";
 import { relativeTime } from "../../sandbox/components/sandboxFormat";
@@ -188,46 +194,71 @@ function RuntimeKeysTable({
             </tr>
           </DataTableHeader>
           <DataTableBody>
-            {list.shown.map((key) => (
-              <DataTableRow key={key.stageId}>
-                <DataTableCell className="font-medium">
-                  {key.stageName}
-                </DataTableCell>
-                <DataTableCell>Stage runtime</DataTableCell>
-                <DataTableCell muted className="font-mono">
-                  {key.keyHint}
-                </DataTableCell>
-                <DataTableCell>
-                  {key.lastUsedAt ? (
-                    relativeTime(key.lastUsedAt, now)
-                  ) : (
-                    <span className="text-muted-foreground">never</span>
-                  )}
-                </DataTableCell>
-                <DataTableCell muted>
-                  {key.rotatedAt ? formatDate(key.rotatedAt) : "—"}
-                </DataTableCell>
-                <DataTableCell>
-                  <Who actor={key.rotatedBy ?? PLATFORM} />
-                </DataTableCell>
-                <DataTableCell align="right">
-                  {writable.some((stage) => stage._id === key.stageId) ? (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      className="cursor-pointer"
-                      onClick={() => setRotating(key)}
-                    >
-                      Rotate
-                    </Button>
-                  ) : (
-                    <LockedValue reason="No permission to rotate this stage's key">
-                      Rotate
-                    </LockedValue>
-                  )}
-                </DataTableCell>
-              </DataTableRow>
-            ))}
+            {list.shown.map((key) => {
+              const canRotate = writable.some(
+                (stage) => stage._id === key.stageId,
+              );
+
+              return (
+                <DataTableRow
+                  key={key.stageId}
+                  menu={
+                    <ContextMenuGroup>
+                      {canRotate && (
+                        <ContextMenuItem
+                          className="cursor-pointer"
+                          onClick={() => setRotating(key)}
+                        >
+                          <RotateCw />
+                          Rotate key
+                        </ContextMenuItem>
+                      )}
+                      <DataTableCopyItem
+                        value={key.stageName}
+                        label="Copy stage"
+                      />
+                    </ContextMenuGroup>
+                  }
+                >
+                  <DataTableCell className="font-medium">
+                    {key.stageName}
+                  </DataTableCell>
+                  <DataTableCell>Stage runtime</DataTableCell>
+                  <DataTableCell muted className="font-mono">
+                    {key.keyHint}
+                  </DataTableCell>
+                  <DataTableCell>
+                    {key.lastUsedAt ? (
+                      relativeTime(key.lastUsedAt, now)
+                    ) : (
+                      <span className="text-muted-foreground">never</span>
+                    )}
+                  </DataTableCell>
+                  <DataTableCell muted>
+                    {key.rotatedAt ? formatDate(key.rotatedAt) : "—"}
+                  </DataTableCell>
+                  <DataTableCell>
+                    <Who actor={key.rotatedBy ?? PLATFORM} />
+                  </DataTableCell>
+                  <DataTableCell align="right">
+                    {canRotate ? (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="cursor-pointer"
+                        onClick={() => setRotating(key)}
+                      >
+                        Rotate
+                      </Button>
+                    ) : (
+                      <LockedValue reason="No permission to rotate this stage's key">
+                        Rotate
+                      </LockedValue>
+                    )}
+                  </DataTableCell>
+                </DataTableRow>
+              );
+            })}
           </DataTableBody>
         </DataTable>
         {keys.length === 0 && (
@@ -352,53 +383,85 @@ function ApiKeysTable({
             </tr>
           </DataTableHeader>
           <DataTableBody>
-            {list.shown.map((key) => (
-              <DataTableRow key={key._id}>
-                <DataTableCell className="font-medium">
-                  {key.name}
-                </DataTableCell>
-                <DataTableCell
-                  muted
-                  className="max-w-64 truncate"
-                  title={key.description}
+            {list.shown.map((key) => {
+              const canRevoke = writable.some(
+                (stage) => stage._id === key.stageId,
+              );
+
+              return (
+                <DataTableRow
+                  key={key._id}
+                  menu={
+                    <>
+                      <ContextMenuGroup>
+                        <DataTableCopyItem value={key.name} label="Copy name" />
+                      </ContextMenuGroup>
+                      {canRevoke && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuGroup>
+                            <ContextMenuItem
+                              variant="destructive"
+                              className="cursor-pointer"
+                              onClick={() => setDeleting(key)}
+                            >
+                              <Trash2 />
+                              Revoke
+                            </ContextMenuItem>
+                          </ContextMenuGroup>
+                        </>
+                      )}
+                    </>
+                  }
                 >
-                  {key.description || "—"}
-                </DataTableCell>
-                <DataTableCell>{key.stageName}</DataTableCell>
-                <DataTableCell>Deploy to {key.stageName}</DataTableCell>
-                <DataTableCell muted className="font-mono">
-                  {key.keyHint}
-                </DataTableCell>
-                <DataTableCell>
-                  {key.lastUsedAt ? (
-                    relativeTime(key.lastUsedAt, now)
-                  ) : (
-                    <span className="text-muted-foreground">never</span>
-                  )}
-                </DataTableCell>
-                <DataTableCell muted>{formatDate(key.createdAt)}</DataTableCell>
-                <DataTableCell>
-                  {key.createdBy ? (
-                    <Who actor={key.createdBy} />
-                  ) : (
-                    <span className="text-muted-foreground">API</span>
-                  )}
-                </DataTableCell>
-                <DataTableCell align="right">
-                  {writable.some((stage) => stage._id === key.stageId) && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      tone="muted-destructive"
-                      className="cursor-pointer"
-                      onClick={() => setDeleting(key)}
-                    >
-                      Revoke
-                    </Button>
-                  )}
-                </DataTableCell>
-              </DataTableRow>
-            ))}
+                  <DataTableCell className="font-medium">
+                    {key.name}
+                  </DataTableCell>
+                  <DataTableCell
+                    muted
+                    className="max-w-64 truncate"
+                    title={key.description}
+                  >
+                    {key.description || "—"}
+                  </DataTableCell>
+                  <DataTableCell>{key.stageName}</DataTableCell>
+                  <DataTableCell>Deploy to {key.stageName}</DataTableCell>
+                  <DataTableCell muted className="font-mono">
+                    {key.keyHint}
+                  </DataTableCell>
+                  <DataTableCell>
+                    {key.lastUsedAt ? (
+                      relativeTime(key.lastUsedAt, now)
+                    ) : (
+                      <span className="text-muted-foreground">never</span>
+                    )}
+                  </DataTableCell>
+                  <DataTableCell muted>
+                    {formatDate(key.createdAt)}
+                  </DataTableCell>
+                  <DataTableCell>
+                    {key.createdBy ? (
+                      <Who actor={key.createdBy} />
+                    ) : (
+                      <span className="text-muted-foreground">API</span>
+                    )}
+                  </DataTableCell>
+                  <DataTableCell align="right">
+                    {canRevoke && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        tone="muted-destructive"
+                        className="cursor-pointer"
+                        onClick={() => setDeleting(key)}
+                      >
+                        Revoke
+                      </Button>
+                    )}
+                  </DataTableCell>
+                </DataTableRow>
+              );
+            })}
           </DataTableBody>
         </DataTable>
         {list.shown.length === 0 && (

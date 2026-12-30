@@ -5,10 +5,12 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
 } from "@/app/components/DataTable";
+import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { ConfirmDialog } from "@/app/components/ConfirmDialog";
 import { DangerZone, DeleteZone } from "@/app/components/DangerZone";
 import {
@@ -24,6 +26,11 @@ import { StatusWord } from "@/app/components/StatusDot";
 import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
 import {
   Dialog,
   DialogContent,
@@ -68,7 +75,14 @@ import { clientErrorData } from "@broods/convex/model/clientError";
 import { proQuantity } from "@broods/convex/model/orgBilling";
 import type { FunctionReturnType } from "convex/server";
 import { useAction, useMutation, useQuery } from "convex/react";
-import { ArrowRight, ArrowUpRight, ChevronDown, Plus } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  ChevronDown,
+  PanelRight,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQueryState } from "nuqs";
@@ -130,8 +144,11 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
   );
   const me = useQuery(api.user.getCurrent);
   const roles = useQuery(api.access.listRoles, {});
+  const removeMember = useMutation(api.org.members.remove);
   const [selectedId, setSelectedId] = useQueryState("sel", MEMBER_ID);
   const [inviting, setInviting] = useState(false);
+  const [removing, setRemoving] = useState<Member | null>(null);
+  const [isRemoving, setIsRemoving] = useState(false);
   const seats = useOrgSeats();
   const list = useListState({
     rows: members ?? NO_ROWS,
@@ -230,40 +247,78 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
             </tr>
           </DataTableHeader>
           <DataTableBody>
-            {list.shown.map((member) => (
-              <DataTableRow
-                key={member.membershipId}
-                selected={selectedId === member.membershipId}
-                onClick={() =>
-                  setSelectedId(
-                    selectedId === member.membershipId
-                      ? null
-                      : member.membershipId,
-                  )
-                }
-              >
-                <DataTableCell>
-                  <Who actor={member} />
-                </DataTableCell>
-                <DataTableCell muted>
-                  <Private>{member.email}</Private>
-                </DataTableCell>
-                <DataTableCell>{roleName(member)}</DataTableCell>
-                <DataTableCell>
-                  <StatusWord tone="ok">active</StatusWord>
-                </DataTableCell>
-                <DataTableCell muted>
-                  {formatDate(member.createdAt)}
-                </DataTableCell>
-                <DataTableCell>
-                  {member.invitedBy ? (
-                    <Who actor={member.invitedBy} />
-                  ) : (
-                    <span className="text-muted-foreground">—</span>
-                  )}
-                </DataTableCell>
-              </DataTableRow>
-            ))}
+            {list.shown.map((member) => {
+              const isSelected = selectedId === member.membershipId;
+              const canRemove =
+                canChange && !member.isOwner && member.userId !== me?._id;
+
+              return (
+                <DataTableRow
+                  key={member.membershipId}
+                  selected={isSelected}
+                  onClick={() =>
+                    setSelectedId(isSelected ? null : member.membershipId)
+                  }
+                  menu={
+                    <>
+                      <ContextMenuGroup>
+                        <ContextMenuItem
+                          className="cursor-pointer"
+                          onClick={() =>
+                            setSelectedId(
+                              isSelected ? null : member.membershipId,
+                            )
+                          }
+                        >
+                          <PanelRight />
+                          {isSelected ? "Close details" : "Open details"}
+                        </ContextMenuItem>
+                        <DataTableCopyItem
+                          value={member.email}
+                          label="Copy email"
+                        />
+                      </ContextMenuGroup>
+                      {canRemove && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuGroup>
+                            <ContextMenuItem
+                              variant="destructive"
+                              className="cursor-pointer"
+                              onClick={() => setRemoving(member)}
+                            >
+                              <Trash2 />
+                              Remove member
+                            </ContextMenuItem>
+                          </ContextMenuGroup>
+                        </>
+                      )}
+                    </>
+                  }
+                >
+                  <DataTableCell>
+                    <Who actor={member} />
+                  </DataTableCell>
+                  <DataTableCell muted>
+                    <Private>{member.email}</Private>
+                  </DataTableCell>
+                  <DataTableCell>{roleName(member)}</DataTableCell>
+                  <DataTableCell>
+                    <StatusWord tone="ok">active</StatusWord>
+                  </DataTableCell>
+                  <DataTableCell muted>
+                    {formatDate(member.createdAt)}
+                  </DataTableCell>
+                  <DataTableCell>
+                    {member.invitedBy ? (
+                      <Who actor={member.invitedBy} />
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </DataTableCell>
+                </DataTableRow>
+              );
+            })}
           </DataTableBody>
         </DataTable>
         {list.shown.length === 0 && (
@@ -279,6 +334,28 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
           seats={seats}
           options={options}
           onClose={() => setInviting(false)}
+        />
+      )}
+      {removing && (
+        <DeleteConfirmDialog
+          open
+          onOpenChange={(open) => !open && setRemoving(null)}
+          resourceName={removing.name}
+          resourceType="member"
+          verb="Remove"
+          critical={false}
+          isDeleting={isRemoving}
+          onConfirm={async (): Promise<void> => {
+            setIsRemoving(true);
+            try {
+              await removeMember({ membershipId: removing.membershipId });
+              if (selectedId === removing.membershipId)
+                void setSelectedId(null);
+              setRemoving(null);
+            } finally {
+              setIsRemoving(false);
+            }
+          }}
         />
       )}
     </div>
@@ -463,7 +540,33 @@ function PendingInvitations({
         </DataTableHeader>
         <DataTableBody>
           {invitations.map((invitation) => (
-            <DataTableRow key={invitation.invitationId}>
+            <DataTableRow
+              key={invitation.invitationId}
+              menu={
+                <>
+                  <ContextMenuGroup>
+                    <DataTableCopyItem
+                      value={invitation.email}
+                      label="Copy email"
+                    />
+                  </ContextMenuGroup>
+                  <ContextMenuSeparator />
+                  <ContextMenuGroup>
+                    <ContextMenuItem
+                      variant="destructive"
+                      className="cursor-pointer"
+                      onClick={() => {
+                        reset();
+                        setRevoking(invitation);
+                      }}
+                    >
+                      <Trash2 />
+                      Revoke invitation
+                    </ContextMenuItem>
+                  </ContextMenuGroup>
+                </>
+              }
+            >
               <DataTableCell>
                 <Private>{invitation.email}</Private>
               </DataTableCell>

@@ -2,6 +2,12 @@
 
 import { Button } from "@/app/components/ui/button";
 import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/app/components/ui/context-menu";
+import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
@@ -14,13 +20,14 @@ import {
 import type { SortDir } from "@/app/lib/tableState";
 import { fadeBelow } from "@/app/lib/fadeBelow";
 import { cn } from "@/app/lib/utils";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy } from "lucide-react";
 import {
   Children,
   cloneElement,
   isValidElement,
   useId,
   type ComponentProps,
+  type ReactElement,
   type ReactNode,
 } from "react";
 
@@ -49,7 +56,10 @@ export function DataTable({
 }: ComponentProps<"table">): React.JSX.Element {
   return (
     <table
-      className={cn("w-full text-sm whitespace-nowrap", className)}
+      className={cn(
+        "w-full border-separate border-spacing-0 text-sm whitespace-nowrap",
+        className,
+      )}
       {...props}
     />
   );
@@ -77,8 +87,8 @@ export function DataTableHead({
         dir === "asc" ? "ascending" : dir === "desc" ? "descending" : undefined
       }
       className={cn(
-        "font-medium",
-        button ? "px-1 py-1" : "px-3 py-2",
+        "h-9 font-medium",
+        button ? "px-1 py-0" : "px-3 py-0",
         align === "right" ? "text-right" : "text-left",
         className,
       )}
@@ -189,7 +199,7 @@ export function DataTableHeader({
     <thead
       ref={fadeBelow}
       className={cn(
-        "sticky top-0 z-10 border-b border-border bg-card/95 text-muted-foreground",
+        "sticky top-0 z-10 bg-card/95 text-muted-foreground [&_th]:border-b [&_th]:border-border",
         className,
       )}
       {...props}
@@ -202,7 +212,10 @@ export function DataTableBody({
   ...props
 }: ComponentProps<"tbody">): React.JSX.Element {
   return (
-    <tbody className={cn("[&_tr:last-child]:border-0", className)} {...props} />
+    <tbody
+      className={cn("[&_tr:last-child>td]:border-0", className)}
+      {...props}
+    />
   );
 }
 
@@ -212,21 +225,25 @@ export function DataTableRow({
   selected = false,
   className,
   onClick,
+  menu,
   children,
   ...props
-}: ComponentProps<"tr"> & { selected?: boolean }): React.JSX.Element {
+}: ComponentProps<"tr"> & {
+  selected?: boolean;
+  menu?: ReactNode;
+}): React.JSX.Element {
   const fallbackId = useId();
   const [first, ...rest] = Children.toArray(children);
   const pickable =
     onClick !== undefined && isValidElement<ComponentProps<"td">>(first);
   const nameId = pickable ? (first.props.id ?? fallbackId) : fallbackId;
-
-  return (
+  const row = (
     <tr
       onClick={onClick}
       className={cn(
-        "border-b border-border/40 transition-colors",
+        "transition-colors [&>td]:border-b [&>td]:border-border/40",
         onClick && "relative cursor-pointer",
+        menu && "data-popup-open:bg-accent/20",
         selected ? "bg-accent/30" : onClick && "hover:bg-accent/20",
         className,
       )}
@@ -254,6 +271,47 @@ export function DataTableRow({
         children
       )}
     </tr>
+  );
+
+  if (!menu) return row;
+
+  return <RowContextMenu row={row} menu={menu} />;
+}
+
+export function RowContextMenu({
+  row,
+  menu,
+}: {
+  row: ReactElement;
+  menu: ReactNode;
+}): React.JSX.Element {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger render={row} />
+      <ContextMenuContent className="min-w-44">{menu}</ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
+export function DataTableCopyItem({
+  value,
+  label,
+}: {
+  value: string;
+  label: string;
+}): React.JSX.Element {
+  return (
+    <ContextMenuItem
+      className="cursor-pointer"
+      onClick={() => {
+        if (window.isSecureContext && navigator.clipboard) {
+          void navigator.clipboard.writeText(value).catch((): void => {});
+        }
+      }}
+    >
+      <Copy />
+      {label}
+    </ContextMenuItem>
   );
 }
 

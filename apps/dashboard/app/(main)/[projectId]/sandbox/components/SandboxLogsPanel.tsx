@@ -1,11 +1,15 @@
 "use client";
 
-import { DataTableRow } from "@/app/components/DataTable";
+import { DataTableCopyItem, DataTableRow } from "@/app/components/DataTable";
 import { DetailRows, type DetailRow } from "@/app/components/DetailSections";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+} from "@/app/components/ui/context-menu";
 import { useSteadyScroll, useVisibleRows } from "@/app/hooks/useLiveList";
 import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { useNow } from "@/app/hooks/useNow";
@@ -31,7 +35,7 @@ import {
   type Query,
 } from "@/app/lib/queryTokens";
 import { LOG_VIEW } from "@/app/lib/urlState";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, PanelRight } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -181,6 +185,19 @@ export function SandboxLogsPanel({
     remaining: remaining,
   });
 
+  const onViewTrace = useCallback(
+    (traceId: string) =>
+      navigate(
+        tabHref(
+          navHref(projectId, "/dashboard", null),
+          "tracing",
+          stageId ? `stage=${stageId}` : "",
+          { trace: traceId },
+        ),
+      ),
+    [navigate, projectId, stageId],
+  );
+
   if (!scope.apiKey) {
     return (
       <EmptyState
@@ -229,21 +246,12 @@ export function SandboxLogsPanel({
               selected={selected}
               entries={ordered}
               onClose={() => setSelectedKey(null)}
-              onViewTrace={(traceId) =>
-                navigate(
-                  tabHref(
-                    navHref(projectId, "/dashboard", null),
-                    "tracing",
-                    stageId ? `stage=${stageId}` : "",
-                    { trace: traceId },
-                  ),
-                )
-              }
+              onViewTrace={onViewTrace}
             />
           )
         }
       >
-        <table className="w-full table-fixed text-sm">
+        <table className="w-full table-fixed border-separate border-spacing-0 text-sm">
           <colgroup>
             <col className="w-24" />
             <col className="hidden w-36 md:table-column" />
@@ -252,15 +260,15 @@ export function SandboxLogsPanel({
           </colgroup>
           <thead
             ref={fadeBelow}
-            className="sticky top-0 z-10 border-b border-border bg-card/95"
+            className="sticky top-0 z-10 bg-card/95 [&_th]:border-b [&_th]:border-border"
           >
             <tr className="text-left text-muted-foreground">
-              <th className="px-3 py-2 font-medium">Time</th>
-              <th className="hidden px-3 py-2 font-medium md:table-cell">
+              <th className="h-9 px-3 font-medium">Time</th>
+              <th className="hidden h-9 px-3 font-medium md:table-cell">
                 Sandbox
               </th>
-              <th className="px-3 py-2 font-medium">Job</th>
-              <th className="px-3 py-2 font-medium">Output</th>
+              <th className="h-9 px-3 font-medium">Job</th>
+              <th className="h-9 px-3 font-medium">Output</th>
             </tr>
           </thead>
           <tbody>
@@ -273,6 +281,7 @@ export function SandboxLogsPanel({
                   entry={entry}
                   isSelected={key === selectedKey}
                   onSelect={setSelectedKey}
+                  onViewTrace={onViewTrace}
                 />
               );
             })}
@@ -349,7 +358,7 @@ function JobDetail({
     <DetailPanel
       title={command ?? sandbox ?? "Sandbox"}
       meta={
-        <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
           <span className="font-mono">
             {formatDateTimeMillis(selected.ts, true)}
           </span>
@@ -420,19 +429,44 @@ const LineRow = memo(function LineRow({
   entry,
   isSelected,
   onSelect,
+  onViewTrace,
 }: {
   entry: ObservabilityLogEntry;
   isSelected: boolean;
-  onSelect: (key: string) => void;
+  onSelect: (key: string | null) => void;
+  onViewTrace: (traceId: string) => void;
 }): React.JSX.Element {
   const { command, sandbox } = logData(entry);
+  const key = entryKey(entry);
+  const traceId = isTraceId(entry.traceId) ? entry.traceId : null;
 
   return (
     <DataTableRow
-      data-row-key={entryKey(entry)}
+      data-row-key={key}
       selected={isSelected}
-      onClick={() => onSelect(entryKey(entry))}
+      onClick={() => onSelect(key)}
       className="align-baseline"
+      menu={
+        <ContextMenuGroup>
+          <ContextMenuItem
+            className="cursor-pointer"
+            onClick={() => onSelect(isSelected ? null : key)}
+          >
+            <PanelRight />
+            {isSelected ? "Close details" : "Open details"}
+          </ContextMenuItem>
+          {traceId && (
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => onViewTrace(traceId)}
+            >
+              <ArrowRight />
+              View trace
+            </ContextMenuItem>
+          )}
+          <DataTableCopyItem value={entry.message} label="Copy output" />
+        </ContextMenuGroup>
+      }
     >
       <td className="px-3 py-1.5 font-mono whitespace-nowrap tabular-nums text-muted-foreground">
         {formatTime(entry.ts)}

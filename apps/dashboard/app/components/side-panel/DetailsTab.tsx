@@ -696,11 +696,7 @@ export function DetailsTab({
                       showApiKey ? "Hide runtime key" : "Show runtime key"
                     }
                   >
-                    {showApiKey ? (
-                      <EyeOff className="size-3" />
-                    ) : (
-                      <Eye className="size-3" />
-                    )}
+                    {showApiKey ? <EyeOff /> : <Eye />}
                   </Button>
                   <CopyButton value={deploymentApiKey} label="runtime key" />
                 </div>

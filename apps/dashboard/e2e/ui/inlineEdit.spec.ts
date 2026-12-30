@@ -243,6 +243,9 @@ test.describe("a project card", () => {
 
     await section.getByRole("button", { name: "Open alpha" }).hover();
     await expect(remove.locator("..")).toHaveCSS("opacity", "1");
+    const iconBox = (await remove.locator("svg").boundingBox())!;
+    expect(iconBox.width).toBe(14);
+    expect(iconBox.height).toBe(14);
     await section.getByRole("button", { name: "Rename alpha" }).click();
     await expect(page).not.toHaveURL(/opened=/);
     await expect(
@@ -284,6 +287,24 @@ test.describe("a project card", () => {
     );
     await expect(page).toHaveURL(/opened=alpha/);
     await page.mouse.up();
+  });
+
+  test("right-clicking a project row opens its menu and Rename edits inline", async ({
+    page,
+  }) => {
+    const section = fixture(page, "inline-edit-project");
+    const row = section.locator("tbody tr").first();
+    await row.click({ button: "right" });
+    await expect(page.getByRole("menuitem", { name: "Open" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Delete" })).toBeVisible();
+    await expect(page).not.toHaveURL(/opened=/);
+
+    await page.getByRole("menuitem", { name: "Rename" }).click();
+    const field = section.getByRole("textbox", { name: "Rename alpha" });
+    await expect(field).toBeFocused();
+    await page.keyboard.type("-ctx");
+    await page.keyboard.press("Enter");
+    await expect(renamed(page)).toHaveText(["project alpha-ctx"]);
   });
 });
 
