@@ -50,11 +50,6 @@ const SCOPE_FIELDS = {
   stage: z.string().optional(),
 };
 
-const LIFECYCLE_FIELDS = {
-  sandboxId: z.string().min(1),
-  reservationKey: z.string().min(1),
-};
-
 const RESOURCE_NAMES = [
   "agent",
   "cron",
@@ -728,51 +723,6 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   );
 
   server.registerTool(
-    "sandbox-action",
-    {
-      description:
-        "Act on one persistent sandbox reservation. suspend and resume keep its state. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket and, unlike the rest, refuses a broods login. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
-      inputSchema: {
-        action: z.enum([
-          "suspend",
-          "resume",
-          "terminate",
-          "open-terminal",
-          "snapshot",
-        ]),
-        ...LIFECYCLE_FIELDS,
-        name: z.string().min(1).optional(),
-      },
-    },
-    async ({
-      action,
-      name,
-      reservationKey,
-      sandboxId,
-    }): Promise<CallToolResult> =>
-      await attempt(async (): Promise<unknown> => {
-        switch (action) {
-          case "suspend":
-            return await client.suspendSandbox(sandboxId, reservationKey);
-          case "resume":
-            return await client.resumeSandbox(sandboxId, reservationKey);
-          case "terminate":
-            return await client.terminateSandbox(sandboxId, reservationKey);
-          case "open-terminal":
-            return await client.openSandboxTerminal(sandboxId, reservationKey);
-          case "snapshot":
-            if (!name) throw new Error("snapshot needs a name for the image");
-
-            return await client.snapshotSandbox(
-              sandboxId,
-              reservationKey,
-              name,
-            );
-        }
-      }),
-  );
-
-  server.registerTool(
     "upload-skill",
     {
       description:
@@ -1233,6 +1183,66 @@ function registerResources(
 
       return hint ? [`${name}: ${hint}`] : [];
     }).join(" ");
+
+  server.registerTool(
+    "sandbox-action",
+    {
+      description:
+        "list shows the last recorded instances for project and stage. Other actions need sandboxId and reservationKey from list. suspend and resume keep its state. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket and, unlike the rest, refuses a broods login. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
+      inputSchema: {
+        action: z.enum([
+          "list",
+          "suspend",
+          "resume",
+          "terminate",
+          "open-terminal",
+          "snapshot",
+        ]),
+        ...SCOPE_FIELDS,
+        sandboxId: z.string().min(1).optional(),
+        reservationKey: z.string().min(1).optional(),
+        name: z.string().min(1).optional(),
+      },
+    },
+    async ({
+      action,
+      name,
+      reservationKey,
+      sandboxId,
+      project,
+      stage,
+    }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        if (action === "list")
+          return await client.listSandboxInstances(
+            stageScope(defaults, project, stage),
+          );
+        if (project !== undefined || stage !== undefined)
+          throw new Error(
+            "Only list accepts project and stage. Other actions use the sandboxId and reservationKey.",
+          );
+        if (!sandboxId || !reservationKey)
+          throw new Error(`${action} needs sandboxId and reservationKey`);
+        switch (action) {
+          case "suspend":
+            return await client.suspendSandbox(sandboxId, reservationKey);
+          case "resume":
+            return await client.resumeSandbox(sandboxId, reservationKey);
+          case "terminate":
+            return await client.terminateSandbox(sandboxId, reservationKey);
+          case "open-terminal":
+            return await client.openSandboxTerminal(sandboxId, reservationKey);
+          case "snapshot":
+            if (!name) throw new Error("snapshot needs a name for the image");
+
+            return await client.snapshotSandbox(
+              sandboxId,
+              reservationKey,
+              name,
+            );
+        }
+      }),
+  );
 
   server.registerTool(
     "list-resources",
