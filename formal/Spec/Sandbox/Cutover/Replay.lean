@@ -390,6 +390,9 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
     ("a message reopens a conversation before the first look at its folder", both, all,
       call 0 .core ending .mount ++ [.input (.cleanup 0 (some ending))] ++ reopen ++ sweeps 1 ++
         call 0 .core ending .list),
+    ("a message reopens a conversation with no disk before its old files go", both, all,
+      [.input (.cleanup 0 (some ending)), .input (.sweep 0 .ok), .input (.message ending)] ++
+        call 0 .core ending .mount ++ sweeps 4 ++ call 0 .core ending .list),
     ("the last run of a conversation still writes as its folder goes", both, all,
       call 0 .core ending .mount ++ cleanup (some ending) 3 ++ [write] ++ sweeps 5 ++ call 0 .core ending .list),
     ("the last run of a conversation writes at every look", both, all,

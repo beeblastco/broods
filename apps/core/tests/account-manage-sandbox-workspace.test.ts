@@ -120,11 +120,6 @@ const fetchMock = mock(
       });
     }
 
-    if (method === "POST" && path === "/v1/sandboxes")
-      return fetchResponse({ id: "sbx_new", state: "running", image: "base" });
-    if (method === "POST" && path === "/v1/sandboxes/sbx_new/exec")
-      return fetchResponse({ exit_code: 0, stdout: "", stderr: "" });
-
     return fetchResponse({ error: { code: "not_found", message: path } }, 404);
   },
 );
@@ -628,22 +623,25 @@ describe("account-manage sandbox endpoints", () => {
       },
     };
 
-    getSandboxReservationRecordMock.mockResolvedValueOnce(null);
-    const ended = await exec(true, `${folder}@sb_1`);
-    expect(await responseJson(ended)).toMatchObject(refused);
-    expect(ended.status).toBe(409);
+    getSandboxReservationRecordMock.mockResolvedValue(null);
+    try {
+      const ended = await exec(true, `${folder}@sb_1`);
+      expect(await responseJson(ended)).toMatchObject(refused);
+      expect(ended.status).toBe(409);
 
-    // The config stopped being persistent, so a command gets a sandbox of its own.
-    const ephemeral = await exec(false, `${folder}@sb_1`);
-    expect(await responseJson(ephemeral)).toMatchObject(refused);
-    expect(ephemeral.status).toBe(409);
-    expect(fetchCalls.some((call) => call.path === "/v1/sandboxes")).toBe(
-      false,
-    );
+      // The config stopped being persistent, so a command gets a sandbox of its own.
+      const ephemeral = await exec(false, `${folder}@sb_1`);
+      expect(await responseJson(ephemeral)).toMatchObject(refused);
+      expect(ephemeral.status).toBe(409);
+      expect(fetchCalls.some((call) => call.path === "/v1/sandboxes")).toBe(
+        false,
+      );
 
-    // A sandbox of no workspace holds nothing a new one lacks.
-    getSandboxReservationRecordMock.mockResolvedValueOnce(null);
-    expect((await exec(true, folder)).status).toBe(200);
+      // A sandbox of no workspace holds nothing a new one lacks.
+      expect((await exec(true, folder)).status).toBe(200);
+    } finally {
+      getSandboxReservationRecordMock.mockResolvedValue(RESERVED);
+    }
   });
 
   it("refuses exec and resume on the platform's machines once the budget is used", async () => {
