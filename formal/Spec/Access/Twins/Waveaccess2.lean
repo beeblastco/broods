@@ -176,9 +176,17 @@ private def deleteAccountAttachments (call : Json) : Prog Json := do
 /-- Only the platform bucket is cleared, so a workspace in the customer's own bucket keeps its files. -/
 private def deleteWorkspaceFilesystems (call : Json) : Prog Json := do
   let mut total : JsonNumber := natNum 0
+  -- Every workspace's objects from before the file system go first, the trash's included.
+  let _ ← Prog.effect "getStorage"
+  let trashed ← Prog.effect "getStorage().workspaceConfigs.list" [Twin.callArg call 0, .bool true]
+  for workspace in items (Twin.callArg call 1) ++ items trashed do
+    let ns ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
+    match ← Prog.effect "deleteLegacyFiles" [ns] with
+    | .num n => total := numAdd total n
+    | _ => return ← Prog.unsupported "non-numeric deletion count"
   for workspace in items (Twin.callArg call 1) do
-    let base ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
-    let deleted ← Prog.effect "deletePlatformPrefix" [.str "FILESYSTEM_BUCKET_NAME", .str (text base ++ "/")]
+    let ns ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
+    let deleted ← Prog.effect "destroyFileSystemWorkspace" [ns]
     match deleted with | .num n => total := numAdd total n | _ => return ← Prog.unsupported "non-numeric deletion count"
   return .num total
 private def handleMcpServiceRoute (call : Json) : Prog Json := do
@@ -591,16 +599,13 @@ private def deleteAccountRuntimeData (call : Json) : Prog Json := do
   let workspaces ← Prog.effect "getStorage().workspaceConfigs.list" [account]
   let keys ← Prog.effect "accountReservationKeys" [account]
   let released ← Prog.effect "releaseReservedSandboxes" [account, keys]
-  let results ← settled (← Prog.all
-    [("deleteConvexRuntimeRows", [account]), ("deleteWorkspaceFilesystems", [account, workspaces])])
+  let runtime ← Prog.effect "deleteConvexRuntimeRows" [account]
+  let deleted ← Prog.effect "deleteWorkspaceFilesystems" [account, workspaces]
   let _ ← Prog.effect "getStorage"
   let _ ← settled (← Prog.all
     [("getStorage().sandboxConfigs.removeAllForAccount", [account]), ("getStorage", []),
      ("getStorage().workspaceConfigs.removeAllForAccount", [account])])
-  match results with
-  | [runtime, deleted] =>
-    return obj (entries runtime ++ [("filesystemObjectsDeleted", deleted), ("reservedSandboxesReleased", released)])
-  | _ => Prog.unsupported "unfinished cleanup"
+  return obj (entries runtime ++ [("filesystemObjectsDeleted", deleted), ("reservedSandboxesReleased", released)])
 
 private def deleteAccountResponse (call : Json) : Prog Json := do
   let account := Twin.callArg call 0
@@ -611,6 +616,9 @@ private def deleteAccountResponse (call : Json) : Prog Json := do
       Prog.effect "getStorage().accounts.disable" [id]
   if !truth disabled then
     return ← Prog.effect "errorResponse" [toJson (404 : Nat), .str "Account not found", obj [("code", .str "account_not_found")]]
+  let some now := (← Prog.effect "Date.now").getInt?.toOption
+    | Prog.unsupported "a clock that is not an integer"
+  let _ ← Prog.effect "revokeAccountWorkspaceTokens" [id, toJson (now + 1)]
   let store := ("getStorage", ([] : List Json))
   let results ← settled (← Prog.all
     [("deleteAccountRuntimeData", [disabled]), store, ("getStorage().agents.removeAllForAccount", [id]),
@@ -713,7 +721,9 @@ private def routers : List Json :=
     [rule "/v1/sandboxes/terminal/ws", rule "/v1/machines/ws",
      rule s!"/v1/projects/{segment}/stages/{segment}/observability/ws",
      rule s!"/v1/(?:projects/{segment}/stages/{segment}/)?agents/{segment}/ws"],
-   router "downloads" "config" "http" [rule s!"/v1/downloads/{segment}" ["GET", "HEAD"]] true,
+   router "file-system-files" "core" "none" [rule "/v1/file-system/.*[^/]"],
+   router "downloads" "core" "http"
+    [rule s!"/v1/downloads/{segment}" ["GET", "HEAD"], rule s!"/v1/uploads/{segment}" ["PUT"]] true,
    router "config" "config" "http"
     [rule "/v1/account" ["GET", "PATCH"], rule "/v1/account/.*[^/]", rule "/v1/accounts" ["GET"],
      rule s!"/v1/accounts/{segment}" ["GET", "PATCH"],
@@ -721,11 +731,14 @@ private def routers : List Json :=
      rule "/v1/agents" ["GET", "POST"], rule s!"/v1/agents/{segment}" ["GET", "PATCH", "DELETE"],
      rule s!"/v1/agents/{segment}/channels/{segment}/directory" ["GET"],
      rule "/v1/env" ["GET"], rule s!"/v1/env/{segment}" ["PUT", "DELETE"],
-     rule s!"/v1/workspaces/{segment}/download-links" ["POST"],
+     rule s!"/v1/workspaces/{segment}/(?:download|upload)-links" ["POST"],
+     rule s!"/v1/workspaces/{segment}/(?:undelete|relist)" ["POST"],
      rule "/v1/audit(?:/verify)?" ["GET"], rule "/v1/usage" ["GET"],
      rule "/v1/audit/sink" ["GET", "PUT", "DELETE"],
      rule s!"/v1/(?:skills|mcp|hooks|workspaces|sandboxes|machines|policies|roles|channels|crons)(?:/{segment})?",
-     rule s!"/v1/workspaces/{segment}/files", rule s!"/v1/crons/{segment}/runs",
+     rule s!"/v1/workspaces/{segment}/files",
+     rule s!"/v1/workspaces/{segment}/checkpoints(?:/{segment}(?:/(?:changes|fork|restore))?)?",
+     rule s!"/v1/crons/{segment}/runs",
      rule s!"/v1/agents/{segment}/dreams", rule s!"/v1/agents/{segment}/dreams/{segment}/undo"],
    router "secret-webhooks" "core" "none"
     [rule s!"/v1/webhooks/{segment}(?:/dev/{segment})?/pancake",
@@ -838,7 +851,7 @@ private def renderFileConfig (call : Json) : Prog Json := do
   for (index, r) in indexed routers do
     let ruleText ← Prog.effect "routerRule" [r]
     let order ← Prog.effect "priority" [toJson index]
-    let names ← Prog.effect "routerMiddlewares" [r, .bool false]
+    let names ← Prog.effect "routerMiddlewares" [r, .bool (truth (Twin.callArg call 2))]
     let extra ← Prog.effect "observability" [r]
     rendered := rendered ++ [(edgeName (text (field r "name")), obj
       ([("rule", ruleText), ("priority", order), ("entryPoints", toJson ["web"]),
@@ -1107,18 +1120,50 @@ private def refreshSandboxStatus (call : Json) : Prog Json := do
     auditThen context (if status == .str "error" then "error" else "ok") [("status", status), ("errorMessage", errorMessage)]
   Prog.effect "jsonResponse" [toJson (200 : Nat), defined [("status", status), ("externalId", field info "externalId")]]
 
+/-- `RETIRED_DISK_FILES`. -/
+private def retiredDiskFiles : String :=
+  "An old worker sandbox holds the only files of this workspace, whose storage \"disk\" was removed. Have them copied out first, then delete the workspace with purge"
+
 private def terminateSandbox (call : Json) : Prog Json := do
   let context := Twin.callArg call 0
   if !executorHas (field context "executor") "release" then
     return ← Prog.effect "unsupportedSandboxAction" [context, .str "terminate"]
+  if !(items (← Prog.effect "retiredDiskKeys" [field context "accountId", .arr #[context]])).isEmpty then
+    auditThen context "error" [("errorMessage", .str retiredDiskFiles)]
+    return ← Prog.effect "errorResponse" [toJson (409 : Nat), .str retiredDiskFiles]
   let account := field context "accountId"
   let key := field context "reservationKey"
   let provider := field context "provider"
-  let _ ← audited context "context.executor.release"
-  let _ ← Prog.effect "deleteSandboxInstance" [provider, key, account]
-  let _ ← Prog.effect "queueMirrorRemove" [account, key]
+  let named := match field (field context "body") "externalId" with
+    | .str id => .str id
+    | _ => Twin.undefinedJson
+  let ref := field context "ref"
+  let _ ← callThrough context "context.executor.release"
+    (if truth named then ref.mergeObj (Json.mkObj [("expectedExternalId", named)]) else ref)
+  let _ ← Prog.effect "deleteSandboxInstance" [provider, key, account, named]
+  let _ ← Prog.effect "queueMirrorRemove" [account, key, named]
   auditThen context "ok" [("status", .str "terminating")]
   Prog.effect "jsonResponse" [toJson (200 : Nat), obj [("status", .str "terminated")]]
+
+/-- `assertFileServerAnswers`: a sandbox made for a workspace asks its file server first. -/
+private def assertFileServerAnswers (call : Json) : Prog Json := do
+  let context := Twin.callArg call 0
+  let key := field context "reservationKey"
+  let reserved ← Prog.effect "getSandboxReservationRecord"
+    [field context "provider", key]
+  if field reserved "mountRoot" == Twin.undefinedJson && field reserved "mountSub" == Twin.undefinedJson then
+    return Twin.undefinedJson
+  let disk ← Prog.effect "fileSystemDisk" [← Prog.effect "keyNamespace" [key]]
+  let _ ← Prog.effect "disk.summary"
+  let _ := disk
+  return Twin.undefinedJson
+
+/-- What an exec's stderr ends in once it ran out of time, on a line of its own. -/
+private def lateNote (result timeoutSeconds : Json) : String :=
+  if !truth (field result "timedOut") then "" else
+    let before := text (field result "stderr")
+    (if before.isEmpty || before.endsWith "\n" then "" else "\n") ++
+      s!"[timed out after {timeoutSeconds.compress}s]\n"
 
 private def execSandbox (call : Json) : Prog Json := do
   let context := Twin.callArg call 0
@@ -1138,14 +1183,18 @@ private def execSandbox (call : Json) : Prog Json := do
     (first := do
       if field config "persistent" != .bool true then
         if let .threw _ _ ← Prog.attempt "assertNamesWorkspace" [field context "ref", key] then return false
-      return true)
+      match ← Prog.attempt "assertFileServerAnswers" [context] with
+      | .ok _ => return true
+      | _ => return false)
   let _ ← Prog.effect "queueMirrorStatus" [context, .str "running"]
   let truncated := Json.bool (field result "truncated" == .bool true)
   auditThen context (if truth (field result "ok") then "ok" else "error")
     [("status", .str "running"), ("exitCode", field result "exitCode"), ("durationMs", field result "durationMs"), ("truncated", truncated)]
+  let owed ← Prog.effect "withOwed" [← Prog.effect "keyNamespace" [key], result]
+  let notice ← Prog.effect "tellNotice" [owed]
   Prog.effect "jsonResponse" [toJson (200 : Nat), defined
     [("ok", field result "ok"), ("runtime", field result "runtime"), ("exitCode", field result "exitCode"),
-     ("stdout", field result "stdout"), ("stderr", field result "stderr"), ("durationMs", field result "durationMs"),
+     ("stdout", field result "stdout"), ("stderr", .str (text notice ++ text (field result "stderr") ++ lateNote result timeoutSeconds)), ("durationMs", field result "durationMs"),
      ("truncated", truncated), ("provider", field result "provider")]]
 
 private def ticketTtl : Nat := 120000
@@ -1403,6 +1452,7 @@ def twins : List Spec.Twin :=
    Twin.traced (handler ++ "queueMirrorStatus") queueMirrorStatus,
    Twin.traced (handler ++ "refreshSandboxStatus") refreshSandboxStatus,
    Twin.traced (handler ++ "terminateSandbox") terminateSandbox,
+   Twin.traced (handler ++ "assertFileServerAnswers") assertFileServerAnswers,
    Twin.traced (handler ++ "execSandbox") execSandbox,
    Twin.traced (handler ++ "openSandboxTerminal") openSandboxTerminal,
    Twin.traced (handler ++ "handleAccountRequest") handleAccountRequest,
@@ -1445,6 +1495,6 @@ def twins : List Spec.Twin :=
    plain (edge ++ "headersMiddleware") headersMiddleware,
    plain (edge ++ "middlewareName") (fun a => .str ("broods-edge-" ++ text (Twin.arg a 0))),
    plain (edge ++ "observability") (fun a => if truth (field (Twin.arg a 0) "secretPath") then obj [("observability", obj [("accessLogs", .bool false)])] else obj []),
-   plain (edge ++ "priority") (fun a => match Twin.arg a 0 with | .num n => .num (numAdd (natNum 1008) ⟨-n.mantissa, n.exponent⟩) | _ => .null),
+   plain (edge ++ "priority") (fun a => match Twin.arg a 0 with | .num n => .num (numAdd (natNum (1000 + routers.length)) ⟨-n.mantissa, n.exponent⟩) | _ => .null),
    plain (principal ++ "delegatedChain") delegatedChain]
 end Spec.Access.Waveaccess2

@@ -50,7 +50,6 @@ function fakeSandbox(exec: (command: string) => FakeExec): Sandbox {
 async function sessionOf(
   driverOptions: WorkdirHarnessDriverOptions,
   sandbox: Sandbox,
-  lifecycle: object = {},
 ): Promise<
   Awaited<ReturnType<WorkdirHarnessDriver["createSession"]>>["session"]
 > {
@@ -60,7 +59,6 @@ async function sessionOf(
       isFirstCreate: false,
     }),
     resumeHarnessReservation: async (): Promise<Sandbox> => sandbox,
-    ...lifecycle,
   } as never);
 
   return (await driver.createSession({ sessionId: "session-1" })).session;
@@ -114,29 +112,24 @@ describe("WorkdirHarnessSession.getPortUrl", (): void => {
     if (saved !== undefined) process.env.WORKDIR_API_KEY = saved;
   });
 
-  test("an explicit protocol replaces the exposed one", async (): Promise<void> => {
-    const session = await sessionOf(options("k"), fakeSandbox(ok));
+  test("an explicit protocol replaces the exposed one on the deployment's host", async (): Promise<void> => {
+    const saved = process.env.WORKDIR_URL;
+    process.env.WORKDIR_URL = "https://workdir.example.test";
+    const { config, ...rest } = options("k");
+    const { workdirUrl: _own, ...shared } = config.options as {
+      workdirUrl?: string;
+    };
+    const session = await sessionOf(
+      { ...rest, config: { ...config, options: shared } },
+      fakeSandbox(ok),
+    );
     const url = new URL(
       (await session.getPortUrl?.({ port: 8080, protocol: "http" })) ?? "",
     );
 
     expect(url.protocol).toBe("http:");
     expect(url.searchParams.get("key")).toBe("k");
-  });
-});
-
-describe("WorkdirHarnessSession lifecycle", (): void => {
-  test("an executor that cannot suspend or release says so", async (): Promise<void> => {
-    const session = await sessionOf(
-      options("k"),
-      fakeSandbox((): FakeExec => ({
-        exit_code: 0,
-        stdout: "",
-        stderr: "",
-      })),
-    );
-
-    await expect(session.stop()).rejects.toThrow("cannot be suspended");
-    await expect(session.destroy?.()).rejects.toThrow("cannot be released");
+    if (saved === undefined) delete process.env.WORKDIR_URL;
+    else process.env.WORKDIR_URL = saved;
   });
 });

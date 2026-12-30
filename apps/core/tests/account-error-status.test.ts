@@ -199,7 +199,7 @@ async function sandboxAction(
   spyOn(sandboxInstances, "sandboxInstanceIsControllable").mockResolvedValue(
     true,
   );
-  spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(null);
+  spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(null);
   spyOn(sandboxAuditEvents, "recordSandboxAuditEvent").mockResolvedValue();
 
   return await handler(

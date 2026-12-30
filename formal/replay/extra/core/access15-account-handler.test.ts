@@ -313,6 +313,11 @@ describe("execSandbox", (): void => {
 
   test("runs with a timeout inside the provider's bounds", async (): Promise<void> => {
     const runs: Array<Record<string, unknown>> = [];
+    spies.push(
+      spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
+        null,
+      ),
+    );
     useExecutor({
       run: async (input: Record<string, unknown>): Promise<unknown> => {
         runs.push(input);

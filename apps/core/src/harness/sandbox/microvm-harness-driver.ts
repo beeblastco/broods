@@ -64,8 +64,8 @@ interface MicrovmHarnessExecutor {
     sendSignal?: AbortSignal;
   }): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   createHarnessAuthToken(microvmId: string, port: number): Promise<string>;
-  suspend?(request: SandboxReservationRef): Promise<void>;
-  release?(request: SandboxReservationRef): Promise<void>;
+  suspend(request: SandboxReservationRef): Promise<void>;
+  release(request: SandboxReservationRef): Promise<void>;
 }
 
 export function createMicrovmHarnessDriver(
@@ -134,7 +134,7 @@ export class MicrovmHarnessDriver implements BroodsSandboxDriver {
     } catch (error) {
       if (reservation?.isFirstCreate && this.#options.shared !== true) {
         await this.#executor
-          .release?.({ reservationKey: this.#options.reservationKey })
+          .release({ reservationKey: this.#options.reservationKey })
           .catch(() => {});
       }
       throw error;
@@ -351,18 +351,12 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
     this.#left = this.#bridge;
     await this.#proxy.close();
     if (this.#shared) return;
-    if (!this.#executor.suspend) {
-      throw new Error("MicroVM Harness reservation cannot be suspended");
-    }
     await this.#executor.suspend({ reservationKey: this.#reservationKey });
   }
 
   async destroy(): Promise<void> {
     await this.#proxy.close();
     if (this.#shared) return;
-    if (!this.#executor.release) {
-      throw new Error("MicroVM Harness reservation cannot be released");
-    }
     await this.#executor.release({ reservationKey: this.#reservationKey });
   }
 }

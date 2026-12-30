@@ -25,6 +25,7 @@ await mock.module("../../../../apps/core/src/shared/s3.ts", (): object => ({
   s3ObjectExists: async (): Promise<boolean> => true,
   getS3ObjectUrl: async (): Promise<string> => "",
   putS3ObjectUrl: async (): Promise<string> => "",
+  listS3Folders: async (): Promise<never[]> => [],
   listS3Prefix: async (): Promise<never[]> => [],
   deleteS3Object: async (): Promise<void> => {},
   deleteS3Prefix: async (): Promise<number> => 0,

@@ -39,6 +39,8 @@ const BODY_BUDGET_BYTES = {
 };
 // Never refused for the budget: a few stalled uploads must not turn away every small request.
 const SMALL_BODY_BYTES = 64 * 1024;
+// A buffered body; only the streamed file routes take up to the server's larger cap.
+const MAX_BUFFERED_BODY_BYTES = 10 * 1024 * 1024;
 const BODY_READ_DEADLINE_MS = 60_000;
 const BUSY_RETRY_HEADERS = { "Retry-After": "5" };
 const INTERRUPT_BUDGET_MS = 3_000;
@@ -55,12 +57,18 @@ const heldBodyBytes = { anonymous: 0, signedIn: 0 };
 type BodyBudget = keyof typeof BODY_BUDGET_BYTES;
 type BufferedBody =
   | { text: string; bytes: number; budget: BodyBudget }
-  | { refused: 408 | 503 };
+  | { refused: 408 | 413 | 503 };
 
 // Injected, not imported: a static harness import drags the whole runtime into this file.
 export interface CoreRouteHandlers {
   accountHandler: (request: CoreRequest) => Promise<Response>;
+  handleFileSystemFilesRequest: (request: Request) => Promise<Response>;
+  handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
+  handleMountTokensRequest: (
+    request: Request,
+    body: string,
+  ) => Promise<Response>;
   harnessHandler: (
     request: CoreRequest,
     ctx: RequestContext,
@@ -68,7 +76,10 @@ export interface CoreRouteHandlers {
   /** Looks the credential up, so a made-up token is not signed in. The body is still empty. */
   isSignedIn: (request: CoreRequest) => Promise<boolean>;
   readiness: () => Promise<Checks>;
+  routesToFileSystemFiles: (pathname: string) => boolean;
+  routesToWorkspaceFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
+  routesToMountTokens: (pathname: string) => boolean;
 }
 
 // Routes by path, never Host: Traefik does not pass the client's Host.
@@ -90,6 +101,30 @@ export function createRoute(
       );
     }
 
+    // Before the body is read as text: a file upload is bytes, streamed through.
+    if (handlers.routesToFileSystemFiles(url.pathname)) {
+      const response = await handlers
+        .handleFileSystemFilesRequest(request)
+        .catch((err: unknown): Response => {
+          logError("File server call failed", {
+            path: url.pathname,
+            error: toErrorMessage(err),
+          });
+
+          return errorResponse(502, "File server call failed");
+        });
+
+      return withRequestId(
+        response,
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    if (handlers.routesToWorkspaceFiles(url.pathname)) {
+      return withRequestId(
+        await handlers.handleWorkspaceFilesRequest(request),
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
     const requestId = resolveRequestId(request.headers.get("x-request-id"));
     const body = await readBody(request, () =>
       handlers.isSignedIn(toCoreRequest(request, url, socketAddress, "")),
@@ -98,9 +133,11 @@ export function createRoute(
       return withRequestId(
         body.refused === 503
           ? errorResponse(503, "Core is busy", {}, BUSY_RETRY_HEADERS)
-          : errorResponse(408, "Request body took too long", {
-              code: "request_timeout",
-            }),
+          : body.refused === 413
+            ? errorResponse(413, "Request body is too large")
+            : errorResponse(408, "Request body took too long", {
+                code: "request_timeout",
+              }),
         requestId,
       );
     }
@@ -115,6 +152,8 @@ export function createRoute(
       let response: Response;
       if (handlers.routesToMedia(request.method, url.pathname)) {
         response = await handlers.handleMediaRequest(coreRequest);
+      } else if (handlers.routesToMountTokens(url.pathname)) {
+        response = await handlers.handleMountTokensRequest(request, body.text);
       } else if (routesToAccountManage(request.method, url.pathname)) {
         response = await handlers.accountHandler(coreRequest);
       } else {
@@ -202,7 +241,7 @@ async function readBody(
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   let checked = false;
-  let refused: 408 | 503 | undefined;
+  let refused: 408 | 413 | 503 | undefined;
   const late = Promise.withResolvers<false>();
   const deadline = setTimeout((): void => {
     refused = 408;
@@ -215,6 +254,10 @@ async function readBody(
       if (done) break;
       bytes += value.byteLength;
       heldBodyBytes[budget] += value.byteLength;
+      if (bytes > MAX_BUFFERED_BODY_BYTES) {
+        refused ??= 413;
+        continue;
+      }
       chunks.push(value);
       if (bytes <= SMALL_BODY_BYTES) continue;
       if (!checked && request.headers.has("authorization")) {
@@ -260,6 +303,19 @@ async function signedInOrFalse(
   }
 }
 
+/** Run once at the start: one of the two settings alone counts as none, which nobody would see. */
+export function warnHalfClosedNetwork(): void {
+  const missing = [
+    "MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN",
+    "FILE_SYSTEM_CLOSED_MOUNT_ADDRESS",
+  ].filter((name) => !optionalEnv(name));
+  if (missing.length === 1)
+    logWarn(
+      "Closed lambda sandboxes cannot use workspaces: one of their two network settings is missing",
+      { missing: missing[0] },
+    );
+}
+
 if (import.meta.main) {
   const SHUTDOWN_DEADLINE_MS = positiveIntegerEnv(
     "SHUTDOWN_DEADLINE_MS",
@@ -267,6 +323,12 @@ if (import.meta.main) {
   );
   const { handler: accountHandler } = await import("./accounts/handler.ts");
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
+  const { handleFileSystemFilesRequest, routesToFileSystemFiles } =
+    await import("./file-system-files.ts");
+  const { handleWorkspaceFilesRequest, routesToWorkspaceFiles } =
+    await import("./workspace-files.ts");
+  const { handleMountTokensRequest, routesToMountTokens } =
+    await import("./workspace-mount-tokens.ts");
   const {
     asyncToolRowRuntime,
     handler: harnessHandler,
@@ -293,14 +355,17 @@ if (import.meta.main) {
     await import("./shared/sandbox-snapshot-builds.ts");
   const { isMachineUpgrade, machineWebSocketHandler, upgradeMachineSocket } =
     await import("./harness/sandbox/machine-executor.ts");
+  const { startLegacyImport } = await import("./shared/legacy-import.ts");
 
   requireEnv("SERVICE_AUTH_SECRET");
   requireEnv("STAGE_TICKET_SECRET");
   requireSecretsEnv("MEDIA_TICKET_SECRET");
   requireSecretsEnv("TERMINAL_TICKET_SECRET");
   if (process.env.NATS_URL?.trim()) natsNames();
+  warnHalfClosedNetwork();
 
   initOtel();
+  await startLegacyImport();
   void prewarmIsolatePool().catch(() => undefined);
   startSandboxSweeper();
   startSnapshotBuildWatcher();
@@ -313,14 +378,20 @@ if (import.meta.main) {
   const route = createRoute(
     {
       accountHandler: accountHandler,
+      handleFileSystemFilesRequest: handleFileSystemFilesRequest,
       handleMediaRequest: handleMediaRequest,
+      handleMountTokensRequest: handleMountTokensRequest,
+      handleWorkspaceFilesRequest: handleWorkspaceFilesRequest,
       harnessHandler: harnessHandler,
       isSignedIn: async (request) =>
         request.path === MCP_PATH
           ? !((await mcpAuth(request)) instanceof Response)
           : await holdsCredential(request.headers),
       readiness: coreReadiness,
+      routesToFileSystemFiles: routesToFileSystemFiles,
       routesToMedia: routesToMedia,
+      routesToMountTokens: routesToMountTokens,
+      routesToWorkspaceFiles: routesToWorkspaceFiles,
     },
     positiveIntegerEnv("REQUEST_TIMEOUT_BUDGET_MS", DEFAULT_REQUEST_BUDGET_MS),
   );
@@ -329,7 +400,9 @@ if (import.meta.main) {
     port: positiveIntegerEnv("PORT", 3000),
     hostname: optionalEnv("HOSTNAME") ?? "0.0.0.0",
     idleTimeout: 255,
-    maxRequestBodySize: 10 * 1024 * 1024,
+    // The file server's cap for the streamed file routes; buffered routes stop at
+    // MAX_BUFFERED_BODY_BYTES.
+    maxRequestBodySize: 64 * 1024 * 1024 + 1024,
     fetch: (request, bunServer) =>
       isMachineUpgrade(request)
         ? upgradeMachineSocket(request, bunServer)

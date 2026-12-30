@@ -505,36 +505,94 @@ private def bundleOrder (paths : List String) : List String :=
   let sorted := (paths.filter (· != skillFile)).toArray.qsort (· < ·)
   (paths.filter (· == skillFile)) ++ sorted.toList
 
-/-- `stageSkillBundleForSandbox` -/
+/-- `MAX_SKILL_FILE_BYTES` in `shared/skills.ts`. -/
+private def maxSkillFileBytes : Nat := 5 * 1024 * 1024
+
+/-- Node's posix `path.extname`: from the basename's last dot, empty for a dotfile or `..`. -/
+private def extname (path : String) : String :=
+  let trimmed := String.ofList (path.toList.reverse.dropWhile (· == '/')).reverse
+  let base := ((trimmed.splitOn "/").getLastD "").toList
+  match (List.range base.length).reverse.find? (fun i => base[i]! == '.') with
+  | none => ""
+  | some 0 => ""
+  | some dot =>
+    if base == ['.', '.'] then "" else String.ofList (base.drop dot)
+
+/-- `isExecutableSkillPath`: `EXECUTABLE_EXTENSIONS` holds the extension, lower-cased. -/
+private def executableSkillPath (path : String) : Bool :=
+  [".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts"].contains (extname path).toLower
+
+/-- The answers of a `Promise.all` group: the first that threw rejects it. -/
+private def allOk (outcomes : List Outcome) : Prog (List Json) :=
+  outcomes.mapM fun
+    | .ok value => pure value
+    | .threw error _ => .fail error
+    | .pending => Prog.unsupported "an await that never settled"
+
+/-- Every other element, from the first. -/
+private def evens {α : Type} : List α → List α
+  | a :: _ :: rest => a :: evens rest
+  | rest => rest
+
+/-- The rest of `Promise.all(xs.map(async x => { sync(x); await step(x) }))` once the first sync
+step ran alone: every later sync step overlaps the awaits already started. Answers of the steps. -/
+private def overlapRest (step0 : String × List Json)
+    (rest : List ((String × List Json) × (String × List Json))) : Prog (List Json) := do
+  allOk (evens (← Prog.all (step0 :: rest.flatMap fun (sync, step) => [sync, step])))
+
+/-- `stageSkillBundleForSandbox`: reads every source file, then writes them over each staged folder
+on the workspace's disk, stale entries going after, or before when they stand in a new file's way. -/
 def stageSkillBundleForSandbox (call : Json) : Prog Json := do
   let skillPath := Twin.callArg call 0
   let workspace := Twin.callArg call 1
+  let parsed ← Prog.effect "parseSkillPath" [skillPath]
+  if !truthy parsed then
+    throwClass "Error" s!"Invalid skill path: {text skillPath}"
+  let skillName := text (field parsed "skillName")
+  let sources := items (← Prog.effect "listSkillSourceFiles" [skillPath])
+  let paths := sources.map fun source => text (field source "path")
+  let read (bucket source : Json) : String × List Json :=
+    ("readS3Bytes", [bucket, field source "key", undef, toJson maxSkillFileBytes])
+  let bytes ← match sources with
+    | [] => pure []
+    | first :: rest => do
+      let bucket ← Prog.effect "skillsBucketName"
+      overlapRest (read bucket first) (rest.map fun source => (("skillsBucketName", []), read bucket source))
   let config := field workspace "config"
   if isUndef config || config == Json.null then
     let shown := if config == Json.null then "null" else "undefined"
     return ← .fail (classError "TypeError"
       s!"{shown} is not an object (evaluating 'workspace.config.storage')" "TypeError")
-  let storage := field config "storage"
-  if field storage "provider" == str "disk" then
-    return Json.null
-  let parsed ← Prog.effect "parseSkillPath" [skillPath]
-  if !truthy parsed then
-    throwClass "Error" s!"Invalid skill path: {text skillPath}"
-  let skillName := text (field parsed "skillName")
-  let context ← Prog.effect "workspaceReadContext" [storage, field workspace "namespace"]
-  let target ← Prog.effect "resolveS3ReadTarget" [context]
-  let sources ← Prog.effect "listSkillSourceFiles" [skillPath]
-  let paths := (items sources).map (field · "path")
-  let pathSet := Json.mkObj [("$set", arr (dedupe (paths.map text) |>.map str))]
+  let _ ← Prog.effect "workspaceDisk" [field config "storage", field workspace "namespace"]
+  let files := paths.zip bytes
   let dirs := ".claude/skills" :: (items (Twin.moduleValue call "SKILL_MIRROR_DIRS")).map text
-  let prefixes := dirs.map fun dir => str s!"{text (field target "prefix")}{dir}/{skillName}/"
-  let _ ← Prog.all (prefixes.map fun prefix_ =>
-    ("stageSkillFiles", [target, prefix_, sources, pathSet]))
+  for dir in dirs do
+    let folder := s!"{dir}/{skillName}"
+    let wantedPaths := paths.map fun path => s!"{folder}/{path}"
+    let wanted (path : String) : Bool :=
+      wantedPaths.any fun file => file == path || file.startsWith (path ++ "/")
+    let entries := (items (← Prog.effect "disk.list" [str folder])).map fun entry =>
+      (text (field entry "path"), truthy (field entry "isFolder"))
+    for (path, isFolder) in entries do
+      if wanted path && isFolder == wantedPaths.contains path then
+        let _ ← Prog.effect "disk.remove" [str path]
+    let write (path : String) (data : Json) (executable : Bool) : String × List Json :=
+      ("disk.write", [str s!"{folder}/{path}", data,
+        Json.mkObj [("mode", toJson (if executable then "executable" else "file"))]])
+    match files with
+    | [] => pure ()
+    | (path, data) :: rest =>
+      let executable ← Prog.effect "isExecutableSkillPath" [str path]
+      let _ ← overlapRest (write path data (truthy executable)) (rest.map fun (path, data) =>
+        (("isExecutableSkillPath", [str path]), write path data (executableSkillPath path)))
+    for (path, _) in entries do
+      if !wanted path then
+        let _ ← Prog.effect "disk.remove" [str path]
   let stagedPath ← Prog.effect "canonicalStagedPath" [str skillName]
   let mirrorPaths ← Prog.effect "mirrorStagedPaths" [str skillName]
   return Json.mkObj
     [("stagedPath", stagedPath), ("mirrorPaths", mirrorPaths),
-     ("files", toJson (bundleOrder (paths.map text)))]
+     ("files", toJson (bundleOrder paths))]
 
 /-- This author's twins. -/
 def twins : List Spec.Twin :=

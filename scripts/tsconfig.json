@@ -2,7 +2,10 @@
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "types": ["bun"],
-    "noEmit": true
+    "noEmit": true,
+    "paths": {
+      "@broods/ai-sdk-sandbox": ["../packages/ai-sdk-sandbox/src/index.ts"]
+    }
   },
   "include": ["**/*.ts", "../packages/broods/src/assets.d.ts"],
   "exclude": ["node_modules"]

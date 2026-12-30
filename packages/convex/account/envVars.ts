@@ -128,7 +128,7 @@ export const remove = internalMutation({
     // No names in the refusal: a role may write env vars without reading workspaces.
     if (workspaces.length > 0) {
       throw new ClientError(
-        `${args.name} is still referenced by an R2 workspace's keys. ` +
+        `${args.name} is still referenced by a workspace's bucket keys. ` +
           "Point the workspace at another variable before deleting this one.",
         "conflict",
       );

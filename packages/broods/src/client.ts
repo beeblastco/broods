@@ -3,6 +3,7 @@ import { loadBroodsRuntimeConfig } from "./runtime-config.ts";
 import { stopRun } from "./agent-runs.ts";
 import { BroodsApiError } from "./api-error.ts";
 import { stripTrailingSlash } from "./config.ts";
+import { headerCredential } from "./credential.ts";
 import {
   resolveRunEvents,
   type AgentRunEventInput,
@@ -165,7 +166,9 @@ export class BroodsClient {
         process.env.BROODS_HOST ||
         DEFAULT_CORE_BASE_URL,
     );
-    this.apiKey = options.apiKey || process.env.BROODS_API_KEY || undefined;
+    this.apiKey =
+      headerCredential(options.apiKey || process.env.BROODS_API_KEY) ||
+      undefined;
     this.userToken = options.userToken;
     this.fetchImpl = options.fetch ?? fetch;
   }
@@ -601,10 +604,11 @@ export class BroodsClient {
   }
 
   private async userTokenHeaders(): Promise<Record<string, string>> {
-    const token =
+    const token = headerCredential(
       typeof this.userToken === "function"
         ? await this.userToken()
-        : this.userToken;
+        : this.userToken,
+    );
 
     return token ? { [USER_TOKEN_HEADER]: token } : {};
   }

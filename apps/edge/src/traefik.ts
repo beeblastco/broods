@@ -84,10 +84,11 @@ export type KubeResource = {
     }
 );
 
-/** No per-address limits: locally every request shares one address. */
+/** Without `limits` no per-address limit applies: locally every request shares one address. */
 export function renderFileConfig(
   upstreams: Record<Upstream, string>,
   origins: readonly string[] = DEFAULT_ORIGINS,
+  limits = false,
 ): FileConfig {
   const routers: Record<string, FileRouter> = {};
   ROUTERS.forEach((router, index) => {
@@ -95,7 +96,7 @@ export function renderFileConfig(
       rule: routerRule(router),
       priority: priority(index),
       entryPoints: [ENTRY_POINT],
-      middlewares: routerMiddlewares(router, false).map(middlewareName),
+      middlewares: routerMiddlewares(router, limits).map(middlewareName),
       service: `${PREFIX}-${router.upstream}`,
       ...observability(router),
     };

@@ -477,7 +477,7 @@ test("workspace files keep credentials private and require confirmation before c
       calls.push(req.method);
       expect(req.headers.get("authorization")).toBe("Bearer bcli_test");
       if (url.searchParams.get("path") === "unsupported")
-        return Response.json({ url: "data:text/plain,unexpected" });
+        return Response.json({ downloadPath: "data:text/plain,unexpected" });
       if (url.searchParams.get("path") === "missing")
         return new Response(null, { status: 404 });
       if (url.pathname.endsWith("/download-links")) {
@@ -494,7 +494,7 @@ test("workspace files keep credentials private and require confirmation before c
       if (req.method === "GET")
         return Response.json(
           url.searchParams.has("path")
-            ? { url: url.origin + "/content" + url.search }
+            ? { downloadPath: "/content" + url.search }
             : { files: [{ path: "dir/file" }, { path: "dir2/file" }] },
         );
       if (req.method === "POST") {
@@ -530,7 +530,7 @@ test("workspace files keep credentials private and require confirmation before c
         },
       }),
     );
-  for (const action of ["upload", "move", "delete", "link"])
+  for (const action of ["upload", "write", "append", "move", "delete", "link"])
     expect(await call(action)).toContain("confirm:true");
   expect(
     await call("upload", {
@@ -611,13 +611,87 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).toContain("create-resource");
   expect(names).toContain("sandbox-action");
   expect(names).toContain("workspace-file");
-  expect(names.length).toBeLessThanOrEqual(26);
+  expect(names.length).toBeLessThanOrEqual(30);
   expect(names).toContain("upload-skill");
   expect(names).toContain("assume-role");
   expect(names).toContain("get-account");
   expect(names).not.toContain("rotate-secret");
   expect(names).not.toContain("delete-project");
   expect(names).not.toContain("list-orgs");
+});
+
+test("workspace-checkpoint restores through the checkpoint route and needs a name", async (): Promise<void> => {
+  const seen: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (
+    url: string,
+    init: RequestInit,
+  ): Promise<Response> => {
+    seen.push(`${init.method} ${new URL(url).pathname}`);
+
+    return Response.json({ restored: "v1", savedAs: "before-restore-1" });
+  }) as typeof fetch;
+  try {
+    const client = await connectWithSecret({});
+    const restored = await client.callTool({
+      name: "workspace-checkpoint",
+      arguments: { action: "restore", workspaceId: "ws_1", name: "v1" },
+    });
+    const unnamed = await client.callTool({
+      name: "workspace-checkpoint",
+      arguments: { action: "delete", workspaceId: "ws_1" },
+    });
+
+    expect(resultText(restored)).toContain("before-restore-1");
+    expect(unnamed.isError).toBe(true);
+    expect(resultText(unnamed)).toContain("needs the checkpoint name");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  expect(seen).toEqual(["POST /v1/workspaces/ws_1/checkpoints/v1/restore"]);
+});
+
+test("workspace-trash lists the trash and restores through the undelete route", async (): Promise<void> => {
+  const seen: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (
+    url: string,
+    init: RequestInit,
+  ): Promise<Response> => {
+    const parsed = new URL(url);
+    seen.push(`${init.method} ${parsed.pathname}${parsed.search}`);
+
+    return parsed.pathname.endsWith("/undelete")
+      ? Response.json({ workspaceId: "ws_1", name: "notes" })
+      : Response.json({ workspaces: [{ workspaceId: "ws_1" }] });
+  }) as typeof fetch;
+  try {
+    const client = await connectWithSecret({});
+    const listed = await client.callTool({
+      name: "workspace-trash",
+      arguments: { action: "list" },
+    });
+    const restored = await client.callTool({
+      name: "workspace-trash",
+      arguments: { action: "restore", workspaceId: "ws_1" },
+    });
+    const unnamed = await client.callTool({
+      name: "workspace-trash",
+      arguments: { action: "restore" },
+    });
+
+    expect(resultText(listed)).toContain("ws_1");
+    expect(resultText(restored)).toContain("notes");
+    expect(unnamed.isError).toBe(true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  expect(seen).toEqual([
+    "GET /v1/workspaces?deleted=1",
+    "POST /v1/workspaces/ws_1/undelete",
+  ]);
 });
 
 test("allowDestructive registers rotate-secret, delete-project and delete-stage", async (): Promise<void> => {

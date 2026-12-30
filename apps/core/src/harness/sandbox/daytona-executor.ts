@@ -14,6 +14,7 @@ import {
   QueueTimeoutError,
   RequestTimeoutError,
   type Sandbox,
+  type SandboxState,
   SandboxTerminalStateError,
 } from "@daytona/sdk/v2";
 import { setSandboxInstanceStatus } from "../../shared/convex/sandbox-instances.ts";
@@ -30,6 +31,7 @@ import {
   claimSandboxInstance,
   deleteSandboxInstance,
   getSandboxExternalId,
+  getSandboxReservationRecord,
   saveSandboxInstance,
 } from "./instance-store.ts";
 import {
@@ -45,11 +47,19 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  type S3MountIdentity,
-  executorS3Context,
-  resolveS3Mount,
-  resolveS3MountIdentity,
-} from "./s3-mount.ts";
+  fileSystemMountCidrs,
+  fileSystemMountHost,
+  revokeSandboxTokens,
+} from "./file-system-mount.ts";
+import {
+  captureSandbox,
+  inSandbox,
+  inWorkspace,
+  mountWorkspace,
+  type SandboxSessions,
+  workspacePoint,
+} from "./file-system-session.ts";
+import { deleteSaved, releaseTarget, SANDBOX_FAILED } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -68,6 +78,7 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert, queueMirrorWrite } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   assertSnapshotBootable,
   configString,
   isSandboxGoneError,
@@ -76,8 +87,8 @@ import {
   SandboxCapacityError,
   SandboxGoneError,
   keyNamespace,
+  requestNamespace,
   sandboxReservationKey,
-  shellQuote,
   truncateText,
   workspacePath,
 } from "./utils.ts";
@@ -106,6 +117,12 @@ const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
   "REGION_UNAVAILABLE",
   "SERVICE_UNAVAILABLE",
 ]);
+const ENDING_STATES: ReadonlySet<SandboxState> = new Set([
+  "destroying",
+  "destroyed",
+]);
+// Under a domain list Daytona answers these itself, to check the name.
+const WEB_PORTS: ReadonlySet<number> = new Set([80, 443]);
 // Answers for a sandbox id from before SDK 2.x: the reservation is recreated on v2.
 const V0_GONE_CODES: ReadonlySet<string> = new Set([
   "V0_SANDBOX_NOT_FOUND",
@@ -135,7 +152,8 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const startedAt = Date.now();
     const persistent = this.#persistent(request);
-    const sandbox = await this.#acquire(request);
+    const { sandbox, mountRoot } = await this.#acquire(request);
+    const sessions = daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot);
     const endMeter = persistent
       ? undefined
       : meterEphemeralSandbox(
@@ -147,33 +165,58 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         );
 
     try {
-      await mountAwsS3Buckets(sandbox, request, this.#config);
-      if (persistent) {
-        await this.#runLifecycle(
-          sandbox,
-          this.#workDir(sandboxReservationKey(request, this.#config)!),
-        );
-      }
-      const response = await sandbox.process.run(request.code, {
-        cwd: workspacePath(request),
-        // Per exec too: create options never reach a reconnected sandbox, nor would an edited env.
-        env: this.#execEnvVars(request),
-        executionTimeoutSeconds: request.timeoutSeconds,
-      });
-      const stdout = truncateText(response.stdout, request.outputLimitBytes);
-      const stderr = truncateText(response.stderr, request.outputLimitBytes);
+      return await inSandbox(
+        sandbox.id,
+        async () => {
+          const mount = await mountWorkspace(
+            sessions,
+            this.#config,
+            request,
+            sandbox.id,
+          );
+          const point = workspacePoint(mountRoot, request);
+          if (persistent)
+            await this.#runLifecycle(
+              sandbox,
+              this.#workDir(
+                sandboxReservationKey(request, this.#config)!,
+                mountRoot,
+              ),
+              point,
+            );
+          const response = await sandbox.process.run(
+            inWorkspace(point, request.code),
+            {
+              ...(point ? {} : { cwd: workspacePath(request) }),
+              // Per exec too: create options never reach a reconnected sandbox or an edited env.
+              env: this.#execEnvVars(request),
+              executionTimeoutSeconds: request.timeoutSeconds,
+            },
+          );
+          const stdout = truncateText(
+            response.stdout,
+            request.outputLimitBytes,
+          );
+          const stderr = truncateText(
+            response.stderr,
+            request.outputLimitBytes,
+          );
 
-      return {
-        ok: exitedCleanly(response),
-        runtime: "bash",
-        exitCode: response.exitCode ?? null,
-        stdout: stdout.value,
-        stderr: stderr.value,
-        durationMs: Date.now() - startedAt,
-        timedOut: response.reason === "timed_out",
-        truncated: stdout.truncated || stderr.truncated,
-        provider: "daytona",
-      };
+          return {
+            ok: exitedCleanly(response),
+            runtime: "bash",
+            exitCode: response.exitCode ?? null,
+            stdout: stdout.value,
+            stderr: stderr.value,
+            durationMs: Date.now() - startedAt,
+            timedOut: response.reason === "timed_out",
+            truncated: stdout.truncated || stderr.truncated,
+            provider: "daytona",
+            ...(mount?.notice ? { notice: mount.notice } : {}),
+          };
+        },
+        !persistent && request.namespace ? sessions : undefined,
+      );
     } finally {
       if (!persistent) {
         waitUntil(
@@ -187,6 +230,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
             },
           ),
         );
+        waitUntil(revokeSandboxTokens(request.namespace, sandbox.id));
       }
     }
   }
@@ -195,35 +239,50 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     request: SandboxBackgroundRequest,
   ): Promise<SandboxJobHandle> {
     const ns = this.#requirePersistent(request);
-    const sandbox = await this.#acquire(request);
-    await mountAwsS3Buckets(sandbox, request, this.#config);
-    await this.#runLifecycle(sandbox, this.#workDir(ns));
-    const jobId = request.jobId;
-    const script = launchScript(
-      this.#jobsDir(ns),
-      jobId,
-      this.#workDir(ns),
-      request.code,
-      {
-        maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
-        ...(request.callback ? { callback: request.callback } : {}),
-      },
-    );
-    // Daytona's idle timer does not see a detached job, so it is off until the jobs end.
-    await sandbox.updateLifecyclePolicy({ idleExpirySeconds: DISABLED });
-    const response = await sandbox.process.run(script, {
-      env: {
-        ...mergeSandboxEnv(this.#config.envVars),
-        ...callbackEnv(request.callback),
-      },
-    });
-    if (!exitedCleanly(response)) {
-      throw new Error(response.output || "failed to launch background job");
-    }
-    // A call racing the launch may have restored idle before the job's marker existed.
-    await sandbox.updateLifecyclePolicy({ idleExpirySeconds: DISABLED });
+    const { sandbox, mountRoot } = await this.#acquire(request);
 
-    return { jobId: jobId, externalId: sandbox.id };
+    return await inSandbox(sandbox.id, async () => {
+      const mount = await mountWorkspace(
+        daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot),
+        this.#config,
+        request,
+        sandbox.id,
+      );
+      const point = workspacePoint(mountRoot, request);
+      const workDir = this.#workDir(ns, mountRoot);
+      await this.#runLifecycle(sandbox, workDir, point);
+      const jobId = request.jobId;
+      const script = launchScript(
+        this.#jobsDir(ns, mountRoot),
+        jobId,
+        workDir,
+        request.code,
+        {
+          maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
+          ...(request.callback ? { callback: request.callback } : {}),
+        },
+      );
+      // Daytona's idle timer does not see a detached job, so it is off until the jobs end.
+      await sandbox.updateLifecyclePolicy({ idleExpirySeconds: DISABLED });
+      const response = await sandbox.process.run(inWorkspace(point, script), {
+        env: {
+          ...mergeSandboxEnv(this.#config.envVars),
+          ...callbackEnv(request.callback),
+        },
+      });
+      if (!exitedCleanly(response)) {
+        throw new Error(response.output || "failed to launch background job");
+      }
+      // A call racing the launch may have restored idle before the job's marker existed.
+      await sandbox.updateLifecyclePolicy({ idleExpirySeconds: DISABLED });
+
+      return {
+        jobId: jobId,
+        externalId: sandbox.id,
+        ...(mountRoot ? { mountRoot: mountRoot } : {}),
+        ...(mount?.notice ? { notice: mount.notice } : {}),
+      };
+    });
   }
 
   async jobStatus(request: SandboxJobRequest): Promise<SandboxJobStatus> {
@@ -256,7 +315,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   }
 
   async readJob(request: SandboxJobReadRequest): Promise<SandboxJobRead> {
-    const { externalId, jobId, reservationKey } = request;
+    const { externalId, jobId, mountRoot, reservationKey } = request;
     const sandbox = await daytonaClient(this.#config)
       .get(externalId)
       .catch((error: unknown): null => {
@@ -272,7 +331,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       return { state: "suspended", chunk: Buffer.alloc(0) };
     }
     this.#stopRecorded = false;
-    const jobsDir = this.#jobsDir(reservationKey);
+    const jobsDir = this.#jobsDir(reservationKey, mountRoot);
     const { state, exitCode, chunk } = parseJobRead(
       jobId,
       await this.#shell(sandbox, readScript(jobsDir, request)),
@@ -304,10 +363,9 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   async release(request: SandboxReleaseRequest): Promise<void> {
     const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
-    const externalId =
-      request.expectedExternalId ??
-      (await getSandboxExternalId("daytona", key));
-    if (!externalId) return;
+    const target = await releaseTarget("daytona", key, request);
+    if (!target) return;
+    const { externalId, mountRoot } = target;
     if (this.#config.options && "apiUrl" in this.#config.options) {
       // A v2 id is a Daytona Cloud sandbox of another config, so the cleanup tries the next one.
       if (externalId.startsWith("sbx_")) {
@@ -321,11 +379,40 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       });
     } else {
       try {
-        await daytonaClient(this.#config).delete(externalId);
+        const client = daytonaClient(this.#config);
+        // Refused here on wrong creds, before a command of the sandbox is stopped for it.
+        await client.get(externalId);
+        await deleteSaved(
+          { ...request, reservationKey: key, mountRoot: mountRoot },
+          "daytona",
+          externalId,
+          this.#config.controlPlane?.accountId,
+          async (start) => {
+            let sandbox = await client.get(externalId);
+            if (sandbox.state !== "started") {
+              if (!start || ENDING_STATES.has(sandbox.state)) return undefined;
+              if (sandbox.state === "error") return SANDBOX_FAILED;
+              sandbox = await this.#reconnect(
+                client,
+                externalId,
+                this.#jobsDir(key, mountRoot),
+              );
+            }
+
+            return daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot);
+          },
+          async (): Promise<void> => {
+            await client.delete(externalId);
+          },
+        );
       } catch (err) {
         // Only a gone sandbox is forgotten; wrong creds throw so the caller tries its next config.
         if (!isSandboxGoneError(err) && !isV0Gone(err)) throw err;
       }
+      await revokeSandboxTokens(
+        request.namespace ?? keyNamespace(key),
+        externalId,
+      );
     }
     await deleteSandboxInstance(
       "daytona",
@@ -340,29 +427,40 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxSnapshotResult> {
     // Names are unique per Daytona org; the account's own name for it stays in the snapshot row.
     const name = `broods-${randomUUID()}`;
-    const { sandbox } = await this.#reserved(request);
-    const image = await sandbox.captureImage({ name: name });
-    // Waits here: a poller holds no account key, so it could not read an own-key account's image.
+    const { sandbox, mountRoot } = await this.#reserved(request);
     const client = daytonaClient(this.#config);
-    const failure = await client.images
-      .get(image.id, {
-        wait: "ready",
-        timeoutSeconds: SNAPSHOT_TIMEOUT_SECONDS,
-      })
-      .then(
-        (captured): Error | undefined =>
-          captured.status === "ready"
-            ? undefined
-            : new Error(
-                `Daytona image ${name} is ${captured.status}, not ready`,
-              ),
-        (error: unknown): unknown => error,
-      );
-    if (failure) {
-      // Nothing records an image that is not ready, so nothing else would delete it.
-      await client.images.delete(image.id).catch(() => {});
-      throw failure;
-    }
+    const capture = async (): Promise<string> => {
+      const image = await sandbox.captureImage({ name: name });
+      // Waits here: a poller holds no account key, so it could not read an own-key account's image.
+      const failure = await client.images
+        .get(image.id, {
+          wait: "ready",
+          timeoutSeconds: SNAPSHOT_TIMEOUT_SECONDS,
+        })
+        .then(
+          (captured): Error | undefined =>
+            captured.status === "ready"
+              ? undefined
+              : new Error(
+                  `Daytona image ${name} is ${captured.status}, not ready`,
+                ),
+          (error: unknown): unknown => error,
+        );
+      if (failure) {
+        // Nothing records an image that is not ready, so nothing else would delete it.
+        await client.images.delete(image.id).catch(() => {});
+        throw failure;
+      }
+
+      return image.id;
+    };
+    await captureSandbox(
+      sandbox.id,
+      mountRoot === undefined ? undefined : requestNamespace(request),
+      async () => daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot),
+      capture,
+      (imageId) => client.images.delete(imageId),
+    );
 
     return { snapshotId: name };
   }
@@ -399,37 +497,47 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     );
   }
 
-  #workDir(key: string): string {
-    return `${this.#workspaceRoot()}/${keyNamespace(key)}`;
+  // `mountRoot` is where the reservation's workspace is: the config's own root may have changed.
+  #workDir(key: string, mountRoot = this.#workspaceRoot()): string {
+    return `${mountRoot}/${keyNamespace(key)}`;
   }
 
-  // Beside the S3 mount, not under it, so the markers stay on the native, stop-persistent disk.
-  #jobsDir(key: string): string {
-    return `${this.#workspaceRoot()}/.fp-jobs/${keyNamespace(key)}`;
+  // Beside the workspace mount, not under it: the markers stay on the stop-persistent disk.
+  #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
+    return `${mountRoot}/.fp-jobs/${keyNamespace(key)}`;
   }
 
-  async #acquire(request: SandboxRunRequest): Promise<Sandbox> {
+  async #acquire(
+    request: SandboxRunRequest,
+  ): Promise<{ sandbox: Sandbox; mountRoot?: string }> {
     const client = daytonaClient(this.#config);
+    const configured = request.namespace ? this.#workspaceRoot() : undefined;
     if (!this.#persistent(request)) {
-      return this.#create(
+      const sandbox = await this.#create(
         client,
         await daytonaCreateOptions(this.#config, request, false),
       );
+
+      return { sandbox: sandbox, mountRoot: configured };
     }
     const ns = sandboxReservationKey(request, this.#config)!;
-    const externalId = await getSandboxExternalId("daytona", ns);
-    if (externalId) {
+    const reserved = await getSandboxReservationRecord("daytona", ns);
+    if (reserved) {
+      const { externalId } = reserved;
+      const mountRoot = reserved.mountRoot ?? configured;
       try {
         const sandbox = await this.#reconnect(
           client,
           externalId,
-          this.#jobsDir(ns),
+          this.#jobsDir(ns, mountRoot),
         );
         void saveSandboxInstance(
           "daytona",
           ns,
           externalId,
           this.#config.controlPlane?.accountId,
+          undefined,
+          mountRoot,
         ).catch(() => {});
         void queueMirrorUpsert({
           controlPlane: this.#config.controlPlane,
@@ -440,10 +548,15 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           options: { specs: await daytonaSpecs(sandbox) },
         });
 
-        return sandbox;
+        return { sandbox: sandbox, mountRoot: mountRoot };
       } catch (error) {
         // Recreate only when really gone: a transient error would orphan the live sandbox.
         if (!isSandboxGoneError(error)) throw error;
+        assertNamesWorkspace(request, ns);
+        await revokeSandboxTokens(
+          request.namespace ?? keyNamespace(ns),
+          externalId,
+        );
         await deleteSandboxInstance(
           "daytona",
           ns,
@@ -451,6 +564,8 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           externalId,
         ).catch(() => {});
       }
+    } else {
+      assertNamesWorkspace(request, ns);
     }
     const sandbox = await this.#create(
       client,
@@ -463,6 +578,8 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           ns,
           sandbox.id,
           this.#config.controlPlane?.accountId,
+          undefined,
+          { mountRoot: configured },
         )
       ) {
         void queueMirrorUpsert({
@@ -474,7 +591,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           options: { specs: await daytonaSpecs(sandbox) },
         });
 
-        return sandbox;
+        return { sandbox: sandbox, mountRoot: configured };
       }
     } catch (error) {
       // The claim may have committed though it rejected: undo both sides, conditionally.
@@ -489,12 +606,21 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       ]);
       throw error;
     }
-    const winner = await getSandboxExternalId("daytona", ns);
+    const winner = await getSandboxReservationRecord("daytona", ns);
     await sandbox.delete().catch(() => {});
     if (!winner)
       throw new Error("failed to reserve daytona sandbox (lost create race)");
 
-    return this.#reconnect(client, winner, this.#jobsDir(ns));
+    const mountRoot = winner.mountRoot ?? configured;
+
+    return {
+      sandbox: await this.#reconnect(
+        client,
+        winner.externalId,
+        this.#jobsDir(ns, mountRoot),
+      ),
+      mountRoot: mountRoot,
+    };
   }
 
   #execEnvVars(request: SandboxRunRequest): Record<string, string> | undefined {
@@ -549,24 +675,25 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
 
   async #reserved(
     request: SandboxReservationRef,
-  ): Promise<{ sandbox: Sandbox; jobsDir: string }> {
+  ): Promise<{ sandbox: Sandbox; jobsDir: string; mountRoot?: string }> {
     const key = sandboxReservationKey(request, this.#config);
     if (!key)
       throw new ClientError("a persistent sandbox reservation key is required");
-    const externalId = await getSandboxExternalId("daytona", key);
-    if (!externalId)
+    const reserved = await getSandboxReservationRecord("daytona", key);
+    if (!reserved)
       throw new ClientError(
         "no reserved daytona sandbox for this reservation",
         "not_found",
       );
-    const jobsDir = this.#jobsDir(key);
+    const { externalId, mountRoot } = reserved;
+    const jobsDir = this.#jobsDir(key, mountRoot);
     const sandbox = await this.#reconnect(
       daytonaClient(this.#config),
       externalId,
       jobsDir,
     );
 
-    return { sandbox: sandbox, jobsDir: jobsDir };
+    return { sandbox: sandbox, jobsDir: jobsDir, mountRoot: mountRoot };
   }
 
   async #create(
@@ -685,14 +812,18 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     return (await sandbox.process.run(code)).stdout;
   }
 
-  async #runLifecycle(sandbox: Sandbox, workDir: string): Promise<void> {
+  async #runLifecycle(
+    sandbox: Sandbox,
+    workDir: string,
+    point: string | undefined,
+  ): Promise<void> {
     const script = lifecycleScript(
       workDir,
       this.#config.onCreate,
       this.#config.onResume,
     );
     if (!script) return;
-    const response = await sandbox.process.run(script);
+    const response = await sandbox.process.run(inWorkspace(point, script));
     if (!exitedCleanly(response)) {
       throw new Error(response.output || "daytona lifecycle hook failed");
     }
@@ -745,8 +876,7 @@ async function daytonaCreateOptions(
   const options = config.options ?? {};
   await assertSnapshotBootable(config.controlPlane, config.snapshot);
   // No run identity: the sandbox outlives this run, and each exec lays its own over this env.
-  const baseEnv = mergeSandboxEnv(config.envVars);
-  const env = await daytonaEnvVars(config, request, baseEnv);
+  const env = mergeSandboxEnv(config.envVars);
   const region = configString(options.region) ?? optionalEnv("DAYTONA_REGION");
   const registryImage = configString(options.image);
   const hasFallback = !persistent && Boolean(config.fallbackProvider);
@@ -763,7 +893,7 @@ async function daytonaCreateOptions(
       waitSeconds: hasFallback
         ? FALLBACK_CREATE_WAIT_SECONDS
         : CREATE_WAIT_SECONDS,
-      networkPolicy: daytonaNetworkPolicy(config),
+      networkPolicy: await daytonaNetworkPolicy(config, !!request.namespace),
       ...(persistent
         ? {
             persistent: true,
@@ -784,53 +914,53 @@ async function daytonaCreateOptions(
   };
 }
 
-// mount-s3 runs under `sudo -E` and reads creds from the env, which agent code reads too: only
-// the resolver's short-lived, prefix-scoped creds go here, never the harness's own.
-async function daytonaEnvVars(
+async function daytonaNetworkPolicy(
   config: SandboxExecutorConfig,
-  request: Pick<SandboxRunRequest, "namespace" | "metadata">,
-  baseEnv: Record<string, string>,
-): Promise<Record<string, string>> {
-  const options = config.options ?? {};
-  if (options.mountAwsS3Buckets !== true) {
-    return baseEnv;
-  }
-  const mount = await resolveS3Mount(executorS3Context(config, request));
-
-  return {
-    ...baseEnv,
-    ...(mount.credentials ?? staticAwsKeys(baseEnv)),
-    ...(mount.region
-      ? { AWS_REGION: mount.region, AWS_DEFAULT_REGION: mount.region }
-      : {}),
-  };
-}
-
-function daytonaNetworkPolicy(
-  config: SandboxExecutorConfig,
-): NetworkPolicyInput {
+  mounts: boolean,
+): Promise<NetworkPolicyInput> {
   const network = config.network ?? { mode: "deny-all" as const };
   if (network.mode === "allow-all") {
     return { blockAll: false };
   }
+  const fileSystemCidrs = mounts ? await fileSystemMountCidrs() : [];
   if (network.mode === "deny-all") {
-    return { blockAll: true };
+    return fileSystemCidrs.length > 0
+      ? { blockAll: true, allowCidrs: fileSystemCidrs }
+      : { blockAll: true };
   }
-  const { allowCidrs = [], allowDomains = [] } = network;
-  // A domain list sends web traffic through Daytona's TLS proxy, unproven under an S3 mount.
-  const mounts = config.options?.mountAwsS3Buckets === true;
-  if (mounts && allowDomains.length > 0) {
-    logWarn("daytona sandbox with an S3 mount ignores network.allowDomains", {
-      allowDomains: allowDomains.length,
-    });
-  }
+  // Under a domain list Daytona resolves only listed names, so the file server's joins it.
+  const server = mounts ? fileSystemMountHost() : undefined;
+  const allowCidrs = [...(network.allowCidrs ?? []), ...fileSystemCidrs];
+  const allowDomains = network.allowDomains ?? [];
+  if (server && allowDomains.length > 0 && WEB_PORTS.has(server.port))
+    throw new ClientError(
+      `A Daytona sandbox with network.allowDomains cannot mount a workspace on port ${server.port}: Daytona ends the TLS of ports 80 and 443 itself. Remove allowDomains, or have the operator serve mounts on another port (FILE_SYSTEM_MOUNT_ADDRESS)`,
+    );
 
   return {
     blockAll: true,
     ...(allowCidrs.length > 0 ? { allowCidrs: allowCidrs } : {}),
-    ...(!mounts && allowDomains.length > 0
-      ? { allowDomains: allowDomains }
+    ...(allowDomains.length > 0
+      ? {
+          allowDomains:
+            server && !server.ip
+              ? [...allowDomains, server.host]
+              : allowDomains,
+        }
       : {}),
+  };
+}
+
+// `mountRoot` is set for a sandbox made for a workspace, whatever root the config names now.
+function daytonaSessions(
+  sandbox: Sandbox,
+  configRoot: string,
+  mountRoot: string | undefined,
+): SandboxSessions {
+  return {
+    shell: (script, env) =>
+      sandbox.process.run(script, env ? { env: env } : {}),
+    root: mountRoot ?? configRoot,
   };
 }
 
@@ -847,18 +977,6 @@ async function daytonaSpecs(
     memoryMb: memory * 1024,
     ...(disk === undefined ? {} : { storageGb: disk }),
   };
-}
-
-async function executeDaytonaSetupCommand(
-  sandbox: Sandbox,
-  command: string,
-): Promise<void> {
-  const response = await sandbox.process.run(command);
-  if (!exitedCleanly(response)) {
-    throw new Error(
-      `Daytona setup command failed: ${command}\n${response.output}`,
-    );
-  }
 }
 
 // exitCode is missing when the process timed out or was killed, which is a failure.
@@ -878,60 +996,6 @@ function isV0Gone(error: unknown): boolean {
   return error instanceof DaytonaError && V0_GONE_CODES.has(error.code ?? "");
 }
 
-async function mountAwsS3Buckets(
-  sandbox: Sandbox,
-  request: { workspaceRoot?: string; namespace?: string },
-  config: SandboxExecutorConfig,
-): Promise<void> {
-  const options = config.options ?? {};
-  if (options.mountAwsS3Buckets !== true) {
-    return;
-  }
-  // Identity only, no STS: the create path already put the assumed role's creds in the env.
-  const identity = resolveS3MountIdentity(executorS3Context(config, request));
-  const workspaceRoot = (request.workspaceRoot ?? "/mnt/workspaces").replace(
-    /\/+$/,
-    "",
-  );
-  await mountS3Bucket(
-    sandbox,
-    identity,
-    `${workspaceRoot}/${request.namespace}`,
-  );
-}
-
-// Every call: a restarted sandbox keeps its disk but loses its FUSE mounts.
-async function mountS3Bucket(
-  sandbox: Sandbox,
-  mount: S3MountIdentity,
-  mountPath: string,
-): Promise<void> {
-  await executeDaytonaSetupCommand(
-    sandbox,
-    `sudo mkdir -p ${shellQuote(mountPath)}`,
-  );
-  await executeDaytonaSetupCommand(
-    sandbox,
-    `sudo chown "$(id -u)":"$(id -g)" ${shellQuote(mountPath)}`,
-  );
-  const mountArgs = [
-    "--allow-delete",
-    "--allow-overwrite",
-    "--allow-other",
-    ...(mount.prefix ? ["--prefix", mount.prefix] : []),
-    ...(mount.region ? ["--region", mount.region] : []),
-    ...(mount.endpoint ? ["--endpoint-url", mount.endpoint] : []),
-    mount.bucket,
-    mountPath,
-  ]
-    .map(shellQuote)
-    .join(" ");
-  await executeDaytonaSetupCommand(
-    sandbox,
-    `mountpoint -q ${shellQuote(mountPath)} || sudo -E mount-s3 --uid "$(id -u)" --gid "$(id -g)" ${mountArgs}`,
-  );
-}
-
 // Pulling a ref under the name it already has returns that image, so every create can pull.
 async function pulledImageName(
   client: DaytonaV2Client,
@@ -945,22 +1009,4 @@ async function pulledImageName(
   });
 
   return name;
-}
-
-function staticAwsKeys(env: Record<string, string>): Record<string, string> {
-  const accessKeyId = env.AWS_ACCESS_KEY_ID;
-  const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
-  if (!accessKeyId || !secretAccessKey) {
-    throw new Error(
-      "Daytona AWS S3 mounts require SANDBOX_MOUNT_ROLE_ARN in the harness runtime or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in sandbox envVars.",
-    );
-  }
-
-  return {
-    AWS_ACCESS_KEY_ID: accessKeyId,
-    AWS_SECRET_ACCESS_KEY: secretAccessKey,
-    ...(env.AWS_SESSION_TOKEN
-      ? { AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN }
-      : {}),
-  };
 }

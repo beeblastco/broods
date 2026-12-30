@@ -17,6 +17,7 @@ on:
       - "bun.lock"
       - "patches/**"
       - ".github/workflows/deploy-convex.yaml"
+      - "scripts/file-system-preflight.sh"
       - ".github/actions/bun-install/**"
   workflow_dispatch:
 
@@ -91,6 +92,7 @@ jobs:
             echo "main requires a production Convex deploy key (prod:...) in the 'production' environment secret CONVEX_DEPLOY_KEY" >&2
             exit 1
           fi
+          ../../scripts/file-system-preflight.sh
           # The deploy fails on an auth config that reads an unset variable, so
           # the provider is pinned before every deploy.
           bunx convex env set BROODS_AUTH_PROVIDER "$AUTH_PROVIDER"

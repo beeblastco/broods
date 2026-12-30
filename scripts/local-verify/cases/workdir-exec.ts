@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { serveFakeWorkdir } from "../fake-workdir.ts";
-import { assertStep, convexResult, type VerifyContext } from "../harness.ts";
+import { startFakeWorkdir } from "../fake-workdir.ts";
+import {
+  assertStep,
+  convexResult,
+  mountsUnder,
+  type VerifyContext,
+} from "../harness.ts";
 
 const FOLDER = "fs-0123456789abcdef0123456789abcdef01234567";
 
@@ -10,11 +15,15 @@ export async function workdirExec(context: VerifyContext): Promise<void> {
     console.log("  skip account exec on workdir (unset WORKDIR_URL)");
     return;
   }
-  const host = serveFakeWorkdir(context.workdirPort);
+  const host = startFakeWorkdir(
+    context.workdirPort,
+    context.fileSystem.bin,
+    () => mountsUnder(host.root),
+  );
   try {
     await execOnEnded(context);
   } finally {
-    await host.stop();
+    host.stop();
   }
 }
 

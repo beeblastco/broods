@@ -4,6 +4,10 @@ import { WorkdirSandboxExecutor } from "../../../../apps/core/src/harness/sandbo
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
 import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
+import {
+  sessionStdout,
+  startFakeFileSystem,
+} from "../../../../apps/core/tests/helpers/file-system.ts";
 import { stubPublicDns } from "../../../../apps/core/tests/helpers/http.ts";
 
 type Spy = { mockRestore: () => void };
@@ -17,6 +21,7 @@ let createStatus = 201;
 let getStatus = 200;
 let deleteStatus = 200;
 let createdBodies: Array<Record<string, unknown>> = [];
+let execBodies: Array<Record<string, unknown>> = [];
 let getState = "running";
 let execExit = 0;
 let snapshotBody: Record<string, unknown> = {};
@@ -44,6 +49,9 @@ async function fakeFetch(
   url: string | URL,
   init?: RequestInit,
 ): Promise<Response> {
+  const fileSystemUrl = process.env.FILE_SYSTEM_URL;
+  if (fileSystemUrl && String(url).startsWith(fileSystemUrl))
+    return realFetch(url, init);
   const path = String(url).replace(/^https?:\/\/[^/]+/, "");
   const method = (init?.method ?? "GET").toUpperCase();
   calls.push(`${method} ${path}`);
@@ -59,12 +67,26 @@ async function fakeFetch(
   if (method === "GET") {
     return getStatus < 300
       ? reply(sandboxObject(path.split("/").pop() ?? "", getState))
-      : reply({ error: { code: "x", message: "lookup failed" } }, getStatus);
+      : reply(
+          {
+            error: {
+              code: getStatus === 404 ? "not_found" : "x",
+              message: "lookup failed",
+            },
+          },
+          getStatus,
+        );
   }
   if (method === "POST" && path.endsWith("/exec")) {
+    execBodies.push(
+      JSON.parse(init?.body as string) as Record<string, unknown>,
+    );
+
     return reply({
       exit_code: execExit,
-      stdout: execOutputs.shift() ?? "ok\n",
+      stdout:
+        execOutputs.shift() ??
+        (sessionStdout(String(execBodies.at(-1)?.cmd)) || "ok\n"),
       stderr: execExit === 0 ? "" : "launch refused",
     });
   }
@@ -92,8 +114,8 @@ function config(
 
 function stored(id: string | undefined): void {
   spies.push(
-    spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(
-      id as string,
+    spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
+      id ? { externalId: id, claimedAt: 0, expiresAt: 0 } : null,
     ),
   );
 }
@@ -113,6 +135,7 @@ beforeEach((): void => {
   getStatus = 200;
   deleteStatus = 200;
   createdBodies = [];
+  execBodies = [];
   getState = "running";
   execExit = 0;
   snapshotBody = {};
@@ -202,8 +225,11 @@ describe("workdir acquire race", () => {
     });
 
   test("connects to the winner, and logs when dropping its own sandbox fails", async (): Promise<void> => {
-    claim.mockResolvedValue(false);
-    stored("sbx_winner");
+    claim.mockImplementation(async (): Promise<boolean> => {
+      stored("sbx_winner");
+
+      return false;
+    });
     deleteStatus = 500;
 
     const handle = await launch(new WorkdirSandboxExecutor(config()));
@@ -265,47 +291,61 @@ describe("workdir release", () => {
   });
 });
 
-describe("workdir S3 secrets", () => {
-  const withNames = (names: unknown): WorkdirSandboxExecutor =>
+describe("workdir workspace mount", () => {
+  const run = (): ReturnType<WorkdirSandboxExecutor["run"]> =>
     new WorkdirSandboxExecutor(
-      config({
-        persistent: false,
-        network: { mode: "allow-all" },
-        options: {
-          workdirUrl: "https://workdir.test",
-          apiKey: "k",
-          mountAwsS3Buckets: true,
-          workspaceBucketName: "bkt",
-          s3SecretNames: names,
-        },
-      }),
-    );
-  const run = (
-    executor: WorkdirSandboxExecutor,
-  ): ReturnType<WorkdirSandboxExecutor["run"]> =>
-    executor.run({
+      config({ persistent: false, network: { mode: "deny-all" } }),
+    ).run({
       code: "ls",
       namespace: "ns-1",
+      workspaceRoot: "/mnt/workspaces",
       timeoutSeconds: 30,
       outputLimitBytes: 1024,
     });
 
-  test("names only the usable secrets the account configured", async (): Promise<void> => {
-    await run(withNames(["MY_KEY", "  ", 5, "MY_SECRET"]));
+  test("mounts in its own exec, so only that exec carries the token", async (): Promise<void> => {
+    const fileSystem = startFakeFileSystem();
+    try {
+      await run();
 
-    expect(
-      (createdBodies[0]?.startup as { secrets: string[] }).secrets,
-    ).toEqual(["MY_KEY", "MY_SECRET"]);
+      expect(createdBodies[0]?.startup).toEqual({
+        network: { egress: "allowlist", allow: ["127.0.0.1/32"] },
+      });
+      const [mount, command] = execBodies;
+      expect(String(mount?.cmd)).toContain(
+        "file-system session up --json --server",
+      );
+      expect(JSON.stringify(mount)).toContain("FILE_SYSTEM_TOKEN");
+      expect(JSON.stringify(command)).not.toContain("FILE_SYSTEM_TOKEN");
+      expect(fileSystem.disks.has("ns-1")).toBe(true);
+    } finally {
+      fileSystem.stop();
+      clearFileSystemEnv();
+    }
   });
 
-  test("falls back to the default names when none are usable", async (): Promise<void> => {
-    await run(withNames(["  "]));
-
-    expect(
-      (createdBodies[0]?.startup as { secrets: string[] }).secrets,
-    ).toEqual(["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]);
+  test("a failed mount runs no command", async (): Promise<void> => {
+    const fileSystem = startFakeFileSystem();
+    execExit = 3;
+    try {
+      await expect(run()).rejects.toThrow("nothing was run");
+      expect(JSON.stringify(execBodies)).not.toContain("session exec");
+    } finally {
+      fileSystem.stop();
+      clearFileSystemEnv();
+    }
   });
 });
+
+function clearFileSystemEnv(): void {
+  for (const name of [
+    "FILE_SYSTEM_URL",
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "FILE_SYSTEM_TOKEN_SECRET",
+    "FILE_SYSTEM_MOUNT_ADDRESS",
+  ])
+    delete process.env[name];
+}
 
 describe("workdir reserved sandbox edge cases", () => {
   const executor = (

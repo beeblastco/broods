@@ -302,6 +302,9 @@ describe("deleteStageContents", () => {
         await ctx.db.insert("sandboxReservations", {
           ...machine,
           expiresAt: expiresAt,
+          mountRoot: "/mnt/workspaces",
+          mountSub: `sub-${name}`,
+          unsavedSince: now,
         });
         await ctx.db.insert("sandboxInstances", {
           ...machine,
@@ -333,8 +336,13 @@ describe("deleteStageContents", () => {
         row.reservationKey,
         row.externalId,
         row.ttlSeconds,
+        row.mountRoot,
+        row.mountSub,
+        row.unsavedSince,
       ]),
-    ).toEqual([["teardown:vm-doomed", "vm-doomed", 60]]);
+    ).toEqual([
+      ["teardown:vm-doomed", "vm-doomed", 60, undefined, undefined, undefined],
+    ]);
     // Core still finds whose credentials started it, although its config is gone.
     const target = await t.query(internal.runtime.getSandboxReleaseTarget, {
       accountId: accountId,

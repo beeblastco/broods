@@ -37,6 +37,8 @@ import {
 import { appendAuditEvent, auditDetailsJson } from "./model/auditEvents";
 import { resolveProjectStage } from "./model/projectScope";
 import { hasReservation } from "./model/cliSyncResources";
+import { endMachineMounts } from "./sandbox/machineMounts";
+import { applyChangedSaves, trashWorkspace } from "./workspace/configs";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
 import { sandboxScope } from "./model/sandboxRules";
 import { assertComputerNameFree } from "./model/registeredComputers";
@@ -45,14 +47,18 @@ import {
   sandboxDisplayConfig,
 } from "./model/sandboxDisplayConfig";
 import { loadMcpServersByNode } from "./model/mcp";
+import { assertNoRetiredMountOptions } from "./model/sandboxRules";
 import { getOwnedStage, getProjectStage } from "./model/ownership/stage";
 import {
   getProjectForRole,
   getProjectForWrite,
 } from "./model/ownership/project";
 import {
+  assertWorkspaceStoreUnchanged,
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
+  type WorkspaceConfig,
+  isRetiredDisk,
 } from "./model/workspaceRules";
 import { configObject, parseOr } from "./model/storedJson";
 
@@ -817,6 +823,7 @@ async function materializeSandboxNode(
     options;
   const { resourceId, changed, now, previousData } = options;
   const sandboxConfig = parseOr(configObject, data.config, {});
+  const providerOptions = parseOr(configObject, sandboxConfig.options, {});
   const normalized = resourceId
     ? ctx.db.normalizeId("sandboxConfigs", resourceId)
     : null;
@@ -869,6 +876,7 @@ async function materializeSandboxNode(
     { projectId: projectId, stageId: stageId },
     sandboxConfig.snapshot,
   );
+  assertNoRetiredMountOptions(providerOptions);
   const createdId = await ctx.db.insert("sandboxConfigs", {
     accountId: account._id,
     projectId: projectId,
@@ -907,6 +915,9 @@ async function saveSandboxCard(
     drawn ? parseOr(configObject, previousData.config, {}) : undefined,
     parseOr(configObject, data.config, {}),
   );
+  if (edited) {
+    assertNoRetiredMountOptions(parseOr(configObject, edited.options, {}));
+  }
   await ctx.db.patch(row._id, {
     projectId: options.projectId,
     stageId: options.stageId,
@@ -931,12 +942,16 @@ async function materializeWorkspaceNode(
   const { account, projectId, stageId, node, data, name, description } =
     options;
   const { resourceId, changed, now } = options;
-  // Same rules as the config API: a canvas save never stores what it refuses.
-  const config = normalizeWorkspaceConfig(data.config);
+  const storage = parseOr(
+    configObject,
+    parseOr(configObject, data.config, {}).storage,
+    {},
+  );
   const normalized = resourceId
     ? ctx.db.normalizeId("workspaceConfigs", resourceId)
     : null;
-  const byId = normalized ? await ctx.db.get(normalized) : null;
+  const found = normalized ? await ctx.db.get(normalized) : null;
+  const byId = found?.deletedAt === undefined ? found : null;
   if (
     byId &&
     byId.accountId === account._id &&
@@ -955,13 +970,22 @@ async function materializeWorkspaceNode(
           .withIndex("by_stageId_and_name", (q) =>
             q.eq("stageId", stageId).eq("name", name),
           )
+          .filter((q) => q.eq(q.field("deletedAt"), undefined))
           .first();
+  // Its config stays as stored: a row from before `disk` was removed must not block other cards.
+  const keepsDisk =
+    existing?.accountId === account._id && storage.provider === "disk";
+  // Same rules as the config API: a canvas save never stores what it refuses.
+  const config: WorkspaceConfig = keepsDisk
+    ? existing.config
+    : normalizeWorkspaceConfig(data.config);
   if (existing && existing.accountId === account._id) {
     if (
       existing.managedBy !== "cli" &&
       existing.managedBy !== "api" &&
       changed
     ) {
+      assertWorkspaceStoreUnchanged(existing.config, config);
       await ctx.db.patch(existing._id, {
         projectId: projectId,
         stageId: stageId,
@@ -972,9 +996,17 @@ async function materializeWorkspaceNode(
         managedBy: "dashboard",
         updatedAt: now,
       });
+      await applyChangedSaves(ctx, existing, config);
     }
 
-    return { ...node, data: { ...data, resourceId: existing._id } };
+    return {
+      ...node,
+      data: {
+        ...data,
+        resourceId: existing._id,
+        ...(keepsDisk ? { config: config } : {}),
+      },
+    };
   }
 
   await assertNoAccountScopedResourceConflict(ctx, {
@@ -1030,6 +1062,7 @@ export async function pruneOrphanedDashboardRows(
   const workspaces = await ctx.db
     .query("workspaceConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
     .collect();
   const sandboxes = await ctx.db
     .query("sandboxConfigs")
@@ -1044,7 +1077,8 @@ export async function pruneOrphanedDashboardRows(
     row.managedBy !== "api" &&
     !referenced.has(row._id);
   for (const row of workspaces) {
-    if (orphaned(row)) await ctx.db.delete(row._id);
+    if (orphaned(row) && !isRetiredDisk(row.config))
+      await trashWorkspace(ctx, row, 0);
   }
   for (const row of sandboxes) {
     if (orphaned(row) && !(await hasReservation(ctx, row._id))) {
@@ -1072,7 +1106,9 @@ export async function pruneReleasedDashboardSandbox(
   const referenced = layout.nodes.some(
     (node) => parseOr(configObject, node.data, {}).resourceId === config._id,
   );
-  if (!referenced) await ctx.db.delete(config._id);
+  if (referenced) return;
+  await endMachineMounts(ctx, config._id);
+  await ctx.db.delete(config._id);
 }
 
 function resourceFieldsChanged(
@@ -1148,6 +1184,7 @@ async function accountStageRows(
     ctx.db
       .query("workspaceConfigs")
       .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+      .filter((q) => q.eq(q.field("deletedAt"), undefined))
       .collect(),
     ctx.db
       .query("sandboxConfigs")

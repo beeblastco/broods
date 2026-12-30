@@ -98,6 +98,41 @@ test("a second sandbox of the same name is refused, and two cards never overlap"
   expect(layout.nodes[0].position).not.toEqual(layout.nodes[1].position);
 });
 
+test("a canvas save refuses a retired mount option typed into a config, and saves without it", async () => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  const caller = t.withIdentity({ subject: AUTH_ID });
+  await caller.mutation(api.canvas.addSandbox, {
+    ...scope,
+    name: "builder",
+    config: CONFIG,
+  });
+  const layout = (await caller.query(api.canvas.getByProject, scope))!;
+  const saveConfig = async (
+    config: Record<string, unknown>,
+  ): Promise<unknown> =>
+    await caller.mutation(api.canvas.saveLayout, {
+      ...scope,
+      nodes: layout.nodes.map((node) => ({
+        ...node,
+        data: { ...node.data, config: config },
+      })),
+      edges: layout.edges,
+    });
+
+  await expect(
+    saveConfig({ ...CONFIG, options: { mountAwsS3Buckets: true } }),
+  ).rejects.toThrow("config.options.mountAwsS3Buckets was removed");
+  await expect(
+    caller.mutation(api.canvas.addSandbox, {
+      ...scope,
+      name: "tester",
+      config: { ...CONFIG, options: { s3Endpoint: "https://s3.example.com" } },
+    }),
+  ).rejects.toThrow("config.options.s3Endpoint was removed");
+  await saveConfig({ ...CONFIG, permissionMode: "bypass" });
+});
+
 test("the CLI adds the same card, and --agent wires a dashboard agent only", async () => {
   const t = convexTest(schema, modules);
   const scope = await seed(t);

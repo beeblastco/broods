@@ -2,6 +2,7 @@
 
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { BroodsApiError } from "./api-error.ts";
 import {
   BroodsAccountClient,
   type CreateMcpInput,
@@ -78,6 +79,7 @@ const SUMMARY_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 const READ_ONLY = { readOnlyHint: true };
+const MAX_READ_BYTES = 256 * 1024;
 
 const CONFIRM_FIELD = z
   .boolean()
@@ -254,6 +256,39 @@ async function attempt(run: () => Promise<unknown>): Promise<CallToolResult> {
   } catch (error) {
     return failure(error);
   }
+}
+
+// Text for an agent: a byte range, or the start of the file when it runs past the cap.
+async function readText(
+  client: BroodsAccountClient,
+  workspaceId: string,
+  path: string,
+  range: { start?: number; end?: number },
+): Promise<{ text: string; bytes: number; truncated: boolean } | null> {
+  const start = range.start ?? 0;
+  const end = Math.min(
+    range.end ?? Number.POSITIVE_INFINITY,
+    start + MAX_READ_BYTES - 1,
+  );
+  const response = await client
+    .readWorkspaceFile(workspaceId, path, {
+      range: { start: start, end: end },
+    })
+    .catch((error: unknown): null | Response => {
+      // An empty file, or a start past its end, has no bytes to range over.
+      if (error instanceof BroodsApiError && error.status === 416)
+        return new Response(new Uint8Array(0));
+      throw error;
+    });
+  if (!response) return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const total = Number(response.headers.get("content-range")?.split("/")[1]);
+
+  return {
+    text: new TextDecoder().decode(bytes),
+    bytes: bytes.byteLength,
+    truncated: range.end === undefined && start + bytes.byteLength < total,
+  };
 }
 
 function failure(error: unknown): CallToolResult {
@@ -552,30 +587,80 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   server.registerTool(
     "workspace-file",
     {
-      description: `List or read files by workspaceId. Read returns UTF-8 text or base64, up to 512 KiB. Upload takes text or base64 content and can overwrite. Move and delete include folders. Link allows anyone with the URL to download. All four need confirm:true. ${UNTRUSTED}`,
+      description: `Files of one workspace by workspaceId. list (path for a folder prefix, or prefix/delimiter/limit/cursor for paged listing), stat (size and etag), read (UTF-8 text or base64 up to 512 KiB; pass start/end for a byte range up to 256 KiB), write (text with optional mode/uid/gid/ifMatch), append (text at end, ifMatch optional), upload (text or base64 up to 512 KiB, can overwrite), move (path -> newPath, includes folders), delete (path or paths, includes folders), link (download URL, inline optional), upload-link (PUT URL), mount-token-create/mount-token-list/mount-token-revoke (mount outside Broods), relist (list an own bucket now). upload, move, delete, link and upload-link need confirm:true. ${UNTRUSTED}`,
       inputSchema: {
-        action: z.enum(["list", "read", "upload", "move", "delete", "link"]),
+        action: z.enum([
+          "list",
+          "stat",
+          "read",
+          "write",
+          "append",
+          "upload",
+          "move",
+          "delete",
+          "link",
+          "upload-link",
+          "mount-token-create",
+          "mount-token-list",
+          "mount-token-revoke",
+          "relist",
+        ]),
         workspaceId: z.string().min(1),
+        tokenId: z.string().min(1).optional(),
+        name: z.string().min(1).optional(),
+        readOnly: z.boolean().optional(),
         path: z.string().min(1).optional(),
+        paths: z.array(z.string().min(1)).max(2000).optional(),
         newPath: z.string().min(1).optional(),
         content: z.string().optional(),
         encoding: z.enum(["text", "base64"]).default("text"),
+        prefix: z.string().optional(),
+        delimiter: z.literal("/").optional(),
+        limit: z.number().int().positive().max(1000).optional(),
+        cursor: z.string().optional(),
+        start: z.number().int().min(0).optional(),
+        end: z.number().int().min(0).optional(),
+        mode: z.number().int().min(0).max(4095).optional(),
+        uid: z.number().int().min(0).optional(),
+        gid: z.number().int().min(0).optional(),
+        ifMatch: z.string().optional(),
+        inline: z.boolean().optional(),
         expiresInSeconds: z.number().int().positive().max(2592000).optional(),
-        confirm: z.boolean().optional(),
+        confirm: z
+          .boolean()
+          .optional()
+          .describe("Must be true after the owner has agreed to this change."),
       },
     },
-    async ({
-      action,
-      workspaceId,
-      path,
-      newPath,
-      content,
-      encoding,
-      expiresInSeconds,
-      confirm,
-    }): Promise<CallToolResult> =>
+    async (input): Promise<CallToolResult> =>
       await attempt(async (): Promise<unknown> => {
+        const {
+          action,
+          workspaceId,
+          path,
+          paths,
+          newPath,
+          content,
+          encoding,
+          expiresInSeconds,
+          confirm,
+        } = input;
+        if (action === "relist")
+          return await client.relistWorkspace(workspaceId);
         if (action === "list") {
+          if (
+            input.prefix !== undefined ||
+            input.delimiter !== undefined ||
+            input.limit !== undefined ||
+            input.cursor !== undefined
+          ) {
+            return await client.listWorkspaceFilesPage(workspaceId, {
+              ...(input.prefix ? { prefix: input.prefix } : {}),
+              ...(input.delimiter ? { delimiter: input.delimiter } : {}),
+              ...(input.limit ? { limit: input.limit } : {}),
+              ...(input.cursor ? { cursor: input.cursor } : {}),
+            });
+          }
           const files = await client.listWorkspaceFiles(workspaceId);
           const prefix = path?.trim().replace(/^\/+|\/+$/g, "");
 
@@ -586,8 +671,37 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
               )
             : files;
         }
+        if (action === "mount-token-create")
+          return await client.createWorkspaceMountToken(workspaceId, {
+            ...(input.name ? { name: input.name } : {}),
+            ...(input.readOnly ? { readOnly: true } : {}),
+            ...(expiresInSeconds ? { ttlSeconds: expiresInSeconds } : {}),
+          });
+        if (action === "mount-token-list")
+          return await client.listWorkspaceMountTokens(workspaceId);
+        if (action === "mount-token-revoke") {
+          if (!input.tokenId)
+            throw new Error("mount-token-revoke needs tokenId");
+
+          return await client.revokeWorkspaceMountToken(
+            workspaceId,
+            input.tokenId,
+          );
+        }
+        if (action === "delete" && paths !== undefined) {
+          assertConfirmed(
+            confirm,
+            "Deleted files are gone for good, except what a checkpoint holds.",
+          );
+
+          return await client.deleteWorkspaceFiles(workspaceId, paths);
+        }
         if (!path) throw new Error(`${action} needs path`);
+        if (action === "stat")
+          return await client.statWorkspaceFile(workspaceId, path);
         if (action === "read") {
+          if (input.start !== undefined || input.end !== undefined)
+            return await readText(client, workspaceId, path, input);
           const url = await client.getWorkspaceFileUrl(workspaceId, path);
           if (!url) throw new Error("File not found");
 
@@ -597,6 +711,30 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           };
         }
         assertConfirmed(confirm, `Confirm ${action} for ${path}.`);
+        if (action === "write") {
+          await client.writeWorkspaceFile(workspaceId, path, content ?? "", {
+            ...(input.mode === undefined ? {} : { mode: input.mode }),
+            ...(input.uid === undefined ? {} : { uid: input.uid }),
+            ...(input.gid === undefined ? {} : { gid: input.gid }),
+            ...(input.ifMatch === undefined ? {} : { ifMatch: input.ifMatch }),
+          });
+
+          return { written: path };
+        }
+        if (action === "append") {
+          await client.appendWorkspaceFile(
+            workspaceId,
+            path,
+            content ?? "",
+            input.ifMatch === undefined ? {} : { ifMatch: input.ifMatch },
+          );
+
+          return { appended: path };
+        }
+        const expiry =
+          expiresInSeconds === undefined
+            ? {}
+            : { expiresInSeconds: expiresInSeconds };
         switch (action) {
           case "upload": {
             if (content === undefined) throw new Error("upload needs content");
@@ -633,12 +771,21 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
             const link = await client.createWorkspaceDownloadLink(
               workspaceId,
               path,
-              { expiresInSeconds: expiresInSeconds },
+              {
+                ...expiry,
+                ...(input.inline ? { inline: true } : {}),
+              },
             );
             if (!link) throw new Error("File not found");
 
             return link;
           }
+          case "upload-link":
+            return await client.createWorkspaceUploadLink(
+              workspaceId,
+              path,
+              expiry,
+            );
         }
       }),
   );
@@ -719,6 +866,95 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
 
             return { undone: true };
         }
+      }),
+  );
+
+  server.registerTool(
+    "workspace-checkpoint",
+    {
+      description:
+        "Checkpoints of one workspace's files. list (with how many mounts write now), create (name optional), changes (paths added, changed, removed or renamed since name, up to live or to), restore (checkpoints live first; mounted sandboxes reload to it), delete, fork (a new workspace with the same config whose files start as name holds them; forkName optional). folder: an isolated agent's or user's folder (agent/fs-…) with checkpoints of its own, instead of the shared files; not with fork. A workspace in its own bucket has none (409).",
+      inputSchema: {
+        action: z.enum([
+          "list",
+          "create",
+          "changes",
+          "restore",
+          "delete",
+          "fork",
+        ]),
+        workspaceId: z.string().min(1),
+        name: z.string().min(1).optional(),
+        to: z.string().min(1).optional(),
+        folder: z.string().min(1).optional(),
+        forkName: z.string().min(1).optional(),
+      },
+    },
+    async ({
+      action,
+      folder,
+      forkName,
+      name,
+      to,
+      workspaceId,
+    }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        const scope = folder === undefined ? {} : { folder: folder };
+        if (action === "list")
+          return await client.listWorkspaceCheckpoints(workspaceId, scope);
+        if (action === "create")
+          return await client.createWorkspaceCheckpoint(
+            workspaceId,
+            name,
+            scope,
+          );
+        if (!name) throw new Error(`${action} needs the checkpoint name`);
+        switch (action) {
+          case "changes":
+            return await client.listWorkspaceChanges(workspaceId, name, {
+              ...scope,
+              ...(to === undefined ? {} : { to: to }),
+            });
+          case "restore":
+            return await client.restoreWorkspaceCheckpoint(
+              workspaceId,
+              name,
+              scope,
+            );
+          case "fork":
+            return await client.forkWorkspaceCheckpoint(
+              workspaceId,
+              name,
+              forkName === undefined ? {} : { name: forkName },
+            );
+          case "delete":
+            return {
+              deleted: await client.deleteWorkspaceCheckpoint(
+                workspaceId,
+                name,
+                scope,
+              ),
+            };
+        }
+      }),
+  );
+
+  server.registerTool(
+    "workspace-trash",
+    {
+      description:
+        "Deleted workspaces, kept with their files for 7 days. list, or restore workspaceId: back with its files and agent attachments (409 when a live workspace took its name).",
+      inputSchema: {
+        action: z.enum(["list", "restore"]),
+        workspaceId: z.string().min(1).optional(),
+      },
+    },
+    async ({ action, workspaceId }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        if (action === "list") return await client.listDeletedWorkspaces();
+        if (!workspaceId) throw new Error("restore needs the workspaceId");
+
+        return await client.undeleteWorkspace(workspaceId);
       }),
   );
 

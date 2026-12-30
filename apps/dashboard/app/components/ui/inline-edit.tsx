@@ -12,16 +12,19 @@ function InlineEdit({
   onCommit,
   onCancel,
   returnFocusTo,
+  commitUnchanged = false,
   returnFocusEl,
   className,
 }: {
   value: string;
   label: string;
   onCommit: (value: string) => void;
-  /** Also called for a commit that changed nothing. */
+  /** Also called for a commit that changed nothing, unless `commitUnchanged`. */
   onCancel: () => void;
   /** An ancestor selector to hand focus back to, for a field opened from a closing menu. */
   returnFocusTo?: string;
+  /** For a new item whose suggested name is its value: Enter on it as it opened commits. */
+  commitUnchanged?: boolean;
   /** A live element ref to hand focus back to when the opener is not an ancestor. */
   returnFocusEl?: React.RefObject<HTMLElement | null>;
   className?: string;
@@ -29,6 +32,7 @@ function InlineEdit({
   const [draft, setDraft] = React.useState(value);
   // The name when the field opened: a rename that lands meanwhile must not read as an edit.
   const [opened] = React.useState(value);
+  const saved = commitUnchanged ? "" : opened;
   const [refused, setRefused] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const returnFocusRef = React.useRef<HTMLElement | null>(null);
@@ -87,7 +91,7 @@ function InlineEdit({
         if (event.nativeEvent.isComposing) return;
         if (event.key === "Enter") {
           event.preventDefault();
-          const outcome = resolveInlineEdit(draft, opened);
+          const outcome = resolveInlineEdit(draft, saved);
           if (outcome.kind === "empty") setRefused(true);
           else close(outcome.kind === "commit" ? outcome.value : null, true);
         } else if (event.key === "Escape") {
@@ -98,7 +102,7 @@ function InlineEdit({
       }}
       onBlur={() => {
         if (settledRef.current) return;
-        const outcome = resolveInlineEdit(draft, opened);
+        const outcome = resolveInlineEdit(draft, saved);
         close(outcome.kind === "commit" ? outcome.value : null, false);
       }}
       onClick={(event) => event.stopPropagation()}

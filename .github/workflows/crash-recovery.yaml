@@ -32,6 +32,9 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/bun-install
 
+      - name: Install the file system
+        uses: ./.github/actions/file-system
+
       - name: Start the local stack with the in-process model
         run: bun run local:up -- --perf
 

@@ -2166,6 +2166,75 @@ describe("runtime ingress", () => {
     });
   });
 
+  test("the latest message of a conversation is any agent's, and never the late result of a run", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const agentIds = await t.run(async (ctx) => {
+      const agent = {
+        accountId: accountId,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+
+      return [
+        await ctx.db.insert("agents", { ...agent, name: "one" }),
+        await ctx.db.insert("agents", { ...agent, name: "two" }),
+      ];
+    });
+    const latest = async (): Promise<number> =>
+      await t.query(internal.runtimeIngress.latestConversationMessage, {
+        accountId: accountId,
+        conversationKey: "gh:acme/app:issue:7",
+      });
+    const send = async (
+      agentId: string,
+      eventId: string,
+      toolResultId?: string,
+    ): Promise<void> => {
+      await t.mutation(internal.runtimeIngress.accept, {
+        ...admission({
+          accountId: accountId,
+          conversationKey: `acct:${accountId}:agent:${agentId}:gh:acme/app:issue:7`,
+          eventId: eventId,
+          mode: "followup",
+        }),
+        agentId: agentId,
+        ...(toolResultId ? { toolResultId: toolResultId } : {}),
+      });
+    };
+    expect(await latest()).toBe(0);
+
+    await send(agentIds[0]!, "first");
+    const first = await latest();
+    expect(first).toBeGreaterThan(0);
+
+    await t.mutation(internal.runtime.createAsyncToolResult, {
+      resultId: "late",
+      parentEventId: "first",
+      conversationKey: `acct:${accountId}:agent:${agentIds[0]}:gh:acme/app:issue:7`,
+      toolName: "lookup",
+      toolCallId: "call-late",
+      input: {},
+    });
+    await t.mutation(internal.runtime.updateAsyncToolResult, {
+      resultId: "late",
+      status: "completed",
+      response: "answer",
+      onlyWhenProcessing: true,
+    });
+    await send(agentIds[0]!, "late-result", "late");
+    expect(
+      await t.run(
+        async (ctx) =>
+          (await ctx.db.query("runtimeIngressEnvelopes").collect()).length,
+      ),
+    ).toBe(2);
+    expect(await latest()).toBe(first);
+
+    await send(agentIds[1]!, "second");
+    expect(await latest()).toBeGreaterThan(first);
+  });
+
   test("leaves another account's late result row alone", async (): Promise<void> => {
     const t = runtimeTest();
     const ownerId = await createActiveAccount(t);
