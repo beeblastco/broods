@@ -326,7 +326,9 @@ test("a list opened without a live feed says so steadily and fills once the feed
   onCommit = (): void => {
     shown.push(`${streamStatus}/${historyStatus}: ${shownError}`);
   };
-  act(() => expect(fetchTrace("linked-run")).toBe(true));
+  act(() => {
+    expect(fetchTrace("linked-run")).toBe(true);
+  });
   const before = sockets.length;
   advance(5 * MINUTE);
   // 3, 6, 12, 24 and 48 seconds apart, then at most once a minute.
@@ -355,7 +357,9 @@ test("a slow run lookup finishes before a quiet redial replaces its socket", () 
   openList({ rangeMs: HOUR });
   advance(10);
   const before = sockets.length;
-  act(() => expect(fetchTrace("slow-run")).toBe(true));
+  act(() => {
+    expect(fetchTrace("slow-run")).toBe(true);
+  });
   advance(5_000);
   expect(held.map((row) => row.traceId)).toEqual(["trace-slow-run"]);
   expect(sockets.length).toBe(before);
@@ -369,9 +373,9 @@ test("Refresh, another range and a drop leave one redial, not two", () => {
   openList({ rangeMs: HOUR });
   advance(10);
   for (const [dialNow, act_] of [
-    [true, (): void => act(() => refresh())],
+    [true, (): void => void act(() => refresh())],
     [true, (): void => switchTo({ rangeMs: 24 * HOUR })],
-    [false, (): void => act(() => sockets.at(-1)?.drop())],
+    [false, (): void => void act(() => sockets.at(-1)?.drop())],
   ] as const) {
     const opened = sockets.length;
     act_();
@@ -461,6 +465,27 @@ test("a step from after a chosen range is taken together with its run", () => {
   openList({ rangeMs: HOUR, window: window });
   advance(1_000);
   expect(subscribes.at(-1)).toHaveProperty("afterSeq", "2");
+});
+
+test("a gateway that cannot confirm the retry range leaves no stale Retry", () => {
+  startStage(0);
+  openList({ rangeMs: HOUR });
+  const socket = sockets.at(-1)!;
+  socket.isMute = true;
+  advance(10);
+  const page = { type: "backfill", stream: "traces", entries: [] };
+  void act(() => {
+    socket.emit({ type: "ready" });
+    socket.emit({ ...page, error: "Timeout" });
+  });
+  expect(hasOlder).toBe(true);
+  void act(() => loadOlder());
+  void act(() => socket.emit(page));
+  expect(shownError).toContain("Update the gateway");
+  expect(hasOlder).toBe(false);
+  socket.isMute = false;
+  void act(() => loadOlder());
+  expect(subscribes).toHaveLength(0);
 });
 
 test.each([

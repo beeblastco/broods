@@ -560,6 +560,8 @@ export function useObservabilityStream(
             historyErrorRef.current =
               "This gateway did not confirm the requested history range. Update the gateway before reading pages.";
           if (historyErrorRef.current) {
+            nextToRef.current = undefined;
+            setNextTo(undefined);
             setHistory("failed");
             setError(historyErrorRef.current);
             historyBusyRef.current = Boolean(msg.more);
