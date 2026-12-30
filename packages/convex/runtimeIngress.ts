@@ -48,7 +48,12 @@ const MAX_HARNESS_RESUME_STATE_BYTES = 64 * 1_024;
 // Terminal rows keep a stale expiresAt through retention; scanning them rereads every payload.
 const EXPIRABLE_STATUSES = ["queued", "processing"] as const;
 
+const MAX_CARRIED_RUNS = 50;
+
 const MAX_DRAIN_ENVELOPES = 100;
+
+// How many settled runs back an approval reply looks for the one that asked.
+const MAX_WAITING_LOOKBACK = 20;
 
 // Past a lease's end, so core's 30-second recovery sweep promotes the queue before it expires.
 const QUEUED_GRACE_AFTER_LEASE_MS = 2 * 60 * 1_000;
@@ -1114,7 +1119,11 @@ export const stopOwner = internalMutation({
       !coordinator ||
       !hasActiveOwner(coordinator, now) ||
       (args.expectedOwnerEventId !== undefined &&
-        coordinator.ownerEventId !== args.expectedOwnerEventId) ||
+        !(await carriesOn(
+          ctx,
+          coordinator.ownerEventId,
+          args.expectedOwnerEventId,
+        ))) ||
       (args.expectedOwnerTaskId !== undefined &&
         coordinator.ownerTaskId !== args.expectedOwnerTaskId)
     ) {
@@ -1198,25 +1207,122 @@ export const takeNext = internalMutation({
   },
 });
 
+// Whether the owner is that run, or went on from it.
+async function carriesOn(
+  ctx: QueryCtx,
+  ownerEventId: string | undefined,
+  eventId: string,
+): Promise<boolean> {
+  let current = ownerEventId ? await envelopeRow(ctx, ownerEventId) : null;
+  for (let step = 0; current && step <= MAX_CARRIED_RUNS; step += 1) {
+    if (current.eventId === eventId) return true;
+    current = await carriedFrom(ctx, current);
+  }
+
+  return false;
+}
+
+// The run this one went on from, by what the runtime stored. A caller picks its own event ids, so
+// how an id is spelled proves nothing, and a kept subagent's id names the parent that made it, not
+// the one its result wakes.
+async function carriedFrom(
+  ctx: QueryCtx,
+  row: Doc<"runtimeIngressEnvelopes">,
+): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
+  const job = await asyncToolResultRow(ctx, row.toolResultId);
+  const earlier = job
+    ? await envelopeRow(ctx, launchingEventId(job))
+    : await runWaitingOn(ctx, row, answeredApprovals(row.events));
+
+  return isOlder(earlier, row) ? earlier : null;
+}
+
+function isOlder(
+  run: Doc<"runtimeIngressEnvelopes"> | null | undefined,
+  than: Doc<"runtimeIngressEnvelopes">,
+): run is Doc<"runtimeIngressEnvelopes"> {
+  return (
+    run?.conversationKey === than.conversationKey &&
+    run.sequence < than.sequence
+  );
+}
+
+// A detached job's parent event id is its run's plus `:<tag>:<resultId>`.
+function launchingEventId({
+  parentEventId,
+  resultId,
+}: Doc<"runtimeAsyncToolResults">): string {
+  const suffix = `:${resultId}`;
+  if (!parentEventId.endsWith(suffix)) return parentEventId;
+  const tagged = parentEventId.slice(0, -suffix.length);
+
+  return tagged.slice(0, tagged.lastIndexOf(":"));
+}
+
+async function envelopeRow(
+  ctx: QueryCtx,
+  eventId: string,
+): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
+  return await ctx.db
+    .query("runtimeIngressEnvelopes")
+    .withIndex("by_eventId", (q) => q.eq("eventId", eventId))
+    .first();
+}
+
+// A message that joined the waiting run settles with the same result, but never asked.
+async function runWaitingOn(
+  ctx: QueryCtx,
+  { conversationKey, sequence }: Doc<"runtimeIngressEnvelopes">,
+  approvalIds: string[],
+): Promise<Doc<"runtimeIngressEnvelopes"> | null> {
+  if (approvalIds.length === 0) return null;
+  const settled = ctx.db
+    .query("runtimeIngressEnvelopes")
+    .withIndex("by_conversationKey_and_status_and_sequence", (q) =>
+      q
+        .eq("conversationKey", conversationKey)
+        .eq("status", "completed")
+        .lt("sequence", sequence),
+    )
+    .order("desc");
+  let looked = 0;
+  for await (const run of settled) {
+    if (
+      run.appliedToEventId === run.eventId &&
+      pausedPromptIds(run.result)?.some((id) => approvalIds.includes(id))
+    ) {
+      return run;
+    }
+    looked += 1;
+    if (looked === MAX_WAITING_LOOKBACK) break;
+  }
+
+  return null;
+}
+
 // The approval ids or ask_questions status ids the owner's turn answers, which name the paused run.
 async function promptsOwnerAnswers(
   ctx: QueryCtx,
   ownerEventId: string,
 ): Promise<string[]> {
-  const owner = await ctx.db
-    .query("runtimeIngressEnvelopes")
-    .withIndex("by_eventId", (q) => q.eq("eventId", ownerEventId))
-    .first();
+  const owner = await envelopeRow(ctx, ownerEventId);
   const toolResult = await asyncToolResultRow(ctx, owner?.toolResultId);
   if (toolResult) {
     return toolResult.toolName === "ask_questions" ? [toolResult.resultId] : [];
   }
-  const events = (owner?.events ?? []) as {
-    role: string;
-    content: { type: string; approvalId?: string }[];
-  }[];
 
-  return events.flatMap((event) =>
+  return answeredApprovals(owner?.events ?? []);
+}
+
+function answeredApprovals(
+  events: Doc<"runtimeIngressEnvelopes">["events"],
+): string[] {
+  return (
+    events as {
+      role: string;
+      content: { type: string; approvalId?: string }[];
+    }[]
+  ).flatMap((event) =>
     event.role === "tool"
       ? event.content.flatMap((part) =>
           part.type === "tool-approval-response" && part.approvalId
@@ -1225,6 +1331,18 @@ async function promptsOwnerAnswers(
         )
       : [],
   );
+}
+
+// All that a settled run keeps of its messages, so a stop still finds the run it carried on.
+function approvalReplies(
+  events: Doc<"runtimeIngressEnvelopes">["events"],
+): Doc<"runtimeIngressEnvelopes">["events"] {
+  const replies = answeredApprovals(events).map((approvalId) => ({
+    type: "tool-approval-response",
+    approvalId: approvalId,
+  }));
+
+  return replies.length > 0 ? [{ role: "tool", content: replies }] : [];
 }
 
 // Scheduled: importing `agent/crons` here would load auth into everything that reads this.
@@ -2171,6 +2289,7 @@ async function settleAppliedEnvelopes(
     if (row?.status !== "processing") continue;
     await ctx.db.patch(id, {
       ...RELEASED_PAYLOAD,
+      events: approvalReplies(row.events),
       status: args.status,
       updatedAt: now,
       ...(stoppedByUser ? { stoppedByUser: true } : {}),

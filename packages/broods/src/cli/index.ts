@@ -183,6 +183,7 @@ import agentSkillText from "../../skills/broods/SKILL.md" with { type: "text" };
 import agentSkillOnboardText from "../../skills/broods/scripts/onboard.sh" with { type: "text" };
 
 const VERSION = packageJson.version;
+const RUN_ID_PATTERN = /^run_[0-9a-f]{32}$/;
 const AGENT_SKILL_DIR = join(".agents", "skills", "broods");
 const DEV_SYNC_ATTEMPTS = 3;
 const DEFAULT_SERVICE_REGION = "eu-west-1";
@@ -229,6 +230,7 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   ],
   org: ["list", "use", "create"],
   project: ["list", "delete"],
+  runs: ["stop"],
   sandbox: SANDBOX_VERBS,
   stage: ["list", "use", "create", "delete"],
   update: UPDATE_VERBS,
@@ -577,9 +579,15 @@ Options:
 
 ${GLOBAL_OPTIONS}`,
   runs: `Usage: broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
+       broods runs stop <run-id> [--json]
+       broods runs stop <event-id> --agent <id|name> [--json]
 
 Prints the stage's recent runs, newest first, with the trace id \`broods trace\`
 takes. Authenticates with your \`broods login\`.
+
+\`stop\` ends a run at its next model step. It takes the \`run_...\` id a
+background run answered with, or the \`eventId\` that \`broods runs --json\` shows
+for any run, together with its agent.
 
 Options:
   --limit <n>           How many to print. Default 20
@@ -3402,7 +3410,37 @@ async function audit(args: string[]): Promise<void> {
 
 async function runs(args: string[]): Promise<void> {
   const configured = resolveProjectStage(args);
+  const [verb, id] = positionalArgs(args);
   const agent = optionValue(args, "--agent");
+  if (verb !== undefined) {
+    if (verb !== "stop" || !id) throw new Error(commandHelp("runs"));
+    const auth = await accountAuth(args);
+    const session = await new BroodsAccountClient({
+      baseUrl: auth.baseUrl,
+      sessionToken: auth.token,
+    }).openRunSession(configured);
+    const stopped = await new BroodsClient(session).stopRun(
+      agent && !RUN_ID_PATTERN.test(id)
+        ? {
+            agentId: await deployedAgentId(auth, configured, agent),
+            eventId: id,
+          }
+        : { runId: id },
+    );
+    console.log(
+      hasFlag(args, "--json")
+        ? JSON.stringify(stopped)
+        : stopped.stopping
+          ? "Stopping at the next model step."
+          : stopped.joinedRunId
+            ? `Not stopped: this message is part of ${stopped.joinedRunId}. Stop that run instead.`
+            : stopped.status === "queued"
+              ? "Not stopped: the run is still queued, and will run."
+              : `Not stopped: the run is ${stopped.status}.`,
+    );
+
+    return;
+  }
   const status = optionValue(args, "--status");
   const auth = await accountAuth(args);
   const { incomplete, runs: found } = await new BroodsAccountClient({
