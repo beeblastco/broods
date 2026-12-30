@@ -218,7 +218,7 @@ The App receives installation events without a subscription. Generate a private 
 
 ### Stripe billing
 
-Leave all four `STRIPE_*` variables unset when you do not bill through Stripe. When you do, point one Stripe environment at each Convex deployment (for example, one Stripe Sandbox for dev and Live mode for production) so keys, prices and webhook signing secrets all come from the same Stripe account.
+Leave all four `STRIPE_*` variables unset when you do not bill through Stripe. When you do, point one Stripe environment at each Convex deployment (for example, one Stripe Sandbox for dev and Live mode for production) so keys, prices and webhook signing secrets come from the same Stripe account.
 
 Register one HTTPS webhook endpoint in Stripe:
 
@@ -226,14 +226,6 @@ Register one HTTPS webhook endpoint in Stripe:
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Endpoint URL | `{CONVEX_SITE_URL}/stripe/webhook`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Events       | `charge.refund.updated`, `charge.refunded`, `checkout.session.async_payment_failed`, `checkout.session.async_payment_succeeded`, `checkout.session.completed`, `customer.created`, `customer.deleted`, `customer.subscription.created`, `customer.subscription.deleted`, `customer.subscription.updated`, `customer.updated`, `invoice.created`, `invoice.finalized`, `invoice.paid`, `invoice.payment_failed`, `invoice.payment_succeeded`, `invoice.updated`, `invoice.voided`, `payment_intent.succeeded`, `refund.failed`, `refund.updated` |
-
-The canonical list lives in `packages/convex/model/stripeWebhookEvents.ts`. To audit a deployment read-only (account, prices, enabled webhooks, subscribed events and reachability):
-
-```bash
-CONVEX_SELF_HOSTED_URL=https://convex.example.com \
-CONVEX_SELF_HOSTED_ADMIN_KEY=... \
-bun run stripe:check -- --convex --site-url https://convex-site.example.com
-```
 
 ## 3. Shared services
 
