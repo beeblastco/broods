@@ -626,7 +626,10 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
         ifMatch: z.string().optional(),
         inline: z.boolean().optional(),
         expiresInSeconds: z.number().int().positive().max(2592000).optional(),
-        confirm: CONFIRM_FIELD.optional(),
+        confirm: z
+          .boolean()
+          .optional()
+          .describe("Must be true after the owner has agreed to this change."),
       },
     },
     async (input): Promise<CallToolResult> =>
@@ -707,6 +710,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
             encoding: encoding,
           };
         }
+        assertConfirmed(confirm, `Confirm ${action} for ${path}.`);
         if (action === "write") {
           await client.writeWorkspaceFile(workspaceId, path, content ?? "", {
             ...(input.mode === undefined ? {} : { mode: input.mode }),
@@ -727,7 +731,6 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
 
           return { appended: path };
         }
-        assertConfirmed(confirm, `Confirm ${action} for ${path}.`);
         const expiry =
           expiresInSeconds === undefined
             ? {}

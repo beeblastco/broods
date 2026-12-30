@@ -530,7 +530,7 @@ test("workspace files keep credentials private and require confirmation before c
         },
       }),
     );
-  for (const action of ["upload", "move", "delete", "link"])
+  for (const action of ["upload", "write", "append", "move", "delete", "link"])
     expect(await call(action)).toContain("confirm:true");
   expect(
     await call("upload", {

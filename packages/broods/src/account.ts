@@ -1577,7 +1577,10 @@ export class BroodsAccountClient {
     );
 
     return result?.downloadPath
-      ? new URL(result.downloadPath, this.baseUrl).toString()
+      ? result.downloadPath.startsWith("/") &&
+        !result.downloadPath.startsWith("//")
+        ? `${this.baseUrl}${result.downloadPath}`
+        : result.downloadPath
       : null;
   }
 

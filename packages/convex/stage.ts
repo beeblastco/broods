@@ -734,28 +734,28 @@ async function leaveInstanceToSweeper(
     await ctx.db.delete(instance._id);
     return;
   }
+  const teardownPatch = {
+    expiresAt: 0,
+    ttlSeconds: TEARDOWN_RETRY_SECONDS,
+    mountRoot: undefined,
+    mountSub: undefined,
+    unsavedSince: undefined,
+  };
   const sameTarget = matchingExisting[0];
   if (!ownsReservation) {
     if (sameTarget) {
-      await ctx.db.patch(sameTarget._id, {
-        expiresAt: 0,
-        ttlSeconds: TEARDOWN_RETRY_SECONDS,
-      });
+      await ctx.db.patch(sameTarget._id, teardownPatch);
     }
     return;
   }
   if (sameTarget) {
     await ctx.db.delete(reservation._id);
-    await ctx.db.patch(sameTarget._id, {
-      expiresAt: 0,
-      ttlSeconds: TEARDOWN_RETRY_SECONDS,
-    });
+    await ctx.db.patch(sameTarget._id, teardownPatch);
     return;
   }
   await ctx.db.patch(reservation._id, {
     ...(existing.length === 0 ? { reservationKey: teardownKey } : {}),
-    expiresAt: 0,
-    ttlSeconds: TEARDOWN_RETRY_SECONDS,
+    ...teardownPatch,
   });
 }
 
