@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { type BudgetUsage, formatPercent } from "../app/lib/allowance";
 import {
   type ExtraUsage,
+  extraCost,
   extraPercent,
   extraPrice,
   extraUsageNotice,
@@ -90,7 +91,8 @@ test("an amount at the early charge level is said to be charged within the hour,
   );
   expect(extraUsageRows(extra, "2027-01")).toEqual([
     {
-      label: "Extra usage so far in January · charged within the hour",
+      label: "Extra usage so far in January",
+      note: "charged within the hour",
       amount: "€60.00",
     },
   ]);
@@ -106,7 +108,8 @@ test("a rest under the smallest charge is said to be not charged", () => {
   });
   expect(extraUsageRows(extra, "2027-01")).toEqual([
     {
-      label: "Extra usage so far in January · under €0.50 is not charged",
+      label: "Extra usage so far in January",
+      note: "under €0.50 is not charged",
       amount: "€0.30",
     },
   ]);
@@ -125,7 +128,8 @@ test("in a free month before the first charged one, the notice and the row say u
   );
   expect(extraUsageRows(free, "2027-01")).toEqual([
     {
-      label: "Extra usage so far in January · free until Feb 1",
+      label: "Extra usage so far in January",
+      note: "free until Feb 1",
       amount: "€0.00",
     },
   ]);
@@ -151,16 +155,16 @@ test("early charges are named with their own amount and day", () => {
   );
   expect(extraUsageRows(one, "2027-01")).toEqual([
     {
-      label:
-        "Extra usage so far in January · €50.37 charged Jan 19, the rest on Feb 2",
+      label: "Extra usage so far in January",
+      note: "€50.37 charged Jan 19, the rest on Feb 2",
       amount: "€53.57",
     },
   ]);
   expect(extraUsageNotice(two, over({ egressGb: 900 }), OWNER)?.detail).toBe(
     "€8.63 extra · €101.37 charged so far",
   );
-  expect(extraUsageRows(two, "2027-01")[0]?.label).toBe(
-    "Extra usage so far in January · €101.37 charged, the rest on Feb 2",
+  expect(extraUsageRows(two, "2027-01")[0]?.note).toBe(
+    "€101.37 charged, the rest on Feb 2",
   );
 });
 
@@ -173,8 +177,8 @@ test("after an early charge the row promises another charge only when one will c
 
   expect(extraUsageRows(charged, "2027-01")).toEqual([
     {
-      label:
-        "Extra usage so far in January · €50.00 charged Jan 19, the rest under €0.50 is not charged",
+      label: "Extra usage so far in January",
+      note: "€50.00 charged Jan 19, the rest under €0.50 is not charged",
       amount: "€50.30",
     },
   ]);
@@ -185,7 +189,8 @@ test("after an early charge the row promises another charge only when one will c
     ),
   ).toEqual([
     {
-      label: "Extra usage so far in January · €50.00 charged Jan 19",
+      label: "Extra usage so far in January",
+      note: "€50.00 charged Jan 19",
       amount: "€50.00",
     },
   ]);
@@ -216,10 +221,19 @@ test("a failed payment names the oldest unpaid month, and only the owner can pay
   });
   // February's failed charge was 6.00 of the 7.00 so far: the rest is a row of its own.
   expect(extraUsageRows(paused, "2027-02")).toEqual([
-    { label: "Extra usage in January · payment failed", amount: "€61.64" },
-    { label: "Extra usage in February · payment failed", amount: "€6.00" },
     {
-      label: "Extra usage so far in February · charged Mar 2",
+      label: "Extra usage in January",
+      note: "payment failed",
+      amount: "€61.64",
+    },
+    {
+      label: "Extra usage in February",
+      note: "payment failed",
+      amount: "€6.00",
+    },
+    {
+      label: "Extra usage so far in February",
+      note: "charged Mar 2",
       amount: "€1.00",
     },
   ]);
@@ -242,6 +256,13 @@ test("a percent far past 100 has a comma as its thousands separator in every bro
 
 test("with extra usage off the percent is written exactly as before", () => {
   expect(formatPercent(2207)).toBe("2207%");
+});
+
+test("a resource with no extra cost shows a dash, not zero euros", () => {
+  const extra: ExtraUsage = { ...ON, cents: { ...NONE, egressGb: 48 } };
+
+  expect(extraCost("egressGb", extra)).toBe("€0.48");
+  expect(extraCost("sandboxHours", extra)).toBe("–");
 });
 
 test("the plan table's extra prices are short enough for their column", () => {

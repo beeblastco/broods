@@ -223,12 +223,7 @@ export function DashboardPage(): React.JSX.Element {
     activeTab === "monitoring" || activeTab === "tracing";
   // These tabs fill the page and scroll inside themselves.
   const fillsPage = isObservabilityTab || activeTab === "resources";
-  const contentMaxWidth =
-    activeTab === "billing"
-      ? "max-w-2xl"
-      : fillsPage
-        ? "max-w-none"
-        : "max-w-6xl";
+  const contentMaxWidth = fillsPage ? "max-w-none" : "max-w-6xl";
 
   const keyResolving =
     stagesLoading ||
