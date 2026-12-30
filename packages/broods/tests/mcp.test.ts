@@ -188,6 +188,239 @@ test("a member's login, which cannot switch org, still writes", async (): Promis
   expect(plane.written).toEqual(["org_a"]);
 });
 
+test("a login runs and stops an agent on a ticket for the asked stage", async (): Promise<void> => {
+  const { asked, baseUrl } = runPlane();
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: baseUrl,
+      sessionToken: "bcli_test",
+    }),
+    scope: { project: "my-app", stage: "development" },
+  });
+
+  const answer = await client.callTool({
+    name: "agent-run",
+    arguments: { action: "ask", agent: "helper", prompt: "Hi" },
+  });
+  expect(resultText(answer)).toBe("Hello");
+  for (const target of [
+    { runId: "run_1" },
+    { agent: "agent_development", eventId: "acct:slack:evt-1" },
+  ])
+    expect(
+      resultText(
+        await client.callTool({
+          name: "agent-run",
+          arguments: { action: "stop", ...target },
+        }),
+      ),
+    ).toBe('{"runId":"run_1","stopping":false,"status":"queued"}');
+  expect(
+    asked.slice(1).map(({ args, name }): unknown[] => [name, args]),
+  ).toEqual([
+    ["ask_agent", { agent: "agent_development", prompt: "Hi" }],
+    ["stop", { runId: "run_1" }],
+    ["stop", { agentId: "agent_development", eventId: "acct:slack:evt-1" }],
+  ]);
+  expect(new Set(asked.map(({ token }): string => token))).toEqual(
+    new Set(["Bearer bdts_ticket"]),
+  );
+});
+
+test("a key runs the named agent of the asked stage, never the same name elsewhere", async (): Promise<void> => {
+  const { asked, baseUrl } = runPlane();
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: baseUrl,
+      sessionToken: "bsts_role",
+    }),
+    scope: { project: "my-app" },
+  });
+  const ask = async (agent: string, stage: string): Promise<string> =>
+    resultText(
+      await client.callTool({
+        name: "agent-run",
+        arguments: { action: "ask", agent: agent, prompt: "Hi", stage: stage },
+      }),
+    );
+
+  await ask("helper", "development");
+  expect(asked.at(-1)?.args).toEqual({
+    agent: "agent_development",
+    prompt: "Hi",
+  });
+  expect(await ask("helper", "staging")).toContain("No agent is named helper");
+  expect(asked.at(-1)?.name).toBe("list_agents");
+});
+
+test("a stage ticket rejects a mismatched scope and still resolves shared or suffixed-slug agents", async (): Promise<void> => {
+  const ticketFor = (projectSlug: string, stageSlug: string): string =>
+    `bdts_${Buffer.from(
+      JSON.stringify({ projectSlug: projectSlug, stageSlug: stageSlug }),
+    ).toString("base64url")}.sig`;
+
+  const prod = runPlane([
+    {
+      id: "agent_production",
+      name: "helper",
+      project: "My App",
+      stage: "production",
+    },
+  ]);
+  const prodClient = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: prod.baseUrl,
+      sessionToken: "bdts_opaque_prod",
+    }),
+    scope: { project: "my-app", stage: "development" },
+  });
+  const wrongOpaque = await prodClient.callTool({
+    name: "agent-run",
+    arguments: { action: "ask", agent: "helper", prompt: "Hi" },
+  });
+  expect(wrongOpaque.isError).toBe(true);
+  expect(resultText(wrongOpaque)).toContain("Invalid stage ticket");
+  expect(prod.asked).toEqual([]);
+  await openClient?.close();
+  await openPlane?.stop(true);
+
+  const shared = runPlane([{ id: "agent_shared", name: "helper" }]);
+  const wrongSignedClient = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: shared.baseUrl,
+      sessionToken: ticketFor("my-app", "production"),
+    }),
+    scope: { project: "my-app", stage: "development" },
+  });
+  const wrongSigned = await wrongSignedClient.callTool({
+    name: "agent-run",
+    arguments: { action: "ask", agent: "helper", prompt: "Hi" },
+  });
+  expect(wrongSigned.isError).toBe(true);
+  expect(resultText(wrongSigned)).toContain("my-app (production)");
+  expect(shared.asked).toEqual([]);
+  await openClient?.close();
+
+  const matchingSharedClient = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: shared.baseUrl,
+      sessionToken: ticketFor("my-app", "development"),
+    }),
+    scope: { project: "my-app", stage: "development" },
+  });
+  expect(
+    resultText(
+      await matchingSharedClient.callTool({
+        name: "agent-run",
+        arguments: { action: "ask", agent: "helper", prompt: "Hi" },
+      }),
+    ),
+  ).toBe("Hello");
+  expect(shared.asked.at(-1)?.args).toEqual({
+    agent: "agent_shared",
+    prompt: "Hi",
+  });
+  await openClient?.close();
+  await openPlane?.stop(true);
+
+  const suffixed = runPlane([
+    {
+      id: "agent_suffixed",
+      name: "helper",
+      project: "My App",
+      stage: "development",
+    },
+  ]);
+  const suffixedClient = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: suffixed.baseUrl,
+      sessionToken: ticketFor("my-app-1", "development"),
+    }),
+    scope: { project: "my-app-1", stage: "development" },
+  });
+  for (const input of [
+    { action: "stop", runId: "run_1" },
+    { action: "continue", runId: "run_1" },
+    { action: "ask", agent: "helper", prompt: "Hi" },
+  ]) {
+    const result = await suffixedClient.callTool({
+      name: "agent-run",
+      arguments: { ...input, project: "my-app" },
+    });
+    expect(resultText(result)).toContain("Stage ticket is for my-app-1");
+    expect(suffixed.asked).toEqual([]);
+  }
+  expect(
+    resultText(
+      await suffixedClient.callTool({
+        name: "agent-run",
+        arguments: { action: "ask", agent: "helper", prompt: "Hi" },
+      }),
+    ),
+  ).toBe("Hello");
+  expect(suffixed.asked.at(-1)?.args).toEqual({
+    agent: "agent_suffixed",
+    prompt: "Hi",
+  });
+});
+
+test("asking by name never picks a different agent whose name only looks the same", async (): Promise<void> => {
+  const names = ["my-bot", "My Bot", "MY BOT", "支持", "助手"];
+  const { asked, baseUrl } = runPlane(
+    names.map((name): Record<string, string> => ({
+      id: `id of ${name}`,
+      name: name,
+      project: "My App!",
+      stage: "development",
+    })),
+  );
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: baseUrl,
+      sessionToken: "bsts_role",
+    }),
+    scope: { project: "my-app", stage: "development" },
+  });
+  const ask = async (agent: string): Promise<string> =>
+    resultText(
+      await client.callTool({
+        name: "agent-run",
+        arguments: { action: "ask", agent: agent, prompt: "Hi" },
+      }),
+    );
+
+  for (const name of names) {
+    expect(await ask(name)).toBe("Hello");
+    expect(asked.at(-1)?.args).toEqual({
+      agent: `id of ${name}`,
+      prompt: "Hi",
+    });
+  }
+  expect(await ask("my bot")).toContain("Several agents are named my bot");
+  expect(await ask("客服")).toContain("No agent is named 客服");
+});
+
+test("agent-run says which argument an action misses, before it opens a session", async (): Promise<void> => {
+  const { asked, baseUrl } = runPlane();
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: baseUrl,
+      sessionToken: "bcli_test",
+    }),
+    scope: { project: "app", stage: "development" },
+  });
+
+  for (const [args, message] of [
+    [{ action: "ask", agent: "helper" }, "ask needs agent and prompt"],
+    [{ action: "continue" }, "continue needs the runId"],
+    [{ action: "stop", agent: "helper" }, "stop needs a runId"],
+  ] as const)
+    expect(
+      resultText(await client.callTool({ name: "agent-run", arguments: args })),
+    ).toContain(message);
+  expect(asked).toEqual([]);
+});
+
 test("audit answers to the shell's credential, so a role's policy still bounds it beside a login", async (): Promise<void> => {
   process.env.BROODS_SESSION_TOKEN = "bsts_role";
   const seen: (string | null)[] = [];
@@ -216,6 +449,158 @@ test("audit answers to the shell's credential, so a role's policy still bounds i
   expect(new Set(seen)).toEqual(new Set(["Bearer bsts_role"]));
 });
 
+test("workspace files keep credentials private and require confirmation before changes or sharing", async (): Promise<void> => {
+  const calls: string[] = [];
+  openPlane = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (req): Promise<Response> => {
+      const url = new URL(req.url);
+      if (url.pathname === "/content") {
+        expect(req.headers.has("authorization")).toBe(false);
+
+        switch (url.searchParams.get("path")) {
+          case "bad":
+            return new Response(new Uint8Array([255]));
+          case "limit":
+            return new Response("a".repeat(512 * 1024));
+          case "redirect":
+            return Response.redirect(url.origin + "/content");
+          case "large":
+            return new Response(new Uint8Array(512 * 1024 + 1));
+          case "failed":
+            return new Response(null, { status: 500 });
+          default:
+            return new Response("\uFEFFhello");
+        }
+      }
+      calls.push(req.method);
+      expect(req.headers.get("authorization")).toBe("Bearer bcli_test");
+      if (url.searchParams.get("path") === "unsupported")
+        return Response.json({ url: "data:text/plain,unexpected" });
+      if (url.searchParams.get("path") === "missing")
+        return new Response(null, { status: 404 });
+      if (url.pathname.endsWith("/download-links")) {
+        if ((await req.json()).path === "missing")
+          return new Response(null, { status: 404 });
+
+        return Response.json({
+          downloadPath: "/share",
+          path: "dir/file",
+          expiresInSeconds: 60,
+        });
+      }
+      expect(url.pathname).toBe("/v1/workspaces/ws/files");
+      if (req.method === "GET")
+        return Response.json(
+          url.searchParams.has("path")
+            ? { url: url.origin + "/content" + url.search }
+            : { files: [{ path: "dir/file" }, { path: "dir2/file" }] },
+        );
+      if (req.method === "POST") {
+        expect(await req.json()).toEqual({
+          path: "dir/file",
+          contentBase64: "aGVsbG8=",
+        });
+
+        return Response.json({ file: { path: "dir/file" } });
+      }
+
+      return Response.json({ renamed: 1, deleted: 1 });
+    },
+  });
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: openPlane.url.origin,
+      sessionToken: "bcli_test",
+    }),
+  });
+  const call = async (
+    action: string,
+    args: Record<string, unknown> = {},
+  ): Promise<string> =>
+    resultText(
+      await client.callTool({
+        name: "workspace-file",
+        arguments: {
+          workspaceId: "ws",
+          path: "dir/file",
+          action: action,
+          ...args,
+        },
+      }),
+    );
+  for (const action of ["upload", "move", "delete", "link"])
+    expect(await call(action)).toContain("confirm:true");
+  expect(
+    await call("upload", {
+      content: "a".repeat(512 * 1024 + 1),
+      confirm: true,
+    }),
+  ).toContain("512 KiB");
+  expect(
+    await call("upload", { content: "!!", encoding: "base64", confirm: true }),
+  ).toContain("Invalid base64");
+  expect(calls).toEqual([]);
+  expect(await call("list", { path: " dir " })).toBe('[{"path":"dir/file"}]');
+  expect(JSON.parse(await call("read"))).toEqual({
+    content: "\uFEFFhello",
+    encoding: "text",
+  });
+  expect(JSON.parse(await call("read", { encoding: "base64" }))).toEqual({
+    content: "77u/aGVsbG8=",
+    encoding: "base64",
+  });
+  expect(await call("upload", { content: "hello", confirm: true })).toContain(
+    "dir/file",
+  );
+  expect(await call("move", { newPath: "new", confirm: true })).toBe(
+    '{"renamed":1}',
+  );
+  expect(await call("link", { expiresInSeconds: 60, confirm: true })).toContain(
+    "/share",
+  );
+  expect(await call("delete", { confirm: true })).toBe('{"deleted":1}');
+  expect(calls).toEqual([
+    "GET",
+    "GET",
+    "GET",
+    "POST",
+    "PATCH",
+    "POST",
+    "DELETE",
+  ]);
+  expect(
+    await call("upload", {
+      content: "aGVsbG8=",
+      encoding: "base64",
+      confirm: true,
+    }),
+  ).toContain("dir/file");
+  expect(await call("read", { path: "unsupported" })).toContain(
+    "Invalid file download URL",
+  );
+  expect(await call("read", { path: "missing" })).toContain("File not found");
+  expect(await call("link", { path: "missing", confirm: true })).toContain(
+    "File not found",
+  );
+  expect(await call("list", { path: undefined })).toContain("dir2/file");
+  expect(await call("upload", { confirm: true })).toContain("needs content");
+  expect(await call("move", { confirm: true })).toContain("needs newPath");
+  expect(await call("read", { path: undefined })).toContain("needs path");
+  const atLimit = await call("read", { path: "limit" });
+  expect(atLimit).toContain("a".repeat(512 * 1024));
+  for (const path of ["bad", "large", "failed", "redirect"]) {
+    const invalid = await client.callTool({
+      name: "workspace-file",
+      arguments: { workspaceId: "ws", path: path, action: "read" },
+    });
+    expect(invalid.isError).toBe(true);
+    if (path === "large") expect(resultText(invalid)).toContain("512 KiB");
+    if (path === "failed") expect(resultText(invalid)).toContain("HTTP 500");
+  }
+});
+
 test("an account credential registers the config plane, without the destructive or CLI tools", async (): Promise<void> => {
   const client = await connectWithSecret({});
 
@@ -225,7 +610,8 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).toContain("set-machine-agents");
   expect(names).toContain("create-resource");
   expect(names).toContain("sandbox-action");
-  expect(names.length).toBeLessThanOrEqual(25);
+  expect(names).toContain("workspace-file");
+  expect(names.length).toBeLessThanOrEqual(26);
   expect(names).toContain("upload-skill");
   expect(names).toContain("assume-role");
   expect(names).toContain("get-account");
@@ -344,6 +730,60 @@ async function connect(
   await client.connect(clientTransport);
 
   return client;
+}
+
+/** A Broods server with one agent named helper in two stages; records what `/mcp` was asked. */
+function runPlane(
+  agents = ["production", "development"].map(
+    (stage): Record<string, string> => ({
+      id: `agent_${stage}`,
+      name: "helper",
+      project: "My App",
+      stage: stage,
+    }),
+  ),
+): {
+  asked: Array<{ name?: string; args?: unknown; token: string }>;
+  baseUrl: string;
+} {
+  const asked: ReturnType<typeof runPlane>["asked"] = [];
+  openPlane = Bun.serve({
+    port: 0,
+    fetch: async (request): Promise<Response> => {
+      const { pathname } = new URL(request.url);
+      const token = request.headers.get("authorization") ?? "";
+      if (pathname === "/v1/account/stage-session")
+        return Response.json({ token: "bdts_ticket" });
+      const body = (await request.json()) as {
+        params: { name?: string; arguments?: unknown };
+      };
+      if (pathname === "/v1/runs/stop") {
+        asked.push({ name: "stop", args: body, token: token });
+
+        return Response.json({
+          runId: "run_1",
+          stopping: false,
+          status: "queued",
+        });
+      }
+      const { params } = body;
+      asked.push({ name: params.name, args: params.arguments, token: token });
+      const text =
+        params.name === "list_agents"
+          ? JSON.stringify({
+              agents: token === "Bearer bdts_ticket" ? agents.slice(1) : agents,
+            })
+          : "Hello";
+
+      return Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { content: [{ type: "text", text: text }] },
+      });
+    },
+  });
+
+  return { asked: asked, baseUrl: `http://127.0.0.1:${openPlane.port}` };
 }
 
 // `broods mcp` on a login, against a config plane that has already answered its startup check.

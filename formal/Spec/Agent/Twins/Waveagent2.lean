@@ -1230,8 +1230,8 @@ def twins : List Twin :=
    pureTwin "shared/sandbox.ts" "resolveSandboxLifecycle" resolveSandboxLifecycle,
    pureTwin "harness/ai-sdk-harness/adapters/index.ts" "harnessSteersMidTurn" (fun args => toJson (["claude-code", "codex", "opencode", "pi"].contains (text (Twin.arg args 0)))),
    pureTwin "harness/ai-sdk-harness/adapters/index.ts" "harnessSessionParking" (fun args =>
-     toJson (if Twin.arg args 0 == toJson "deepagents" then "detach"
-       else if Twin.arg args 0 == toJson "opencode" then "stop" else "checkpoint")),
+     toJson (if ["deepagents", "opencode"].contains (text (Twin.arg args 0)) then "stop"
+       else "checkpoint")),
    pureTwin "harness/ai-sdk-harness/adapters/index.ts" "harnessSharesSandbox" (fun args => toJson (Twin.arg args 0 == toJson "pi")),
    pureTwin "harness/ai-sdk-harness/adapters/index.ts" "harnessTextBeforeImages" (fun args => toJson (Twin.arg args 0 == toJson "pi")),
    plain "packages/convex/model/subagentResults.ts#asyncToolResultDedupeKey" (fun args => toJson s!"async-tool:{str (Twin.arg args 0)}:{str (Twin.arg args 1)}"),

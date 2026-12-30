@@ -30,6 +30,7 @@ import {
   traceSteps,
   type TraceStep,
 } from "./observability-read.ts";
+import { assertStageTicketScope, type RunSession } from "./agent-runs.ts";
 import type { Cron, CronRun, Dream, Skill } from "./types.ts";
 import type {
   Connection,
@@ -44,6 +45,7 @@ export { BroodsApiError };
 // Copy of `DEFAULT_CORE_BASE_URL`: importing client.ts would pull in Node-only code.
 const DEFAULT_ACCOUNT_BASE_URL = "https://gateway.broods.app";
 const ACCOUNT_ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+const LOGIN_TOKEN_PREFIX = "bcli_";
 
 /** Objects merge key by key, `null` deletes a key, arrays and scalars replace. */
 export type ConfigPatch<T> = T extends readonly unknown[]
@@ -764,6 +766,30 @@ export class BroodsAccountClient {
       ...(result.nextTo !== undefined ? { nextTo: result.nextTo } : {}),
       ...(error ? { incomplete: error } : {}),
     };
+  }
+
+  /**
+   * How `new BroodsClient(...)` reaches this stage's runs. Core takes no login on its run routes,
+   * so a login opens a ticket for the stage; any other credential is used as it is.
+   */
+  async openRunSession(scope: StageScope): Promise<RunSession> {
+    const reach = { baseUrl: this.baseUrl, fetch: this.fetchImpl };
+    if (!this.bearerToken.startsWith(LOGIN_TOKEN_PREFIX)) {
+      assertStageTicketScope(this.bearerToken, scope);
+
+      return { ...reach, apiKey: this.bearerToken };
+    }
+    const session = await this.request<{ token: string }>(
+      "POST",
+      "/v1/account/stage-session",
+      { project: scope.project, stage: scope.stage },
+    );
+    if (!session)
+      throw new Error(
+        `Project ${scope.project} (stage ${scope.stage}) was not found, or has nothing deployed.`,
+      );
+
+    return { ...reach, apiKey: session.token };
   }
 
   /** Newest first and without the hash chain; says how much of the ledger it looked at. */

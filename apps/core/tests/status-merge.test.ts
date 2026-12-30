@@ -59,6 +59,7 @@ const originalMutate = runtime.mutate.bind(runtime);
 const writes: Record<string, unknown>[] = [];
 let ingressRow: Record<string, unknown> | null;
 let asyncRow: Record<string, unknown> | null;
+let joinedRow: Record<string, unknown> | null = null;
 
 beforeEach(() => {
   setStorageForTests({
@@ -77,6 +78,7 @@ beforeEach(() => {
     if (name === "getIngressStatusWithResult") {
       return ingressRow ? { ingress: ingressRow, asyncResult: asyncRow } : null;
     }
+    if (name === "getIngressStatusByEventId") return joinedRow;
     if (name === "getAsyncAgentResult") return asyncRow;
 
     return null;
@@ -326,6 +328,74 @@ describe("status route ingress/async merge", () => {
 
     const response = await statusRequest();
     expect(response.status).toBe(404);
+  });
+});
+
+describe("stop route", () => {
+  async function stopRun(stopped: boolean): Promise<unknown> {
+    runtime.mutate = (async (name: string, args: Record<string, unknown>) => {
+      writes.push({ name: name, ...args });
+
+      return { stopped: stopped, queuedCount: 0 };
+    }) as never;
+    const response = await handler(
+      coreRequest(
+        "POST",
+        "/v1/runs/stop",
+        { authorization: "Bearer bask_known-secret" },
+        JSON.stringify({ runId: RUN_ID }),
+      ),
+    );
+    expect(response.status).toBe(200);
+
+    return await responseJson(response);
+  }
+
+  it("stops the conversation only while the named run itself owns it", async () => {
+    ingressRow = ingress({ status: "processing" });
+    asyncRow = null;
+
+    expect(await stopRun(true)).toEqual({
+      runId: RUN_ID,
+      stopping: true,
+      status: "processing",
+    });
+    expect(writes).toEqual([
+      {
+        name: "stopIngressOwner",
+        accountId: "acct_1",
+        agentId: "agent_1",
+        conversationKey: SCOPED_CONVERSATION_KEY,
+        expectedOwnerEventId: SCOPED_EVENT_ID,
+      },
+    ]);
+  });
+
+  it("says a run that waits for an answer was not stopped, and waits", async () => {
+    ingressRow = ingress({ result: { status: "awaiting_input" } });
+    asyncRow = { status: "awaiting_input" };
+
+    expect(await stopRun(false)).toEqual({
+      runId: RUN_ID,
+      stopping: false,
+      status: "awaiting_input",
+    });
+  });
+
+  it("names the live run that a steered message joined", async () => {
+    ingressRow = ingress({
+      status: "processing",
+      appliedToEventId: "acct:acct_1:agent:agent_1:api:live",
+    });
+    asyncRow = null;
+    joinedRow = ingress({ runId: `run_${"b".repeat(32)}` });
+
+    expect(await stopRun(false)).toEqual({
+      runId: RUN_ID,
+      stopping: false,
+      status: "processing",
+      joinedRunId: `run_${"b".repeat(32)}`,
+    });
   });
 });
 
