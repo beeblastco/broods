@@ -4,7 +4,12 @@ import { ConfirmDialog } from "@/app/components/ConfirmDialog";
 import { Section } from "@/app/components/Section";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
-import { Skeleton } from "@/app/components/ui/skeleton";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/app/components/ui/dialog";
 import {
   Table,
   TableBody,
@@ -27,6 +32,17 @@ import {
   poolNote,
 } from "@/app/lib/allowance";
 import { toErrorMessage } from "@/app/lib/errors";
+import {
+  type ExtraRow,
+  type ExtraUsage,
+  extraCost,
+  extraPercent,
+  extraPrice,
+  extraUsageNotice,
+  extraUsageRows,
+  euros,
+  monthName,
+} from "@/app/lib/extraUsage";
 import { tabHref } from "@/app/lib/navigation";
 import type { PlanTier } from "@/app/lib/pricing";
 import {
@@ -43,6 +59,7 @@ import { clientErrorData } from "@broods/convex/model/clientError";
 import {
   PRO_INCLUDED_DEVELOPER_SEATS,
   proQuantity,
+  UNIT_PRICE_EUR,
 } from "@broods/convex/model/orgBilling";
 import {
   BUDGET_WARNING_RATIO,
@@ -54,7 +71,7 @@ import { ArrowRight, ArrowUpRight, Plus } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
-import { ResourceLabel } from "./AllowanceUsage";
+import { ResourceLabel, SplitBar } from "./AllowanceUsage";
 
 const PAYMENT_DUE_STATUSES: ReadonlySet<string | null> = new Set([
   "past_due",
@@ -62,21 +79,21 @@ const PAYMENT_DUE_STATUSES: ReadonlySet<string | null> = new Set([
   "incomplete",
 ]);
 
+// The resources a plan caps: every allowance row but ingress, which is free.
+const METERED_ROWS: MeteredRow[] = ALLOWANCE_ROWS.flatMap((row) =>
+  row.share === null ? [] : [{ ...row, share: row.share }],
+);
+
 const LIMIT_ROWS: LimitRow[] = [
-  ...ALLOWANCE_ROWS.flatMap(({ key, label, unit, share, color, help }) =>
-    share === null
-      ? []
-      : [
-          {
-            key: key,
-            label: label,
-            color: color,
-            help: help,
-            limit: (plan: PlanTier) => PLAN_LIMITS[plan].caps[share],
-            format: (limit: number) => formatAmount(limit, unit),
-          },
-        ],
-  ),
+  ...METERED_ROWS.map(({ key, label, unit, share, color, help }) => ({
+    key: key,
+    label: label,
+    color: color,
+    help: help,
+    extra: share,
+    limit: (plan: PlanTier) => PLAN_LIMITS[plan].caps[share],
+    format: (limit: number) => formatAmount(limit, unit),
+  })),
   {
     key: "runsPerMinute",
     label: "Runs per minute",
@@ -107,14 +124,22 @@ const LIMIT_ROWS: LimitRow[] = [
 interface LimitRow extends Pick<AllowanceRow, "label" | "help"> {
   key: string;
   color?: string;
+  // The metered resource whose use past the limit is charged on Pro.
+  extra?: keyof ExtraUsage["ratesEur"];
   limit: (plan: PlanTier) => number;
   format?: (limit: number) => string;
+}
+
+interface MeteredRow extends AllowanceRow {
+  share: keyof ExtraUsage["ratesEur"];
 }
 
 interface Notice {
   tone: "warning" | "destructive" | "info";
   text: string;
-  action?: "upgrade" | "portal";
+  // Grey text at the right end.
+  detail?: string;
+  action?: "upgrade" | "portal" | "invoice";
   actionLabel?: string;
 }
 
@@ -132,23 +157,32 @@ const ACTIVATING_NOTICE: Notice = {
 export function BillingPanel({ basePath }: Props): React.JSX.Element {
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
+  const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const searchParams = useSearchParams();
 
   const seats = useOrgSeats();
   const budget = useQuery(api.account.budget.getForActiveOrg, {});
+  const extra = useQuery(api.account.budget.extraUsageForActiveOrg, {});
+  const extraUsageInvoiceUrl = useAction(api.stripe.extraUsageInvoiceUrl);
   const createCheckoutSession = useAction(api.stripe.createCheckoutSession);
   const createPortalSession = useAction(api.stripe.createPortalSession);
 
+  // Which layout shows, and how wide, hangs on all three: one paint, so nothing moves after it.
+  if (seats === undefined || budget === undefined || extra === undefined) {
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
+  }
+
   const plan: PlanTier = budget?.plan ?? DEFAULT_PLAN;
   // A subscription waiting on a payment is still Pro, held back until paid.
-  const shown: PlanTier = seats?.status ? "pro" : plan;
-  const isOwner = seats?.isOwner === true;
-  // Checkout refuses a live subscription, even past_due; undefined seats are still loading.
+  const shown: PlanTier = seats.status ? "pro" : plan;
+  const isOwner = seats.isOwner;
+  // Checkout refuses a live subscription, even past_due.
   const showUpgrade =
-    seats?.status === null && !isMaxPlan(plan) && budget?.enforced === true;
+    seats.status === null && !isMaxPlan(plan) && budget?.enforced === true;
   const canUpgrade = showUpgrade && isOwner;
   const ownerOnly = showUpgrade ? ownerOnlyNote(seats) : null;
+  const proBudget = isOwner ? enforcedProBudget(budget) : null;
   const notice = pickNotice(
     budget,
     seats,
@@ -156,7 +190,14 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
     ownerOnly,
     plan,
     searchParams.get("success") === "true",
+    extra,
+    proBudget !== null,
   );
+  const noticeActions = {
+    upgrade: handleUpgrade,
+    portal: handlePortal,
+    invoice: handlePayInvoice,
+  };
 
   async function handleUpgrade(): Promise<void> {
     setCheckoutLoading(true);
@@ -191,88 +232,435 @@ export function BillingPanel({ basePath }: Props): React.JSX.Element {
     }
   }
 
+  async function handlePayInvoice(): Promise<void> {
+    setInvoiceLoading(true);
+    setActionError(null);
+    try {
+      const { url } = await extraUsageInvoiceUrl({});
+      window.location.href = url;
+    } catch (err) {
+      setActionError(toErrorMessage(err));
+      setInvoiceLoading(false);
+    }
+  }
+
+  const usageHref = tabHref(basePath, "usage", searchParams.toString());
+  const summary = planSummary(budget, seats, shown);
+  const actions = (
+    <PlanActions
+      seats={seats}
+      showUpgrade={showUpgrade}
+      checkoutLoading={checkoutLoading}
+      portalLoading={portalLoading}
+      onUpgrade={handleUpgrade}
+      onPortal={handlePortal}
+    />
+  );
+  const error = actionError && (
+    <p role="alert" className="text-sm text-destructive">
+      {actionError}
+    </p>
+  );
+
   return (
-    <div className="grid gap-8">
-      <Section
-        title={
-          seats?.isOwner === false ? `Plan for ${seats.org.name}` : "Your plan"
-        }
-        description={planSummary(budget, seats, shown)}
-      >
-        <PlanCard
-          budget={budget}
-          current={shown}
-          status={seats?.status}
-          usageHref={tabHref(basePath, "usage", searchParams.toString())}
-          actions={
-            <PlanActions
-              seats={seats}
-              showUpgrade={showUpgrade}
-              checkoutLoading={checkoutLoading}
-              portalLoading={portalLoading}
-              onUpgrade={handleUpgrade}
-              onPortal={handlePortal}
-            />
-          }
-        />
-        {actionError && (
-          <p role="alert" className="text-sm text-destructive">
-            {actionError}
-          </p>
-        )}
-      </Section>
+    <div className={cn("grid w-full gap-8", !proBudget && "mx-auto max-w-156")}>
+      {proBudget ? (
+        <ProPlan
+          budget={proBudget}
+          extra={extra}
+          seats={seats}
+          summary={summary}
+          usageHref={usageHref}
+          actions={actions}
+        >
+          {error}
+        </ProPlan>
+      ) : (
+        <Section
+          title={seats.isOwner ? "Your plan" : `Plan for ${seats.org.name}`}
+          description={summary}
+        >
+          <PlanCard
+            budget={budget}
+            extra={extra}
+            current={shown}
+            status={seats.status}
+            usageHref={usageHref}
+            actions={actions}
+          />
+          {error}
+        </Section>
+      )}
 
       {notice && (
         <NoticeBar
           notice={notice}
           actionable={notice.action === "upgrade" ? canUpgrade : isOwner}
-          disabled={checkoutLoading || portalLoading}
-          onAction={notice.action === "upgrade" ? handleUpgrade : handlePortal}
+          disabled={checkoutLoading || portalLoading || invoiceLoading}
+          onAction={noticeActions[notice.action ?? "portal"]}
         />
       )}
 
-      <SeatsSection seats={seats} />
+      <SeatsSection seats={seats} bill={!proBudget} />
     </div>
+  );
+}
+
+// A Pro owner's plan as one statement: what is charged each month, then the month's usage.
+function ProPlan({
+  budget,
+  extra,
+  seats,
+  summary,
+  usageHref,
+  actions,
+  children,
+}: {
+  budget: BudgetUsage;
+  extra: ExtraUsage | null;
+  seats: OrgSeats;
+  summary: string;
+  usageHref: string;
+  actions: React.ReactNode;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const [comparing, setComparing] = useState(false);
+
+  return (
+    <section className="grid grid-cols-1 gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold text-foreground">
+              {PLAN_CONFIGS.pro.label}
+            </h2>
+            {statusBadge(seats.status)}
+          </div>
+          <p className="mt-0.5 text-sm text-muted-foreground">{summary}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="cursor-pointer"
+            onClick={() => setComparing(true)}
+          >
+            Compare plans
+          </Button>
+          {actions}
+        </div>
+      </div>
+      <Statement budget={budget} extra={extra} seats={seats} />
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="text-sm text-muted-foreground">{alsoInPro()}</p>
+        <ViewUsage href={usageHref} />
+      </div>
+      {children}
+      <Dialog open={comparing} onOpenChange={setComparing}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Compare plans</DialogTitle>
+          </DialogHeader>
+          <div className="overflow-hidden rounded-2xl border border-border bg-card">
+            <PlanTable
+              current="pro"
+              status={seats.status}
+              ratesEur={extra?.firstMonth ? extra.ratesEur : null}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}
+
+// Each total closes the rows right above it: the subscription is charged apart from extra
+// usage, so the two are never added up. Prices past the included amounts and their cost show
+// only while extra usage is on or paused.
+function Statement({
+  budget,
+  extra,
+  seats,
+}: {
+  budget: BudgetUsage;
+  extra: ExtraUsage | null;
+  seats: OrgSeats;
+}): React.JSX.Element {
+  const priced = extra && extra.state !== "off" ? extra : null;
+  const closing = priced ? extraUsageRows(priced, budget.month) : [];
+  const charges: ExtraRow[] = seats.paid
+    ? [
+        {
+          label: "Pro plan",
+          note: `includes ${PRO_INCLUDED_DEVELOPER_SEATS} developer seats`,
+          amount: euros(UNIT_PRICE_EUR * 100),
+        },
+        ...(seats.extraSeats > 0
+          ? [
+              {
+                label: "Extra seats",
+                note: `${seats.extraSeats} × €${UNIT_PRICE_EUR}`,
+                amount: euros(seats.extraSeats * UNIT_PRICE_EUR * 100),
+              },
+            ]
+          : []),
+      ]
+    : [];
+  const eachMonth = euros((1 + seats.extraSeats) * UNIT_PRICE_EUR * 100);
+  const money = priced !== null || seats.paid;
+  const lines = (priced ? withStorageNote(METERED_ROWS) : METERED_ROWS).map(
+    (row) => {
+      const used = budget.counted[row.key];
+      const share = budget.shares[row.share];
+
+      return {
+        row: row,
+        used: (
+          <span className="tabular-nums">
+            {formatAmount(used, row.unit)}
+            <span className="text-muted-foreground">
+              {budget.caps
+                ? ` of ${formatAmount(budget.caps[row.share], row.unit)}`
+                : ", no limit"}
+            </span>
+          </span>
+        ),
+        bar: (
+          <SplitBar
+            share={share}
+            forecastShare={null}
+            total={used}
+            parts={[
+              {
+                key: row.key,
+                amount: used,
+                color:
+                  priced?.state === "on" && share >= 100
+                    ? "var(--color-info)"
+                    : "var(--color-foreground)",
+              },
+            ]}
+          />
+        ),
+        price: priced ? extraPrice(row.share, priced.ratesEur) : null,
+        cost: priced ? extraCost(row.share, priced) : null,
+        costs: priced !== null && priced.cents[row.share] > 0,
+      };
+    },
+  );
+  const span = priced ? 4 : 3;
+
+  return (
+    <div className="@container overflow-hidden rounded-2xl border border-border bg-card">
+      <div className="hidden @3xl:block">
+        <Table regionLabel="Statement" className="table-fixed">
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-57.5">
+                {monthName(budget.month)}
+              </TableHead>
+              <TableHead />
+              <TableHead className="w-37.5 text-right">Used</TableHead>
+              {priced && (
+                <TableHead className="w-37.5 text-right">
+                  Past included
+                </TableHead>
+              )}
+              {money && (
+                <TableHead className="w-32.5 text-right">Cost</TableHead>
+              )}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {charges.map((row) => (
+              <TableRow key={row.label}>
+                <TableCell>{row.label}</TableCell>
+                <TableCell colSpan={span - 1}>
+                  <span className="text-muted-foreground">{row.note}</span>
+                </TableCell>
+                <TableCell className="text-right">
+                  <span className="tabular-nums">{row.amount}</span>
+                </TableCell>
+              </TableRow>
+            ))}
+            {seats.paid && (
+              <TableRow>
+                <TableCell colSpan={span}>
+                  <TotalLabel label="Each month" />
+                </TableCell>
+                <TableCell className="text-right">
+                  <TotalAmount amount={eachMonth} />
+                </TableCell>
+              </TableRow>
+            )}
+            {lines.map(({ row, used, bar, price, cost, costs }) => (
+              <TableRow key={row.key}>
+                <TableCell>
+                  <ResourceLabel row={row} />
+                </TableCell>
+                <TableCell>{bar}</TableCell>
+                <TableCell className="text-right">{used}</TableCell>
+                {priced && (
+                  <TableCell className="text-right">
+                    <span className="tabular-nums text-muted-foreground">
+                      {price}
+                    </span>
+                  </TableCell>
+                )}
+                {money && (
+                  <TableCell className="text-right">
+                    <span
+                      className={cn(
+                        "tabular-nums",
+                        !costs && "text-muted-foreground",
+                      )}
+                    >
+                      {cost}
+                    </span>
+                  </TableCell>
+                )}
+              </TableRow>
+            ))}
+            {closing.map((row) => (
+              <TableRow key={row.label}>
+                <TableCell colSpan={span} className="whitespace-normal">
+                  <TotalLabel label={row.label} note={row.note} />
+                </TableCell>
+                <TableCell className="text-right">
+                  <TotalAmount amount={row.amount} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      <ul className="grid divide-y divide-border text-sm @3xl:hidden">
+        <li className="px-3 py-2 font-medium text-muted-foreground">
+          {monthName(budget.month)}
+        </li>
+        {charges.map((row) => (
+          <li
+            key={row.label}
+            className="flex items-start justify-between gap-4 px-3 py-2.5"
+          >
+            <span>
+              {row.label}
+              <span className="block text-muted-foreground">{row.note}</span>
+            </span>
+            <span className="tabular-nums">{row.amount}</span>
+          </li>
+        ))}
+        {seats.paid && (
+          <li className="flex items-baseline justify-between gap-4 px-3 py-2">
+            <TotalLabel label="Each month" />
+            <TotalAmount amount={eachMonth} />
+          </li>
+        )}
+        {lines.map(({ row, used, bar, price, cost, costs }) => (
+          <li key={row.key} className="grid gap-2 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-4">
+              <ResourceLabel row={row} />
+              {used}
+            </div>
+            {bar}
+            {priced && (
+              <div className="flex items-center justify-between gap-4 tabular-nums text-muted-foreground">
+                <span>Past included {price}</span>
+                <span className={cn(costs && "text-foreground")}>{cost}</span>
+              </div>
+            )}
+          </li>
+        ))}
+        {closing.map((row) => (
+          <li
+            key={row.label}
+            className="flex items-baseline justify-between gap-4 px-3 py-2"
+          >
+            <TotalLabel label={row.label} note={row.note} />
+            <TotalAmount amount={row.amount} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function TotalAmount({ amount }: { amount: string }): React.JSX.Element {
+  return (
+    <span className="my-1 inline-block text-base font-semibold tabular-nums">
+      {amount}
+    </span>
+  );
+}
+
+function TotalLabel({
+  label,
+  note,
+}: {
+  label: string;
+  note?: string;
+}): React.JSX.Element {
+  return (
+    <span className="my-1 block">
+      <span className="text-base font-semibold">{label}</span>
+      {note && (
+        <span className="block text-sm text-muted-foreground @3xl:inline">
+          <span className="hidden @3xl:inline"> · </span>
+          {note}
+        </span>
+      )}
+    </span>
   );
 }
 
 function PlanCard({
   budget,
+  extra,
   current,
   status,
   usageHref,
   actions,
 }: {
-  budget: BudgetUsage | null | undefined;
+  budget: BudgetUsage | null;
+  extra: ExtraUsage | null;
   current: PlanTier;
-  status: string | null | undefined;
+  status: string | null;
   usageHref: string;
   actions: React.ReactNode;
 }): React.JSX.Element | null {
-  // Wait for both, so the current plan is never marked on a guess.
-  if (budget === undefined || status === undefined) {
-    return <Skeleton className="h-164 rounded-2xl sm:h-88" />;
-  }
   if (budget?.enforced === false) return null;
 
   return (
     <div className="overflow-hidden rounded-2xl border border-border bg-card">
-      <PlanTable current={current} status={status ?? null} />
+      <PlanTable
+        current={current}
+        status={status}
+        ratesEur={extra?.firstMonth ? extra.ratesEur : null}
+      />
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-3 py-2.5">
-        <ClosestCap budget={budget} usageHref={usageHref} />
+        <ClosestCap
+          budget={budget}
+          usageHref={usageHref}
+          extraState={extra?.state ?? "off"}
+        />
         {actions}
       </div>
     </div>
   );
 }
 
+// `ratesEur` is null while extra usage is switched off: the table then looks as before.
 function PlanTable({
   current,
   status,
+  ratesEur,
 }: {
   current: PlanTier;
   status: string | null;
+  ratesEur: ExtraUsage["ratesEur"] | null;
 }): React.JSX.Element {
+  const rows = ratesEur ? withStorageNote(LIMIT_ROWS) : LIMIT_ROWS;
+
   return (
     <>
       <div className="hidden sm:block">
@@ -285,10 +673,13 @@ function PlanTable({
                   <PlanName plan={plan} current={current} status={status} />
                 </TableHead>
               ))}
+              {ratesEur && (
+                <TableHead className="text-right">Extra on Pro</TableHead>
+              )}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {LIMIT_ROWS.map((row) => (
+            {rows.map((row) => (
               <TableRow key={row.key}>
                 <TableCell>
                   <ResourceLabel row={row} />
@@ -298,6 +689,15 @@ function PlanTable({
                     <LimitValue row={row} plan={plan} current={current} />
                   </TableCell>
                 ))}
+                {ratesEur && (
+                  <TableCell className="text-right">
+                    {row.extra && (
+                      <span className="tabular-nums text-muted-foreground">
+                        {extraPrice(row.extra, ratesEur)}
+                      </span>
+                    )}
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </TableBody>
@@ -310,7 +710,7 @@ function PlanTable({
               <PlanName plan={plan} current={current} status={status} />
             </h3>
             <dl>
-              {LIMIT_ROWS.map((row) => (
+              {rows.map((row) => (
                 <div
                   key={row.key}
                   className="flex items-center justify-between gap-4 border-t border-border px-2 py-2"
@@ -320,6 +720,11 @@ function PlanTable({
                   </dt>
                   <dd>
                     <LimitValue row={row} plan={plan} current={current} />
+                    {ratesEur && row.extra && isMaxPlan(plan) && (
+                      <span className="tabular-nums text-muted-foreground">
+                        , then {extraPrice(row.extra, ratesEur)}
+                      </span>
+                    )}
                   </dd>
                 </div>
               ))}
@@ -339,18 +744,18 @@ function PlanActions({
   onUpgrade,
   onPortal,
 }: {
-  seats: OrgSeats | undefined;
+  seats: OrgSeats;
   showUpgrade: boolean;
   checkoutLoading: boolean;
   portalLoading: boolean;
   onUpgrade: () => Promise<void>;
   onPortal: () => Promise<void>;
 }): React.JSX.Element {
-  const owner = seats?.isOwner === true;
+  const owner = seats.isOwner;
 
   return (
     <div className="flex shrink-0 items-center gap-2">
-      {owner && seats?.billing && (
+      {owner && seats.billing && (
         <Button
           size="sm"
           variant="outline"
@@ -413,26 +818,30 @@ function AddSeatButton({ seats }: { seats: OrgSeats }): React.JSX.Element {
   );
 }
 
+// `bill` is off where the statement above already holds what is paid each month.
 function SeatsSection({
   seats,
+  bill,
 }: {
-  seats: OrgSeats | undefined;
+  seats: OrgSeats;
+  bill: boolean;
 }): React.JSX.Element | null {
-  const owner = seats?.enforced === true && seats.isOwner;
+  const owner = seats.enforced && seats.isOwner;
   const holders = useQuery(api.stripe.listSeatHolders, owner ? {} : "skip");
-  if (!seats?.enforced) return null;
+  if (!seats.enforced) return null;
   if (!seats.isOwner) return <YourSeat seats={seats} />;
+  // The list sets this section's height, so it and the bill below show once it is known.
+  if (holders === undefined) return null;
   const { billing, developers, extraSeats, paid } = seats;
   if (!billing && developers === 0) return null;
   const canAdd = paid && seats.seatsToAdd > 0;
-  const rows = holders ?? [];
 
   return (
     <>
       <Section title="Developer seats" description={seatsDescription(seats)}>
-        {(rows.length > 0 || canAdd) && (
+        {(holders.length > 0 || canAdd) && (
           <div className="overflow-hidden rounded-2xl border border-border bg-card">
-            {rows.length > 0 && (
+            {holders.length > 0 && (
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -441,7 +850,7 @@ function SeatsSection({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {rows.map((holder) => (
+                  {holders.map((holder) => (
                     <TableRow key={holder.id}>
                       <TableCell>{holder.name}</TableCell>
                       <TableCell>
@@ -462,7 +871,7 @@ function SeatsSection({
           </div>
         )}
       </Section>
-      {paid && <MonthlyBill extraSeats={extraSeats} />}
+      {bill && paid && <MonthlyBill extraSeats={extraSeats} />}
     </>
   );
 }
@@ -538,12 +947,15 @@ function MonthlyBill({
   );
 }
 
+// While extra usage is on, passing 100% stops nothing and is not shown as alarm.
 function ClosestCap({
   budget,
   usageHref,
+  extraState,
 }: {
   budget: BudgetUsage | null;
   usageHref: string;
+  extraState: ExtraUsage["state"];
 }): React.JSX.Element {
   const used = budget?.usedPercent;
 
@@ -553,23 +965,31 @@ function ClosestCap({
         <span
           className={cn(
             "text-sm tabular-nums",
-            BUDGET_LEVEL_TEXT[budget.level],
+            extraState === "on"
+              ? BUDGET_LEVEL_TEXT.ok
+              : BUDGET_LEVEL_TEXT[budget.level],
           )}
         >
-          {formatPercent(used)} used
+          {extraState === "off" ? formatPercent(used) : extraPercent(used)} used
         </span>
       )}
-      <Button
-        nativeButton={false}
-        render={<Link href={usageHref} />}
-        size="xs"
-        variant="ghost"
-        className="cursor-pointer"
-      >
-        View usage
-        <ArrowRight data-icon="inline-end" />
-      </Button>
+      <ViewUsage href={usageHref} />
     </div>
+  );
+}
+
+function ViewUsage({ href }: { href: string }): React.JSX.Element {
+  return (
+    <Button
+      nativeButton={false}
+      render={<Link href={href} />}
+      size="xs"
+      variant="ghost"
+      className="cursor-pointer"
+    >
+      View usage
+      <ArrowRight data-icon="inline-end" />
+    </Button>
   );
 }
 
@@ -618,6 +1038,11 @@ function NoticeBar({
       )}
     >
       <p className="text-sm text-foreground">{notice.text}</p>
+      {notice.detail && (
+        <span className="text-sm tabular-nums text-muted-foreground">
+          {notice.detail}
+        </span>
+      )}
       {notice.action && actionable && (
         <Button
           size="sm"
@@ -647,31 +1072,36 @@ function PlanName({
       <span className="font-normal text-muted-foreground">
         {PLAN_CONFIGS[plan].price}
       </span>
-      {plan === current && <PlanBadge status={status} />}
+      {plan === current &&
+        (statusBadge(status) ?? <Badge variant="secondary">Current</Badge>)}
     </span>
   );
 }
 
-function PlanBadge({ status }: { status: string | null }): React.JSX.Element {
+// The plan's own badge while it is a trial or waits on a payment; null once it simply runs.
+function statusBadge(status: string | null): React.JSX.Element | null {
   if (status === "trialing") return <Badge variant="info">Trial</Badge>;
   if (PAYMENT_DUE_STATUSES.has(status)) {
     return <Badge variant="destructive">Payment due</Badge>;
   }
 
-  return <Badge variant="secondary">Current</Badge>;
+  return null;
 }
 
 // Most urgent first. A payment due outranks checkoutReturned: the URL keeps
-// success=true after the subscription later fails.
+// success=true after the subscription later fails. `costInTable` is the Pro owner's
+// usage table, which already says what being over the included amounts costs.
 function pickNotice(
-  budget: BudgetUsage | null | undefined,
-  seats: OrgSeats | undefined,
+  budget: BudgetUsage | null,
+  seats: OrgSeats,
   canUpgrade: boolean,
   ownerOnly: string | null,
   plan: PlanTier,
   checkoutReturned: boolean,
+  extra: ExtraUsage | null,
+  costInTable: boolean,
 ): Notice | null {
-  const { status, billing } = seats ?? { status: null, billing: null };
+  const { status, billing } = seats;
   if (PAYMENT_DUE_STATUSES.has(status)) {
     return {
       tone: "destructive",
@@ -682,6 +1112,27 @@ function pickNotice(
   }
   if (checkoutReturned && plan === DEFAULT_PLAN) return ACTIVATING_NOTICE;
   if (!budget) return null;
+  const trial: Notice | null =
+    billing?.status === "trialing"
+      ? {
+          tone: "info",
+          text: `Pro trial ends ${formatDay(billing.currentPeriodEnd * 1000)}. Keep a card on file to stay on Pro.`,
+          action: "portal",
+          actionLabel: "Add card",
+        }
+      : null;
+  const overage = extra ? extraUsageNotice(extra, budget, seats) : null;
+  if (overage?.tone === "info" && costInTable) return trial;
+  if (overage) {
+    return {
+      tone: overage.tone,
+      text: overage.text,
+      ...(overage.detail ? { detail: overage.detail } : {}),
+      ...(overage.payInvoice
+        ? { action: "invoice", actionLabel: "Pay invoice" }
+        : {}),
+    };
+  }
   const reset = billingReset(budget.month);
   // Storage is a size: a new month does not free it, deleting files does.
   const storage = capsReached(
@@ -712,16 +1163,8 @@ function pickNotice(
       ...(canUpgrade ? { action: "upgrade", actionLabel: "Upgrade" } : {}),
     };
   }
-  if (billing?.status === "trialing") {
-    return {
-      tone: "info",
-      text: `Pro trial ends ${formatDay(billing.currentPeriodEnd * 1000)}. Keep a card on file to stay on Pro.`,
-      action: "portal",
-      actionLabel: "Add card",
-    };
-  }
 
-  return null;
+  return trial;
 }
 
 function storageNotice(
@@ -747,23 +1190,37 @@ function storageNotice(
   };
 }
 
-function ownerOnlyNote(seats: OrgSeats | undefined): string | null {
-  if (!seats || seats.isOwner) return null;
+function alsoInPro(): string {
+  const { runsPerMinute, maxScheduledJobs, maxOwnedOrgs } = PLAN_LIMITS.pro;
+  const jobs = Number.isFinite(maxScheduledJobs)
+    ? `${maxScheduledJobs.toLocaleString()} scheduled jobs`
+    : "no limit on scheduled jobs";
+
+  return `Also in Pro: ${runsPerMinute.toLocaleString()} runs per minute, ${jobs}, ${maxOwnedOrgs} organizations.`;
+}
+
+// A Pro plan's owner sees usage and cost in one table; everyone else the plan comparison.
+function enforcedProBudget(budget: BudgetUsage | null): BudgetUsage | null {
+  return budget?.enforced && isMaxPlan(budget.plan) ? budget : null;
+}
+
+function ownerOnlyNote(seats: OrgSeats): string | null {
+  if (seats.isOwner) return null;
 
   return `Only ${seats.ownerName}, the owner, can upgrade ${seats.org.name}. You are not charged.`;
 }
 
 function planDetail(
   budget: BudgetUsage | null,
-  seats: OrgSeats | undefined,
+  seats: OrgSeats,
   plan: PlanTier,
 ): string | null {
-  if (seats && !seats.isOwner) {
+  if (!seats.isOwner) {
     return `This organization runs on ${seats.ownerName}'s ${PLAN_CONFIGS[plan].label} plan. You are not charged.`;
   }
-  const billing = seats?.billing;
+  const billing = seats.billing;
   if (billing) {
-    if (!seats?.paid) return "On hold until Stripe has the payment.";
+    if (!seats.paid) return "On hold until Stripe has the payment.";
     const day = formatDay(billing.currentPeriodEnd * 1000);
     const when =
       billing.status === "trialing"
@@ -775,26 +1232,22 @@ function planDetail(
     return `${when} ${day}.`;
   }
   if (!budget) return null;
-  const reset = `Resets ${billingReset(budget.month)}.`;
-  if (!seats) return reset;
   const who = seats.members === 1 ? "Just you" : `${seats.members} members`;
 
-  return `${reset} ${who} in this organization.`;
+  return `Resets ${billingReset(budget.month)}. ${who} in this organization.`;
 }
 
-// Nothing until budget and seats are known, so the line never swaps under the reader.
 function planSummary(
-  budget: BudgetUsage | null | undefined,
-  seats: OrgSeats | undefined,
+  budget: BudgetUsage | null,
+  seats: OrgSeats,
   plan: PlanTier,
-): string | undefined {
-  if (budget === undefined || seats === undefined) return undefined;
+): string {
   if (budget?.enforced === false) {
     return "Your own install. Every feature, no limits.";
   }
   const note =
     (budget ? poolNote(budget) : null) ??
-    (seats?.isOwner && seats.billing
+    (seats.isOwner && seats.billing
       ? "Covers every organization you own."
       : null);
 
@@ -816,4 +1269,18 @@ function seatsDescription(seats: OrgSeats): string {
   const who = developers === 1 ? "developer" : "developers";
 
   return `${developers} ${who} kept from before seats counted. Upgrading charges ${perMonth(proQuantity(developers))} for all of them; no new invites until then.`;
+}
+
+// Storage's extra is priced on an average, which its help says only while extra usage is on.
+function withStorageNote<Row extends { key: string; help?: string }>(
+  rows: Row[],
+): Row[] {
+  return rows.map((row) =>
+    row.key === "storageGb"
+      ? {
+          ...row,
+          help: `${row.help} Extra is charged on the month's average size above the included amount.`,
+        }
+      : row,
+  );
 }

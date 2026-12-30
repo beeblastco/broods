@@ -6,6 +6,7 @@ import {
   DataTableHead,
   DataTableHeader,
 } from "@/app/components/DataTable";
+import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { EmptyState } from "@/app/components/EmptyState";
 import { LazyCreateProjectDialog } from "@/app/components/LazyCreateProjectDialog";
 import { ListTitle } from "@/app/components/ListTitle";
@@ -49,6 +50,9 @@ export default function ProjectsPage(): React.JSX.Element {
     applyProjectRename,
   );
   const [renameError, setRenameError] = useState<string | null>(null);
+  const removeProject = useMutation(api.project.remove);
+  const [deleting, setDeleting] = useState<Doc<"projects"> | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const shown = (projects ?? NO_PROJECTS).filter((project) =>
@@ -62,7 +66,9 @@ export default function ProjectsPage(): React.JSX.Element {
   if (projects === undefined) {
     return (
       <div className="flex h-full items-center justify-center">
-        <p className="text-sm text-muted-foreground">Loading projects…</p>
+        <p data-loading="" className="text-sm text-muted-foreground">
+          Loading projects…
+        </p>
       </div>
     );
   }
@@ -112,6 +118,7 @@ export default function ProjectsPage(): React.JSX.Element {
               <DataTableHead>Stages</DataTableHead>
               <DataTableHead>Runs, 24h</DataTableHead>
               <DataTableHead align="right">Updated</DataTableHead>
+              <DataTableHead align="right" />
             </tr>
           </DataTableHeader>
           <DataTableBody>
@@ -126,6 +133,7 @@ export default function ProjectsPage(): React.JSX.Element {
                 runsSince={runsSince}
                 updated={formatAge(project.updatedAt, now, true)}
                 canWrite={canWrite}
+                onDelete={() => setDeleting(project)}
                 onRename={async (name): Promise<void> => {
                   setRenameError(null);
                   try {
@@ -141,6 +149,25 @@ export default function ProjectsPage(): React.JSX.Element {
       )}
 
       <LazyCreateProjectDialog open={dialogOpen} onOpenChange={setDialogOpen} />
+      {deleting && (
+        <DeleteConfirmDialog
+          open
+          onOpenChange={(open) => !open && setDeleting(null)}
+          resourceName={deleting.name}
+          resourceType="project"
+          critical={true}
+          isDeleting={isDeleting}
+          onConfirm={async (): Promise<void> => {
+            setIsDeleting(true);
+            try {
+              await removeProject({ projectId: deleting._id });
+              setDeleting(null);
+            } finally {
+              setIsDeleting(false);
+            }
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -152,6 +179,7 @@ function LiveProjectRow({
   runsSince,
   updated,
   canWrite,
+  onDelete,
   onRename,
 }: {
   project: Doc<"projects">;
@@ -159,6 +187,7 @@ function LiveProjectRow({
   runsSince: number;
   updated: string;
   canWrite: boolean;
+  onDelete: () => void;
   onRename: (name: string) => Promise<unknown>;
 }): React.JSX.Element {
   const stages = useQuery(api.dashboardReads.stages, {
@@ -175,6 +204,7 @@ function LiveProjectRow({
       runsSince={runsSince}
       updated={updated}
       canWrite={canWrite}
+      onDelete={onDelete}
       onRename={onRename}
     />
   );

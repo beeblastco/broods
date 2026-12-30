@@ -20,12 +20,13 @@ def userConversationPrefixText : String := "bsu:"
 
 /-- `RESERVED_CONVERSATION_PREFIXES` in `apps/core/src/shared/runtime-keys.ts:53`. -/
 def reservedConversationPrefixes : List String :=
-  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "linear:", "slack:", "teams:",
-    "tg:", "twilio:", "discord:", "pancake:", "zalo:", "instagram:", "messenger:", "whatsapp:"]
+  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "gmail:", "linear:", "notion:", "slack:",
+    "teams:", "tg:", "twilio:", "discord:", "pancake:", "zalo:", "instagram:", "messenger:",
+    "whatsapp:"]
 
 /-- `RESERVED_EVENT_ID_PREFIXES` in `apps/core/src/shared/runtime-keys.ts:36`. -/
 def reservedEventIdPrefixes : List String :=
-  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "linear:", "slack:",
+  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "gmail:", "linear:", "notion:", "slack:",
     "slack-command:", "teams:", "tg:", "twilio:", "discord:", "pancake:", "subagent~", "zalo:",
     "instagram:", "messenger:", "whatsapp:"]
 
@@ -484,7 +485,10 @@ def adapterGuards : List AdapterGuard :=
   [ { name := "telegram", required := ["botToken", "webhookSecret"] },
     { name := "gchat", required := ["credentials"] },
     { name := "github", required := ["webhookSecret", "appId", "privateKey"] },
+    { name := "gmail", required := ["clientId", "clientSecret", "refreshToken", "mailbox",
+        "serviceAccountEmail", "subscription"] },
     { name := "linear", required := ["apiKey", "webhookSecret", "userName"] },
+    { name := "notion", required := ["token"] },
     { name := "slack", required := ["botToken", "signingSecret"] },
     { name := "discord", required := ["botToken", "publicKey"] },
     { name := "pancake", required := ["pageId", "pageAccessToken", "webhookSecret"] },
@@ -532,7 +536,9 @@ private def factoryTwins : List Spec.Twin :=
   [ factoryTwin "createTelegramChannelFromConfig" "telegram",
     factoryTwin "createGoogleChatChannelFromConfig" "gchat",
     factoryTwin "createGitHubChannelFromConfig" "github",
+    factoryTwin "createGmailChannelFromConfig" "gmail",
     factoryTwin "createLinearChannelFromConfig" "linear",
+    factoryTwin "createNotionChannelFromConfig" "notion",
     factoryTwin "createSlackChannelFromConfig" "slack",
     factoryTwin "createDiscordChannelFromConfig" "discord",
     factoryTwin "createPancakeChannelFromConfig" "pancake",
@@ -577,7 +583,7 @@ private def pathTwins : List Spec.Twin :=
         match Spec.Twin.arg args 0 with
         | .str path => fromExcept (parsePublicEndpointPath path)
         | _ => Spec.Twin.unsupported "path is not a string" },
-    { source := source ++ "#parseStatusPath"
+    { source := source ++ "#runIdFromPath"
       run := fun args =>
         match Spec.Twin.arg args 0 with
         | .str path =>
@@ -592,12 +598,15 @@ private def pathTwins : List Spec.Twin :=
             | _ => .ok ""
           match raw with
           | .error message => Spec.Twin.threw message
-          | .ok runId =>
-            if !isRunId runId then Spec.Twin.threw "Run id is not one this API issued"
-            else
-              Json.mkObj
-                [("accountId", field (Spec.Twin.arg args 1) "accountId"), ("runId", toJson runId)]
-        | _ => Spec.Twin.unsupported "path is not a string" } ]
+          | .ok runId => toJson runId
+        | _ => Spec.Twin.unsupported "path is not a string" },
+    { source := source ++ "#assertRunId"
+      run := fun args =>
+        match Spec.Twin.arg args 0 with
+        | .str runId =>
+          if isRunId runId then toJson runId
+          else Spec.Twin.threw "Run id is not one this API issued"
+        | _ => Spec.Twin.unsupported "run id is not a string" } ]
 
 private def authTwins : List Spec.Twin :=
   [ { source := source ++ "#deploymentMatchesPath"

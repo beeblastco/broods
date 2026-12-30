@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
   readHarnessStream,
 } from "../src/harness/sandbox/harness-shell-process.ts";
 import { SandboxOutputTooLargeError } from "../src/shared/errors.ts";
+import { harnessLookOutput, isHarnessLook } from "./helpers/harness-look.ts";
 
 const CHUNK_BYTES = 180 * 1024;
 const SLOW_KILL_MS = 1000;
@@ -70,6 +71,87 @@ describe("harness shell process", () => {
     expect(performance.now() - started).toBeLessThan(SLOW_KILL_MS / 2);
     expect(sandbox.killed).toBe(false);
   });
+
+  test.each([
+    { name: "gives the exit code", afterKill: "works", exitCode: 143 },
+    { name: "gives no error when the look after it fails", exitCode: 1 },
+  ])(
+    "a kill that a look saw halfway $name",
+    async ({ afterKill, exitCode }) => {
+      const sawHalfway = Promise.withResolvers<void>();
+      let state: "running" | "killing" | "killed" = "running";
+      let looks = 0;
+      const look = (command: string): string => {
+        looks += 1;
+        if (state === "killing") sawHalfway.resolve();
+        if (state === "killing") return harnessLookOutput(command, undefined);
+        if (state === "killed" && !afterKill) throw new Error("look lost");
+
+        return harnessLookOutput(command, {
+          // What the command printed while it handled the TERM.
+          stdout: Buffer.from(state === "killed" ? "bye" : ""),
+          stderr: new Uint8Array(),
+          exitCode: 143,
+          running: state === "running",
+        });
+      };
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (command) {
+            if (command.includes("kill -TERM")) {
+              state = "killing";
+              await sawHalfway.promise;
+              await Bun.sleep(20);
+              state = "killed";
+            }
+            const stdout = isHarnessLook(command) ? look(command) : "";
+
+            return { exitCode: 0, stdout: stdout, stderr: "" };
+          },
+        },
+        command: "sleep 60",
+        workingDirectory: "/",
+      });
+      const collected = process.collect();
+      await process.kill();
+
+      expect(await collected).toEqual({
+        exitCode: exitCode,
+        stdout: afterKill ? "bye" : "",
+        stderr: "",
+      });
+      const looksAtEnd = looks;
+      await Bun.sleep(100);
+      expect(looks).toBe(looksAtEnd);
+    },
+  );
+
+  // skip: core launches commands with setsid, which macOS does not have
+  test.skipIf(!Bun.which("setsid"))(
+    "sends a kill again after one that failed",
+    async () => {
+      let refuseNext = false;
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async (command) => {
+            if (refuseNext) {
+              refuseNext = false;
+              throw new Error("connection reset");
+            }
+
+            return bash.exec(command);
+          },
+        },
+        command: "exec sleep 60",
+        workingDirectory: "/",
+      });
+
+      refuseNext = true;
+      await expect(process.kill()).rejects.toThrow("connection reset");
+      await process.kill();
+      expect(await process.wait()).toEqual({ exitCode: 143 });
+    },
+  );
 
   test("waits for a slow kill past the output cap and throws the output error", async () => {
     const sandbox = slowKillSandbox(
@@ -299,6 +381,40 @@ describe("harness shell process", () => {
 
   // skip: needs `setsid`, which macOS lacks; CI runs it.
   test.skipIf(!Bun.which("setsid"))(
+    "removes the files of a command whose look failed, once the kill worked",
+    async () => {
+      for (const killWorks of [true, false]) {
+        let root = "";
+        const command = await HarnessShellProcess.start({
+          executor: {
+            exec: async function (script) {
+              root = /[^']*broods-harness-process-[^.]*/.exec(script)![0];
+              if (isHarnessLook(script)) throw new Error("look lost");
+              if (script.includes("kill -TERM") && !killWorks) {
+                throw new Error("kill lost");
+              }
+
+              return bash.exec(script);
+            },
+          },
+          command: "sleep 2",
+          workingDirectory: "/",
+        });
+
+        await expect(command.collect()).rejects.toThrow("look lost");
+        const left = (await bash.exec(`ls ${root}.*`)).stdout;
+        // The next kill needs the pid file of a command that may still run.
+        if (killWorks) expect(left).toBe("");
+        else expect(left).toContain(".pid");
+        await bash.exec(
+          `[ -f ${root}.pid ] && kill -KILL -"$(cat ${root}.pid)"; rm -f ${root}.*`,
+        );
+      }
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
     "a kill after the files are removed leaves none behind",
     async () => {
       let root = "";
@@ -317,6 +433,247 @@ describe("harness shell process", () => {
       await command.kill();
 
       expect((await bash.exec(`ls ${root}.*`)).stdout).toBe("");
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid")).each([
+    {
+      name: "the reply to the last look is cut",
+      command: "echo hello; echo oops >&2",
+      spoil: (_script: string, stdout: string): string =>
+        stdout.startsWith("done") ? stdout.slice(0, -6) : stdout,
+      break: "",
+    },
+    {
+      name: "the reply is cut halfway in a size",
+      command: "printf %100s . >&2; sleep 0.5; echo oops >&2",
+      spoil: (_script: string, stdout: string): string =>
+        stdout.startsWith("done")
+          ? stdout.split("\n", 3).join("\n").slice(0, -2)
+          : stdout,
+      break: "",
+    },
+    {
+      name: "the first bytes cannot be read",
+      command: "echo hello",
+      spoil: (_script: string, stdout: string): string => stdout,
+      break: "tail() { return 1; }",
+    },
+    {
+      name: "the rest of a large output cannot be read",
+      command: "seq 1 60000",
+      spoil: (script: string, stdout: string): string =>
+        isHarnessLook(script) ? stdout : stdout.replace(/\n.*/, "\n"),
+      break: "",
+    },
+    {
+      name: "the size of a large output is cut",
+      command: "seq 1 60000",
+      spoil: (script: string, stdout: string): string =>
+        isHarnessLook(script) ? stdout : stdout.slice(0, 4),
+      break: "",
+    },
+  ])("fails a command that ended well when $name", async (row) => {
+    const process = await HarnessShellProcess.start({
+      executor: {
+        exec: async function (script) {
+          const isRead = script.includes("tail -c");
+          const result = await bash.exec(
+            isRead ? `${row.break}\n${script}` : script,
+          );
+
+          return isRead
+            ? { ...result, stdout: row.spoil(script, result.stdout) }
+            : result;
+        },
+      },
+      command: row.command,
+      workingDirectory: "/",
+    });
+
+    await expect(process.collect()).rejects.toThrow(
+      "Sandbox sent only a part of a command's output",
+    );
+  });
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid")).each([
+    {
+      name: "its size cannot be read",
+      break: "wc() { return 1; }",
+      spoil: (stdout: string): string => stdout,
+      // The shell stopped there, so the state is all it printed.
+      message: /^running\n$/,
+    },
+    {
+      name: "the line of its size is missing",
+      break: "",
+      spoil: (stdout: string): string => stdout.replace(/\n\d+\n/, "\n"),
+      message: "Sandbox sent only a part of a command's output",
+    },
+  ])(
+    "never takes stderr for stdout of a running command when $name",
+    async (row) => {
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (script) {
+            if (!isHarnessLook(script)) return bash.exec(script);
+            const result = await bash.exec(`${row.break}\n${script}`);
+
+            return { ...result, stdout: row.spoil(result.stdout) };
+          },
+        },
+        command: "echo out; echo wrong >&2; sleep 5",
+        workingDirectory: "/",
+      });
+
+      await expect(process.collect()).rejects.toThrow(row.message);
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "leaves a stream that failed out of the later looks",
+    async () => {
+      const looks: string[] = [];
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (script) {
+            if (isHarnessLook(script)) looks.push(script);
+            else if (script.includes("tail -c")) throw new Error("read lost");
+
+            return bash.exec(script);
+          },
+        },
+        command: "seq 1 60000; sleep 0.5",
+        workingDirectory: "/",
+      });
+      await expect(readHarnessStream(process.stdout, "stdout")).rejects.toThrow(
+        "read lost",
+      );
+      looks.length = 0;
+
+      expect(await process.wait()).toEqual({ exitCode: 0 });
+      expect(looks.length).toBeGreaterThan(0);
+      expect(looks.join()).not.toMatch(/tail -c \+\d+ '[^']*\.stdout'/);
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "reads on when a reply was cut while the command still ran",
+    async () => {
+      let cut = 0;
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (script) {
+            const result = await bash.exec(script);
+            const hello = result.stdout.indexOf("aGVsbG8K");
+            if (cut > 0 || hello < 0 || !result.stdout.startsWith("running"))
+              return result;
+            cut += 1;
+
+            return { ...result, stdout: result.stdout.slice(0, hello + 4) };
+          },
+        },
+        command: "echo hello; sleep 0.5; echo end",
+        workingDirectory: "/",
+      });
+
+      expect((await process.collect()).stdout).toBe("hello\nend\n");
+      expect(cut).toBe(1);
+    },
+  );
+
+  test("looks at a quiet command with one request, less often until core writes to it, closes its stdin or kills it", async () => {
+    jest.useFakeTimers();
+    try {
+      const looks: number[] = [];
+      const silent = new Uint8Array();
+      let running = true;
+      const launch = HarnessShellProcess.start({
+        executor: {
+          exec: async function (command) {
+            const isLook = isHarnessLook(command);
+            if (isLook) looks.push(Date.now());
+            // A request takes time, so all three readers share the one on its way.
+            await new Promise((resolve) => setTimeout(resolve, 5));
+
+            return {
+              exitCode: 0,
+              stdout: isLook
+                ? harnessLookOutput(command, {
+                    stdout: silent,
+                    stderr: silent,
+                    exitCode: 0,
+                    running: running,
+                  })
+                : "",
+              stderr: "",
+            };
+          },
+        },
+        command: "cat",
+        workingDirectory: "/",
+        stdin: true,
+      });
+      jest.advanceTimersByTime(5);
+      const process = await launch;
+      const ended = process.wait();
+      const looksIn = async (ms: number): Promise<number> => {
+        const before = looks.length;
+        for (let passed = 0; passed < ms; passed += 5) {
+          jest.advanceTimersByTime(5);
+          for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+        }
+
+        return looks.length - before;
+      };
+
+      expect(await looksIn(250)).toBeLessThanOrEqual(10);
+      const writer = process.stdin!.getWriter();
+      for (const act of [
+        (): Promise<void> => writer.write(new Uint8Array(1)),
+        (): Promise<void> => writer.close(),
+        (): Promise<void> => process.kill(),
+      ]) {
+        await looksIn(9_750);
+        expect(await looksIn(1_000)).toBeLessThanOrEqual(4);
+        const acted = act();
+        expect(await looksIn(100)).toBeGreaterThanOrEqual(3);
+        await acted;
+      }
+
+      running = false;
+      await looksIn(300);
+      expect(await ended).toEqual({ exitCode: 0 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "hands on every byte once when a look began before the bytes a chunk read brought",
+    async () => {
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (command) {
+            const result = await bash.exec(command);
+            // So the stderr reader's look starts during the chunk read, and stdout joins it after.
+            await Bun.sleep(isHarnessLook(command) ? 200 : 60);
+
+            return result;
+          },
+        },
+        command: "seq 1 60000; sleep 0.5; echo end",
+        workingDirectory: "/",
+      });
+      const lines = Array.from({ length: 60_000 }, (_, index) => index + 1);
+      const { stdout } = await process.collect();
+
+      expect(stdout === `${lines.join("\n")}\nend\n`).toBe(true);
     },
   );
 
@@ -348,10 +705,17 @@ function slowKillSandbox(stdout: Uint8Array): {
 
         return { exitCode: 0, stdout: "", stderr: "" };
       }
-      if (command.includes("echo running")) {
+      if (isHarnessLook(command)) {
+        const process = {
+          stdout: stdout,
+          stderr: new Uint8Array(),
+          exitCode: 143,
+          running: !killed,
+        };
+
         return {
           exitCode: 0,
-          stdout: killed ? "done 143" : "running",
+          stdout: harnessLookOutput(command, process),
           stderr: "",
         };
       }

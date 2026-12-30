@@ -125,3 +125,19 @@ test("a verifying apply is live with no dashed nodes; out of sync is one bar wit
   await expect(bar.getByRole("button", { name: "Sync" })).toBeVisible();
   await page.screenshot({ path: "test-results/dock-apply/out-of-sync.png" });
 });
+
+test("a list in an answer keeps its markers inside the text column", async ({
+  page,
+}) => {
+  await openDock(page);
+  const answer = page.locator("aside").getByText("Which kind of agent");
+  const bullets = page.locator("aside ul");
+  const steps = page.locator("aside ol");
+
+  await expect(bullets).toHaveCSS("list-style-type", "disc");
+  await expect(steps).toHaveCSS("list-style-type", "decimal");
+  await expect(bullets).toHaveCSS("list-style-position", "outside");
+  const textLeft = (await answer.boundingBox())?.x ?? 0;
+  const itemLeft = (await bullets.locator("li").first().boundingBox())?.x ?? 0;
+  expect(itemLeft).toBeGreaterThan(textLeft + 12);
+});

@@ -54,6 +54,7 @@ const MAX_PENDING_WORKER_RUNS = 1000;
 function stubBudget(usedPercent: number, runsPerMinute: number): void {
   spyOn(getStorage().budgets, "get").mockResolvedValue({
     enforced: true,
+    extraUsage: "off",
     plan: "free",
     month: "2026-10",
     usedPercent: usedPercent,

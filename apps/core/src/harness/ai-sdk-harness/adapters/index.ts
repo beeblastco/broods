@@ -44,8 +44,8 @@ export type AiSdkHarnessSettings =
   | DeepAgentsHarnessSettings
   | OpenCodeHarnessSettings
   | PiHarnessSettings;
-// "checkpoint" is how a harness-v2 adapter parks; the other two are harness-v1 calls.
-export type AiSdkHarnessSessionParking = "checkpoint" | "detach" | "stop";
+// "checkpoint" is how a harness-v2 adapter parks; a harness-v1 one stops and saves on its machine.
+export type AiSdkHarnessSessionParking = "checkpoint" | "stop";
 
 /** An adapter with the agent settings only a harness-v2 one takes. */
 export interface ConfiguredHarness {
@@ -69,7 +69,7 @@ const HARNESS_SESSION_PARKING: Record<
 > = {
   "claude-code": "checkpoint",
   codex: "checkpoint",
-  deepagents: "detach",
+  deepagents: "stop",
   opencode: "stop",
   pi: "checkpoint",
 };

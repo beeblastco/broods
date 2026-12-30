@@ -39,6 +39,8 @@ export interface WorkdirHarnessDriverOptions {
   onUsage?: (usage: SandboxUsage) => void;
   ports?: ReadonlyArray<number>;
   shared?: boolean;
+  /** The harness runs behind a bridge, which a stopped session no longer looks at. */
+  bridge?: boolean;
 }
 
 interface WorkdirHarnessExecutor {
@@ -174,6 +176,7 @@ export class WorkdirHarnessDriver implements BroodsSandboxDriver {
       previewKey: workdirPreviewKey(this.#options.config),
       customHost:
         configString(this.#options.config.options?.workdirUrl) !== undefined,
+      bridge: this.#options.bridge === true,
       shared: this.#options.shared === true,
     });
   }
@@ -190,6 +193,7 @@ interface WorkdirHarnessSessionOptions {
   previewKey?: string;
   customHost: boolean;
   shared: boolean;
+  bridge: boolean;
 }
 
 class WorkdirHarnessSession implements BroodsSandboxDriverSession {
@@ -197,11 +201,13 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
   readonly #executor: WorkdirHarnessExecutor;
   readonly #reservationKey: string;
   readonly #shared: boolean;
+  readonly #bridge: boolean;
   readonly #defaultWorkingDirectory: string;
   readonly #env: Record<string, string>;
   readonly #previewKey: string | undefined;
   readonly #customHost: boolean;
   readonly #shell: HarnessShellExecutor;
+  #left = false;
 
   readonly id: string;
   readonly description: string;
@@ -212,6 +218,7 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
     this.#executor = options.executor;
     this.#reservationKey = options.reservationKey;
     this.#shared = options.shared;
+    this.#bridge = options.bridge;
     this.#defaultWorkingDirectory = options.defaultWorkingDirectory;
     this.#env = options.env;
     this.#previewKey = options.previewKey;
@@ -221,6 +228,8 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
     this.ports = [...options.ports];
     this.#shell = {
       exec: async (command, shellOptions) => {
+        // A look at a bridge left waiting for an approval would keep its machine awake.
+        if (this.#left) throw new Error("The harness session is stopped");
         shellOptions?.abortSignal?.throwIfAborted();
         const result = await this.#sandbox.exec(
           command,
@@ -346,6 +355,7 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
 
   // A shared machine idles down on its own; other conversations may still be running on it.
   async stop(): Promise<void> {
+    this.#left = this.#bridge;
     if (this.#shared) return;
     if (!this.#executor.suspend) {
       throw new Error("Workdir Harness reservation cannot be suspended");

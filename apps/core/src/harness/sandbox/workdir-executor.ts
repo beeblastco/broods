@@ -13,7 +13,9 @@ import { waitUntil } from "../../shared/in-flight.ts";
 import { logWarn } from "../../shared/log.ts";
 import { stripTrailingSlashes } from "../../shared/paths.ts";
 import {
+  positiveNumber,
   type SandboxRunMetadata,
+  type SandboxSpecs,
   workdirResources,
 } from "../../shared/sandbox-sizes.ts";
 import {
@@ -68,8 +70,8 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   assertSnapshotBootable,
-  configuredSandboxSpecs,
   configString,
   isSandboxGoneError,
   mergeSandboxEnv,
@@ -106,6 +108,12 @@ type WorkdirHttpRequest = (
   path: string,
   body?: unknown,
 ) => Promise<unknown>;
+
+interface WorkdirRecord {
+  error?: unknown;
+  /** `cpu` is a label: "0.5 shared vCPU". */
+  resources?: { cpu?: string; disk_gb?: unknown; memory_mb?: unknown };
+}
 
 interface WorkdirPtyToken {
   token: string;
@@ -175,7 +183,14 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "no reserved workdir sandbox for this Harness session",
       );
     }
-    const sandbox = await this.#reconnect(externalId);
+    let sandbox: Sandbox;
+    try {
+      sandbox = await this.#reconnect(externalId);
+    } catch (error) {
+      // The caller starts a new conversation on this class, so the host must confirm it first.
+      await this.#retireGone(request.reservationKey, externalId, error);
+      throw new SandboxGoneError(toErrorMessage(error), { cause: error });
+    }
     await this.#runLifecycle(sandbox, this.#workDir(request.reservationKey));
     await saveSandboxInstance(
       "sandbox",
@@ -190,6 +205,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       reservationKey: request.reservationKey,
       externalId: externalId,
       metadata: request.metadata,
+      options: { specs: workdirSpecs(sandbox) },
     });
     request.abortSignal?.throwIfAborted();
 
@@ -213,7 +229,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           "sandbox",
           sandbox.id,
           request.metadata,
-          () => configuredSandboxSpecs(this.#config),
+          () => workdirSpecs(sandbox),
         );
 
     try {
@@ -346,13 +362,13 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 
   async readJob(request: SandboxJobReadRequest): Promise<SandboxJobRead> {
-    const sandbox = await this.#client.sandboxes
-      .get(request.externalId)
-      .catch((error: unknown): never => {
-        throw error instanceof SandboxError && error.status === 404
+    const sandbox = await this.#lookUp(request.externalId).catch(
+      (error: unknown): never => {
+        throw hostAnswersGone(error)
           ? new SandboxGoneError(toErrorMessage(error))
           : error;
-      });
+      },
+    );
     const state = mapWorkdirState(sandbox.state);
     if (state === "error" || state === "terminating") {
       throw new SandboxGoneError(
@@ -429,7 +445,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const externalId = await this.#reservedId(request);
     if (!externalId) return null;
     try {
-      const sandbox = await this.#client.sandboxes.get(externalId);
+      const sandbox = await this.#lookUp(externalId);
       const state = mapWorkdirState(sandbox.state);
 
       return {
@@ -439,7 +455,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           state === "error" ? workdirRecordError(sandbox) : undefined,
       };
     } catch (err) {
-      if (isSandboxGoneError(err))
+      if (hostAnswersGone(err))
         return { externalId: externalId, state: "terminating" };
       throw err;
     }
@@ -453,12 +469,9 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       (await getSandboxExternalId("sandbox", key));
     if (!externalId) return;
     try {
-      const sandbox = await this.#client.sandboxes.get(externalId);
-      // workdir keeps the record of a deleted sandbox and refuses a second delete.
-      if (mapWorkdirState(sandbox.state) !== "terminating")
-        await sandbox.delete();
+      await this.#deleteFromHost(await this.#lookUp(externalId));
     } catch (err) {
-      if (!isSandboxGoneError(err)) throw err;
+      if (!hostAnswersGone(err)) throw err;
     }
     await deleteSandboxInstance(
       "sandbox",
@@ -561,9 +574,13 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const options = this.#options();
     const mounts = this.#s3Mounts(request);
 
-    const startup: Record<string, unknown> = {};
     const network = workdirNetwork(this.#config.network);
-    if (network) startup.network = network;
+    // The host mounts from inside the sandbox and goes on without the mount when that fails.
+    if (mounts && network.egress === "none")
+      throw new ClientError(
+        "This sandbox has no internet, so it cannot reach its workspace's bucket: set network.mode to allow-all, or to restricted with the bucket's host in allowDomains",
+      );
+    const startup: Record<string, unknown> = { network: network };
     if (mounts) startup.secrets = s3SecretNames(options);
 
     const image = configString(this.#config.snapshot);
@@ -590,7 +607,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             ),
           }
         : {}),
-      ...(Object.keys(startup).length > 0 ? { startup: startup } : {}),
+      startup: startup,
     };
   }
 
@@ -647,6 +664,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         reserved.claimedAt,
       );
     if (expired) {
+      assertNamesWorkspace(request, ns);
       // Not caught: a failed delete would leak the old sandbox once the new one claims the key.
       await this.release({
         reservationKey: ns,
@@ -670,19 +688,30 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           reservationKey: ns,
           externalId: externalId,
           metadata: "metadata" in request ? request.metadata : undefined,
+          options: { specs: workdirSpecs(sandbox) },
         });
 
         return { sandbox: sandbox, isFirstCreate: false };
       } catch (error) {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
         if (!isSandboxGoneError(error)) throw error;
-        await this.release({
-          reservationKey: ns,
-          expectedExternalId: externalId,
-        });
+        assertNamesWorkspace(request, ns);
+        await this.#retireGone(ns, externalId, error);
       }
+    } else {
+      assertNamesWorkspace(request, ns);
     }
     const created = await this.#create(this.#createOptions(request, true));
+    const mirrorCreated = (): void => {
+      void queueMirrorUpsert({
+        controlPlane: this.#config.controlPlane,
+        provider: "sandbox",
+        reservationKey: ns,
+        externalId: created.id,
+        metadata: "metadata" in request ? request.metadata : undefined,
+        options: { specs: workdirSpecs(created) },
+      });
+    };
     try {
       if (
         await claimSandboxInstance(
@@ -693,37 +722,40 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           this.#config.controlPlane?.releaseAfterIdleSeconds,
         )
       ) {
-        void queueMirrorUpsert({
-          controlPlane: this.#config.controlPlane,
-          provider: "sandbox",
-          reservationKey: ns,
-          externalId: created.id,
-          metadata: "metadata" in request ? request.metadata : undefined,
-          options: { specs: configuredSandboxSpecs(this.#config) },
-        });
+        mirrorCreated();
 
         return { sandbox: created, isFirstCreate: true };
       }
     } catch (error) {
-      // The claim may have committed even though it rejected.
-      await Promise.allSettled([
-        created.delete(),
-        deleteSandboxInstance(
-          "sandbox",
-          ns,
-          this.#config.controlPlane?.accountId,
-          created.id,
-        ),
-      ]);
+      // The claim may have committed despite the rejection. Its record goes only after the sandbox.
+      await this.#deleteFromHost(created)
+        .then(
+          () =>
+            deleteSandboxInstance(
+              "sandbox",
+              ns,
+              this.#config.controlPlane?.accountId,
+              created.id,
+            ),
+          (failure: unknown): void => {
+            logWarn("workdir sandbox cleanup failed", {
+              sandboxId: created.id,
+              error: toErrorMessage(failure),
+            });
+            // Its owner needs the row to stop it. Convex refuses one that has no reservation.
+            mirrorCreated();
+          },
+        )
+        .catch(() => {});
       throw error;
     }
-    const winner = await getSandboxExternalId("sandbox", ns);
-    await created.delete().catch((error: unknown): void => {
+    await this.#deleteFromHost(created).catch((error: unknown): void => {
       logWarn("workdir sandbox delete failed", {
         sandboxId: created.id,
         error: toErrorMessage(error),
       });
     });
+    const winner = await getSandboxExternalId("sandbox", ns);
     if (!winner)
       throw new Error("failed to reserve workdir sandbox (lost create race)");
 
@@ -733,19 +765,76 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     };
   }
 
-  async #reconnect(externalId: string): Promise<Sandbox> {
+  /** Drops a stored sandbox the host itself calls gone; otherwise throws and keeps it. */
+  async #retireGone(
+    key: string,
+    externalId: string,
+    cause: unknown,
+  ): Promise<void> {
+    if (!isSandboxGoneError(cause)) throw cause;
+    // `cause` can be a SandboxGoneError, which callers take as confirmed.
+    const unconfirmed = new Error(
+      `workdir did not confirm that sandbox ${externalId} is gone (${toErrorMessage(cause)}), so it is kept; try again`,
+      { cause: cause },
+    );
+    let sandbox: Sandbox | undefined;
+    try {
+      sandbox = await this.#lookUp(externalId);
+    } catch (error) {
+      if (!hostAnswersGone(error)) throw unconfirmed;
+    }
+    if (sandbox) {
+      const state = mapWorkdirState(sandbox.state);
+      if (state !== "error" && state !== "terminating") throw unconfirmed;
+      await this.#deleteFromHost(sandbox);
+    }
+    await deleteSandboxInstance(
+      "sandbox",
+      key,
+      this.#config.controlPlane?.accountId,
+      externalId,
+    ).catch(() => {});
+  }
+
+  async #deleteFromHost(sandbox: Sandbox): Promise<void> {
+    // workdir keeps the record of a deleted sandbox.
+    if (mapWorkdirState(sandbox.state) === "terminating") return;
+    try {
+      await this.#withinReconnectBudget(sandbox.id, () => sandbox.delete());
+    } catch (error) {
+      // Also for one the host calls failed: a pause that went wrong can leave it running.
+      if (!hostAnswersGone(error)) throw error;
+    }
+  }
+
+  #lookUp(externalId: string): Promise<Sandbox> {
+    return this.#withinReconnectBudget(externalId, () =>
+      this.#client.sandboxes.get(externalId),
+    );
+  }
+
+  #reconnect(externalId: string): Promise<Sandbox> {
+    return this.#withinReconnectBudget(externalId, () =>
+      this.#reconnectStored(externalId),
+    );
+  }
+
+  async #withinReconnectBudget<Result>(
+    externalId: string,
+    call: () => Promise<Result>,
+  ): Promise<Result> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<never>((_resolve, reject): void => {
       timer = setTimeout((): void => {
         reject(
           new Error(
-            `workdir host did not answer a reconnect to sandbox ${externalId} within ${RECONNECT_BUDGET_MS / 1000}s; it may still be resuming, try again`,
+            `workdir host did not answer for sandbox ${externalId} within ${RECONNECT_BUDGET_MS / 1000}s; it may still be busy, try again`,
           ),
         );
       }, RECONNECT_BUDGET_MS);
     });
     try {
-      return await Promise.race([this.#reconnectStored(externalId), expired]);
+      return await Promise.race([call(), expired]);
     } finally {
       clearTimeout(timer);
     }
@@ -896,6 +985,15 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 }
 
+// Workdir's own answer for a sandbox it does not have. A proxy's 404 lacks the code.
+function hostAnswersGone(error: unknown): boolean {
+  return (
+    error instanceof SandboxError &&
+    error.status === 404 &&
+    error.code === "not_found"
+  );
+}
+
 function workdirConnection(config: SandboxExecutorConfig): {
   baseUrl: string;
   apiKey: string;
@@ -1002,9 +1100,9 @@ function workdirClient(config: SandboxExecutorConfig): Client {
 }
 
 function workdirNetwork(
-  network: SandboxNetworkConfig | undefined,
-): Record<string, unknown> | undefined {
-  if (!network) return undefined;
+  config: SandboxNetworkConfig | undefined,
+): Record<string, unknown> {
+  const network = config ?? { mode: "deny-all" as const };
   if (network.mode === "allow-all") return { egress: "default" };
   if (network.mode === "deny-all") return { egress: "none" };
   const allow = [
@@ -1069,11 +1167,30 @@ function clockScript(): string {
   return `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`;
 }
 
-// The SDK types `data` private, and a failed sandbox's `error` in it has no getter.
-function workdirRecordError(sandbox: Sandbox): string | undefined {
-  const record = sandbox as unknown as { data?: { error?: unknown } };
+// The SDK types `data` private and has no getter for these fields of it.
+function workdirRecord(sandbox: Sandbox): WorkdirRecord {
+  const { data } = sandbox as unknown as { data?: WorkdirRecord };
 
-  return configString(record.data?.error);
+  return data ?? {};
+}
+
+function workdirRecordError(sandbox: Sandbox): string | undefined {
+  return configString(workdirRecord(sandbox).error);
+}
+
+// The size the host really gave: without one in the config, it takes the host's default.
+function workdirSpecs(sandbox: Sandbox): SandboxSpecs | undefined {
+  const { cpu, disk_gb, memory_mb } = workdirRecord(sandbox).resources ?? {};
+  const vcpu = positiveNumber(Number.parseFloat(cpu ?? ""));
+  const memoryMb = positiveNumber(memory_mb);
+  const storageGb = positiveNumber(disk_gb);
+  if (vcpu === undefined || memoryMb === undefined) return undefined;
+
+  return {
+    vcpu: vcpu,
+    memoryMb: memoryMb,
+    ...(storageGb === undefined ? {} : { storageGb: storageGb }),
+  };
 }
 
 function s3SecretNames(options: Record<string, unknown>): string[] {

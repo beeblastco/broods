@@ -30,7 +30,8 @@ import {
   traceSteps,
   type TraceStep,
 } from "./observability-read.ts";
-import type { Cron, CronRun, Skill } from "./types.ts";
+import { assertStageTicketScope, type RunSession } from "./agent-runs.ts";
+import type { Cron, CronRun, Dream, Skill } from "./types.ts";
 import type {
   Connection,
   ConnectionCode,
@@ -44,6 +45,7 @@ export { BroodsApiError };
 // Copy of `DEFAULT_CORE_BASE_URL`: importing client.ts would pull in Node-only code.
 const DEFAULT_ACCOUNT_BASE_URL = "https://gateway.broods.app";
 const ACCOUNT_ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+const LOGIN_TOKEN_PREFIX = "bcli_";
 
 /** Objects merge key by key, `null` deletes a key, arrays and scalars replace. */
 export type ConfigPatch<T> = T extends readonly unknown[]
@@ -153,6 +155,18 @@ export interface AccountSandbox {
   createdAt: string;
   updatedAt: string;
   [key: string]: unknown;
+}
+
+export interface SandboxInstance {
+  instanceId: string;
+  name: string;
+  provider: string;
+  status: "running" | "suspending" | "suspended" | "terminating" | "error";
+  createdAt: number;
+  lastUsedAt: number;
+  ephemeral: boolean;
+  sandboxId?: string;
+  reservationKey?: string;
 }
 
 export interface AccountPolicy {
@@ -490,8 +504,9 @@ export interface ResourceUsageOptions {
 
 /**
  * What this month costs so far and at its daily pace to the month's end. Broods charges a
- * flat plan; usage past a cap stops runs and is never billed. Model tokens are billed by the
- * provider and estimated here at public rates; models with no public rate are left out.
+ * flat plan. Past a cap, Hobby stops runs and is never billed; Pro keeps running and pays for
+ * the extra while `extraUsage.state` is `on`. Model tokens are billed by the provider and
+ * estimated here at public rates; models with no public rate are left out.
  */
 export interface StageBill {
   /** The current UTC month, like 2026-12. */
@@ -506,6 +521,17 @@ export interface StageBill {
     forecastUsd: number;
     unpricedModels: string[];
   };
+  /**
+   * Use past the caps. `on` keeps running, and is billed where a limit's `extraRateEur` is
+   * set; `paused` stops at the caps until a failed payment for extra usage is paid; `off`
+   * stops at the caps. This and a limit's two `extra` fields are absent on an older backend.
+   */
+  extraUsage?: {
+    state: "off" | "on" | "paused";
+    /** This month's extra usage, with what `billedEur` already invoiced. */
+    soFarEur: number;
+    billedEur: number;
+  };
   /** The plan's caps, shared by the stage's organization; storage has no forecast. */
   limits: Array<{
     resource: "sandboxHours" | "hostedMcpHours" | "storageGb" | "egressGb";
@@ -514,6 +540,10 @@ export interface StageBill {
     forecast: number | null;
     /** The UTC day the cap is reached at this pace, when that is within the month. */
     runsOut: string | null;
+    /** This month's extra usage of the resource so far. */
+    extraEur?: number;
+    /** Price of one hour or GB past the cap; null while extra usage is not charged. */
+    extraRateEur?: number | null;
   }>;
 }
 
@@ -736,6 +766,30 @@ export class BroodsAccountClient {
       ...(result.nextTo !== undefined ? { nextTo: result.nextTo } : {}),
       ...(error ? { incomplete: error } : {}),
     };
+  }
+
+  /**
+   * How `new BroodsClient(...)` reaches this stage's runs. Core takes no login on its run routes,
+   * so a login opens a ticket for the stage; any other credential is used as it is.
+   */
+  async openRunSession(scope: StageScope): Promise<RunSession> {
+    const reach = { baseUrl: this.baseUrl, fetch: this.fetchImpl };
+    if (!this.bearerToken.startsWith(LOGIN_TOKEN_PREFIX)) {
+      assertStageTicketScope(this.bearerToken, scope);
+
+      return { ...reach, apiKey: this.bearerToken };
+    }
+    const session = await this.request<{ token: string }>(
+      "POST",
+      "/v1/account/stage-session",
+      { project: scope.project, stage: scope.stage },
+    );
+    if (!session)
+      throw new Error(
+        `Project ${scope.project} (stage ${scope.stage}) was not found, or has nothing deployed.`,
+      );
+
+    return { ...reach, apiKey: session.token };
   }
 
   /** Newest first and without the hash chain; says how much of the ledger it looked at. */
@@ -1135,6 +1189,34 @@ export class BroodsAccountClient {
     return result?.runs ?? [];
   }
 
+  /** An agent's last 30 dreams, newest first. */
+  async listDreams(agentId: string): Promise<Dream[]> {
+    const path = `/v1/agents/${encodeURIComponent(agentId)}/dreams`;
+    const result = await this.request<{ dreams: Dream[] }>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "Agent not found");
+
+    return result.dreams;
+  }
+
+  /** Dream now instead of tonight. False when no chat is new or a dream is already running. */
+  async startDream(agentId: string): Promise<boolean> {
+    const path = `/v1/agents/${encodeURIComponent(agentId)}/dreams`;
+    const result = await this.request<{ started: boolean }>("POST", path, {});
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "Agent not found");
+
+    return result.started;
+  }
+
+  /** Put the memory back as it was before a dream. Files changed since then stay as they are. */
+  async undoDream(agentId: string, dreamId: string): Promise<void> {
+    const path = `/v1/agents/${encodeURIComponent(agentId)}/dreams/${encodeURIComponent(dreamId)}/undo`;
+    const result = await this.request<{ undone: boolean }>("POST", path, {});
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "Dream not found");
+  }
+
   async listWorkspaces(): Promise<AccountWorkspace[]> {
     const result = await this.request<{ workspaces: AccountWorkspace[] }>(
       "GET",
@@ -1294,6 +1376,25 @@ export class BroodsAccountClient {
     );
 
     return result?.deleted ?? 0;
+  }
+
+  async listSandboxInstances(scope: StageScope): Promise<SandboxInstance[]> {
+    const path = `/v1/sandboxes${stageScopeQuery(scope)}&view=instances`;
+    const result = await this.request<{ instances: SandboxInstance[] }>(
+      "GET",
+      path,
+    );
+    if (!result)
+      throw new BroodsAccountApiError(
+        "GET",
+        path,
+        404,
+        "Project or stage not found",
+      );
+    if (!result.instances)
+      throw new Error("This server does not support listing sandbox instances");
+
+    return result.instances;
   }
 
   async listSandboxes(): Promise<AccountSandbox[]> {
@@ -1617,7 +1718,7 @@ export class BroodsAccountClient {
     return result?.deleted ?? false;
   }
 
-  /** Roles need the account key: a session cannot list, mint, or edit them. */
+  /** Roles need the account key or an owner or admin's login, never a role session. */
   async listRoles(): Promise<AccountRole[]> {
     const result = await this.request<{ roles: AccountRole[] }>(
       "GET",

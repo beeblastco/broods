@@ -334,7 +334,8 @@ private def sandboxAuditActor (call : Json) : Prog Json := do
   if field auth "kind" == .str "role" then
     return obj [("source", .str "service"), ("id", field (field auth "role") "roleId")]
   if field auth "kind" != .str "account" || !truth (field auth "viaServiceToken") then
-    return obj [("source", .str "service")]
+    let person := if field auth "kind" == .str "account" then field auth "signedInUserId" else Json.null
+    return obj ([("source", .str "service")] ++ if truth person then [("id", person)] else [])
   let schema := obj [("$opaque", .str "ZodMiniRecord"), ("$fields", obj [("type", .str "record")])]
   let v ← Prog.effect "parseOr" [schema, Twin.callArg call 1]
   if !truth v then return obj [("source", .str "unknown")]
@@ -724,7 +725,8 @@ private def routers : List Json :=
      rule "/v1/audit(?:/verify)?" ["GET"], rule "/v1/usage" ["GET"],
      rule "/v1/audit/sink" ["GET", "PUT", "DELETE"],
      rule s!"/v1/(?:skills|mcp|hooks|workspaces|sandboxes|machines|policies|roles|channels|crons)(?:/{segment})?",
-     rule s!"/v1/workspaces/{segment}/files", rule s!"/v1/crons/{segment}/runs"],
+     rule s!"/v1/workspaces/{segment}/files", rule s!"/v1/crons/{segment}/runs",
+     rule s!"/v1/agents/{segment}/dreams", rule s!"/v1/agents/{segment}/dreams/{segment}/undo"],
    router "secret-webhooks" "core" "none"
     [rule s!"/v1/webhooks/{segment}(?:/dev/{segment})?/pancake",
      rule "/v1/webhooks/.*[^/]" ["GET"]] true,
@@ -948,6 +950,31 @@ private def accountRoutes (request auth : Json) (method rawPath : String) : Prog
   | _ => pure ()
   Prog.effect "errorResponse" [toJson (404 : Nat), .str "Not found"]
 
+/-- `loginSandboxAuth`: a `bcli_` login below admin, for another action, or past a log read is refused. -/
+private def loginSandboxAuth (call : Json) : Prog Json := do
+  let action := text (Twin.callArg call 1)
+  let _ ← Prog.effect "getStorage"
+  let hash ← Prog.effect "hashAccountSecret" [Twin.callArg call 0]
+  let login ← Prog.effect "getStorage().accounts.getByLogin" [hash]
+  if !truth login then return .null
+  if !truth (field login "admin") then
+    return ← Prog.effect "errorResponse" [toJson (403 : Nat),
+      .str "Only an org owner or admin can act on a sandbox with a broods login."]
+  if !["resume", "snapshot", "suspend", "terminate"].contains action then
+    return ← Prog.effect "errorResponse" [toJson (403 : Nat), .str ("A broods login cannot use " ++ action ++
+      " on a sandbox. Use the dashboard, the account key, or a role session with sandboxes:write.")]
+  if truth (field login "readOnly") then
+    return ← Prog.effect "errorResponse" [toJson (403 : Nat),
+      .str "This conversation read logs, so it is read-only. Propose the change for the user to apply. Reloading the page starts a new conversation.",
+      obj [("code", .str "read_only_after_logs")]]
+  return obj [("kind", .str "account"), ("account", field login "account"), ("signedInUserId", field login "authId")]
+
+private def lifecycleAction (path : String) : Option String :=
+  match path.splitOn "/" with
+  | ["", "v1", "sandboxes", id, action] =>
+    if !id.isEmpty && lifecycleActions.contains action then some action else none
+  | _ => none
+
 private def handleAccountRequest (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let method := text (field request "method")
@@ -955,7 +982,13 @@ private def handleAccountRequest (call : Json) : Prog Json := do
   let path := text rawPath
   Prog.catchFail (do
     let selfDelete := method == "DELETE" && path == "/v1/account"
-    let auth ← Prog.effect "resolveBearerAuth" [field request "headers", obj [("allowDisabledAccountSecret", .bool selfDelete)]]
+    let token ← Prog.effect "extractBearerToken" [field (field request "headers") "authorization"]
+    let bearer := Prog.effect "resolveBearerAuth" [field request "headers", obj [("allowDisabledAccountSecret", .bool selfDelete)]]
+    let auth ← match lifecycleAction path, token with
+      | some action, .str value =>
+        if value.startsWith "bcli_" then Prog.effect "loginSandboxAuth" [token, .str action] else bearer
+      | _, _ => bearer
+    if (prop auth "$response").isSome then return auth
     if !truth auth then
       return ← Prog.effect "errorResponse" [toJson (401 : Nat), .str "Unauthorized"]
     if selfDelete then
@@ -983,9 +1016,10 @@ private def executorHas (executor : Json) (method : String) : Bool :=
 
 /-- `auditedSandboxCall`, the callback it enters, and the executor call made inside that callback. -/
 private def callThrough (context : Json) (label : String) (argument : Json)
-    (more : List Json := []) : Prog Json := do
+    (more : List Json := []) (first : Prog Bool := pure true) : Prog Json := do
   let _ ← Prog.drain (fun _ _ => pure ()) 1
-  let _ ← Prog.attempt label (argument :: more)
+  if ← first then
+    let _ ← Prog.attempt label (argument :: more)
   let outer ← Prog.attempt "auditedSandboxCall" [context, obj [("$fn", .str "")]]
   match outer with
   | .ok value => return value
@@ -1101,6 +1135,10 @@ private def execSandbox (call : Json) : Prog Json := do
   let key := field context "reservationKey"
   let result ← callThrough context "context.executor.run"
     (obj [("code", .str code), ("reservationKey", key), ("timeoutSeconds", timeoutSeconds), ("outputLimitBytes", outputLimit)])
+    (first := do
+      if field config "persistent" != .bool true then
+        if let .threw _ _ ← Prog.attempt "assertNamesWorkspace" [field context "ref", key] then return false
+      return true)
   let _ ← Prog.effect "queueMirrorStatus" [context, .str "running"]
   let truncated := Json.bool (field result "truncated" == .bool true)
   auditThen context (if truth (field result "ok") then "ok" else "error")
@@ -1368,6 +1406,7 @@ def twins : List Spec.Twin :=
    Twin.traced (handler ++ "execSandbox") execSandbox,
    Twin.traced (handler ++ "openSandboxTerminal") openSandboxTerminal,
    Twin.traced (handler ++ "handleAccountRequest") handleAccountRequest,
+   Twin.traced (handler ++ "loginSandboxAuth") loginSandboxAuth,
    Twin.traced (handler ++ "handleSandboxLifecycleRoute") handleSandboxLifecycleRoute,
    Twin.traced (cleanup ++ "deleteConvexRuntimeRows") deleteConvexRuntimeRows,
    plain "apps/gateway/src/routes.ts#matchAgentWebSocketPath" matchAgentPath,

@@ -46,6 +46,8 @@ export interface RunSummary {
   status: string;
   durationMs: number;
   agentId?: string | undefined;
+  /** With `agentId`, what stops the run. */
+  eventId?: string | undefined;
   conversation?: string | undefined;
   schedule?: string | undefined;
   input?: string | undefined;
@@ -134,6 +136,9 @@ export function runSummaries(
     .slice(0, limit)
     .map((span): RunSummary => {
       const attributes = span.attributes ?? {};
+      const taskId = text(attributes["task.id"]);
+      const isDream =
+        attributes["task.kind"] === "dream" || taskId?.startsWith("dream:");
 
       return {
         traceId: span.traceId,
@@ -141,6 +146,7 @@ export function runSummaries(
         status: span.status,
         durationMs: span.durationMs,
         agentId: span.agentId,
+        eventId: isDream ? undefined : taskId,
         conversation: span.conversationKey,
         schedule: text(attributes["cron.name"]),
         input: preview(attributes["task.input"], PREVIEW_CHARS),

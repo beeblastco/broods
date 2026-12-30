@@ -70,7 +70,7 @@ private def readHarnessStream (_call : Json) : Prog Json := do
 
 private def workdirNetwork (args : Json) : Json := Id.run do
   let n := Twin.arg args 0
-  if nullish n then return Json.null
+  if nullish n then return Json.mkObj [("egress", toJson "none")]
   let mode := text (get n "mode")
   if mode == "allow-all" then return Json.mkObj [("egress", toJson "default")]
   if mode == "deny-all" then return Json.mkObj [("egress", toJson "none")]
@@ -186,6 +186,13 @@ private def mapWorkdirState (args : Json) : Json :=
     | "deleting" | "deleted" => "terminating"
     | "failed" => "error"
     | _ => "unknown")
+
+/-- `hostAnswersGone`: traced, because only a trace shows the class of the error. -/
+private def hostAnswersGone (call : Json) : Prog Json := do
+  let error := get (Twin.callArg call 0) "$error"
+  let fields := get error "fields"
+  return toJson (get error "$class" == toJson "SandboxError" &&
+    get fields "status" == toJson (404 : Nat) && get fields "code" == toJson "not_found")
 
 private def assertDistinctSandboxNames (args : Json) : Json := Id.run do
   let mut seen : List Json := []
@@ -1792,6 +1799,13 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
        [namespace_, get (get (Twin.callArg c 1) "controlPlane") "sandboxConfigId"]),
    plain (sandbox "utils" "configScopedKey") (fun a =>
      if truthy (Twin.arg a 1) then toJson s!"{text (Twin.arg a 0)}@{text (Twin.arg a 1)}" else Twin.arg a 0),
+   plain (sandbox "utils" "isWorkspaceKey") (fun a => toJson (Wavesandbox4a.isWorkspaceKey (text (Twin.arg a 0)))),
+   Twin.traced (sandbox "utils" "assertNamesWorkspace") (fun c => do
+     let key := Twin.callArg c 1
+     if truthy (get (Twin.callArg c 0) "namespace") then return Twin.undefinedJson
+     if !truthy (← Prog.effect "isWorkspaceKey" [key]) then return Twin.undefinedJson
+     Prog.fail (← Prog.effect "new ClientError"
+       [toJson "The sandbox ended. It starts again, with its workspace, at the agent's next use", toJson "conflict"])),
    plain (sandbox "utils" "keyNamespace") (fun a => toJson (Wavesandbox4a.namespaceOfKey (text (Twin.arg a 0)))),
    plain (sandbox "utils" "shellQuote") (fun a => toJson ("'" ++ (text (Twin.arg a 0)).replace "'" "'\\''" ++ "'")),
    plain (sandbox "microvm-executor" "homeEnv") (fun a =>
@@ -1833,6 +1847,7 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    plain "apps/core/src/harness/tools/grep.tool.ts#grepGlobFlag" grepGlobFlag,
    plain "apps/core/src/harness/tools/ask-questions.tool.ts#validateQuestions" validateQuestions,
    plain (sandbox "microvm-executor" "microvmImageScope") microvmImageScope,
+   Twin.traced (sandbox "workdir-executor" "hostAnswersGone") hostAnswersGone,
    plain (sandbox "workdir-executor" "mapWorkdirState") mapWorkdirState,
    plain "apps/core/src/shared/workspaces.ts#assertDistinctSandboxNames" assertDistinctSandboxNames,
    plain "apps/core/src/harness/tools/run-subagent.tool.ts#normalizeOptionalString" normalizeOptionalString,

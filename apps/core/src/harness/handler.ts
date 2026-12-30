@@ -1,6 +1,7 @@
 import { applyRunOverrides } from "../shared/domain/agent-config.ts";
 import { evaluateChannelInvoke, refusesInvocation } from "./policy.ts";
 import { APPLY_RUN_PATH, handleApplyRunRequest } from "./apply-runs.ts";
+import { DREAMS_PATH, handleDreamRequest } from "./dream.ts";
 import type {
   JSONValue,
   SystemModelMessage,
@@ -62,6 +63,7 @@ import {
   logInfo,
   logWarn,
 } from "../shared/log.ts";
+import { runtime } from "../shared/convex/runtime.ts";
 import type { NatsPublisher } from "../shared/nats.ts";
 import {
   getObservabilityContext,
@@ -135,6 +137,8 @@ import {
   type IngressConfigRef,
   type IngressDelivery,
   type IngressMode,
+  type IngressStatusAsyncResult,
+  type IngressStatusRecord,
   type IngressSettlement,
   type PublicDeploymentIngress,
   type SessionMessageInput,
@@ -389,6 +393,9 @@ async function handleRequest(
   if (event.path === "/v1/cron-runs") {
     return handleCronHttpRequest(event);
   }
+  if (event.path === DREAMS_PATH) {
+    return handleDreamRequest(event, loadReentryTarget);
+  }
   if (event.path === APPLY_RUN_PATH) {
     return handleApplyRunRequest(event);
   }
@@ -443,6 +450,7 @@ function routeCoreRequest(
           errorResponse(503, WORKER_QUEUE_FULL, {}, INGRESS_RETRY_HEADERS),
         ),
       handleStatusRequest: handleStatusRequest,
+      handleStopRequest: handleStopRequest,
       handleSandboxJobCompletionRequest: handleSandboxJobCompletionRequest,
       handleChannelRequest: handleChannelRequest,
       handleChannelContext: handleChannelContext,
@@ -2314,25 +2322,42 @@ async function handleChannelContext(event: ChannelContextEvent): Promise<void> {
   });
 }
 
+/** Like `/stop`, but only while the named run, or one that carries it on, is the live one. */
+async function handleStopRequest(event: StatusInboundEvent): Promise<Response> {
+  const { stopped } = await runtime.mutate("stopIngressOwner", {
+    accountId: event.accountId,
+    agentId: event.agentId,
+    conversationKey: event.ingress.conversationKey,
+    expectedOwnerEventId: event.eventId,
+  });
+
+  const { status } = await runStatus(event);
+  const { appliedToEventId } = event.ingress;
+  const joined =
+    !stopped && appliedToEventId && appliedToEventId !== event.eventId
+      ? await getIngressStatusByEventId({
+          accountId: event.accountId,
+          agentId: event.agentId,
+          eventId: appliedToEventId,
+        })
+      : null;
+
+  return jsonResponse(
+    200,
+    stripUndefined({
+      runId: event.runId,
+      stopping: stopped,
+      status: status,
+      joinedRunId: joined?.runId,
+    }),
+  );
+}
+
 async function handleStatusRequest(
   event: StatusInboundEvent,
 ): Promise<Response> {
   const result = event.ingress;
-  const asyncResult =
-    result.asyncResult !== undefined
-      ? result.asyncResult
-      : await getAsyncAgentResult(event.eventId);
-
-  // Pollers keep waiting while the async record is nonterminal, even past the envelope's settle.
-  const status =
-    asyncResult &&
-    (asyncResult.status === "awaiting_approval" ||
-      asyncResult.status === "awaiting_input" ||
-      (asyncResult.status === "processing" &&
-        result.status !== "failed" &&
-        result.status !== "expired"))
-      ? asyncResult.status
-      : result.status;
+  const { asyncResult, status } = await runStatus(event);
 
   return jsonResponse(
     200,
@@ -2374,6 +2399,30 @@ async function handleStatusRequest(
       ).toISOString(),
     }),
   );
+}
+
+/** The envelope's status, or its polling row's while that one still waits for someone. */
+async function runStatus({ eventId, ingress }: StatusInboundEvent): Promise<{
+  asyncResult: IngressStatusAsyncResult | null;
+  status: IngressStatusRecord["status"] | IngressStatusAsyncResult["status"];
+}> {
+  const asyncResult =
+    ingress.asyncResult !== undefined
+      ? ingress.asyncResult
+      : await getAsyncAgentResult(eventId);
+
+  // Pollers keep waiting while the async record is nonterminal, even past the envelope's settle.
+  const waiting =
+    asyncResult?.status === "awaiting_approval" ||
+    asyncResult?.status === "awaiting_input" ||
+    (asyncResult?.status === "processing" &&
+      ingress.status !== "failed" &&
+      ingress.status !== "expired");
+
+  return {
+    asyncResult: asyncResult,
+    status: waiting ? asyncResult.status : ingress.status,
+  };
 }
 
 async function prepareDirectTurn(

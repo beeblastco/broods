@@ -1,3 +1,9 @@
+---
+title: Self-host Broods AI agents on AWS and Kubernetes
+description: Self-host the full Broods stack on your own AWS account and container cluster with SST, Convex, Traefik, NATS, OPA, optional OTel and local Docker.
+sidebar_label: Self-hosting
+---
+
 # Self-hosting
 
 Run Broods on your own AWS account and cluster. Most users should use the managed service at `gateway.broods.app` instead, see the [quickstart](../quickstart.md); the CLI and SDK work the same against either. To try the stack on one machine first, skip to [Run it locally](#run-it-locally). Day-two work is in [operations](operations.md).
@@ -166,7 +172,7 @@ From `packages/convex`, set each with `bunx convex env set NAME value`:
 | `WORKOS_API_KEY`, `WORKOS_CLIENT_ID`, `WORKOS_WEBHOOK_SECRET`                   | no        | The managed service's login. Leave unset                                                                                  |
 | `CHATGPT_PLAN_ENABLED`                                                          | no        | `true` lets the managed service offer `chatgpt` connections. Self-hosted offers them always                               |
 | `DASHBOARD_ORIGIN`                                                              | billing   | Allowed origin for Stripe return URLs                                                                                     |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`                                    | no        | Billing                                                                                                                   |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`                                    | no        | Billing. Checkout asks for company details; put your tax wording in Stripe's default invoice footer                       |
 | `STRIPE_PRO_PRICE_ID`                                                           | no        | Monthly Pro price, with 2 developer seats; Upgrade bills it                                                               |
 | `STRIPE_SEAT_PRICE_ID`                                                          | no        | Monthly price of one seat past Pro's 2; Upgrade and Add seat bill it                                                      |
 | `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`                    | GitHub    | Your GitHub App, see [GitHub App](#github-app). All six or none                                                           |
@@ -268,7 +274,7 @@ Model and tool API keys are never deployment-wide. Accounts set them in agent co
 Generate the file-provider config from the route table: the three upstreams, then the hostnames your dashboard is served from (`*.` for subdomains; default is the broods.app ones and localhost).
 
 ```bash
-bun run --filter @broods/edge generate file \
+bun run --cwd apps/edge generate file \
   http://core:3000 https://your-deployment.convex.site http://gateway:3000 \
   agents.example.com localhost > edge.yaml
 ```
@@ -280,7 +286,7 @@ bun run --filter @broods/edge generate file \
 
 ### gateway
 
-Stateless; scale it with replicas.
+Stateless; scale it with replicas. On an upgrade, update it before the dashboard: an older gateway hands out positions past log and trace rows it dropped, so a reopened list would skip them. On a rollback, go the other way: the dashboard first.
 
 | Variable                                                                                                                                             | Required               | Notes                                                                                         |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------- |

@@ -156,7 +156,7 @@ def capsReachedDecimal (shares : Json) (percent : JsonNumber) : Option (Bool × 
 def storageLimit (plan : Json) : Option String :=
   match plan with
   | .str "free" => some "10 GB of workspaces and files"
-  | .str "pro" => some "50 GB of workspaces and files"
+  | .str "pro" => some "250 GB of workspaces and files"
   | _ => none
 
 /-- `budgetRefusal`. -/
@@ -166,6 +166,13 @@ def budgetRefusal (status : Json) : Option Json := do
   let plan := template (get status "plan")
   let storage := "its storage limit of " ++ limit
   let monthly := s!"one of its monthly resource caps for {template (get status "month")}"
+  if template (get status "extraUsage") == "paused" then
+    let reachedCaps :=
+      if !reached.fst then monthly
+      else if reached.snd then storage ++ " and " ++ monthly
+      else storage
+    return Json.mkObj [("kind", "budget"), ("message", toJson
+      s!"A payment for this account's extra usage failed, and it has reached {reachedCaps} on the {plan} plan. Pay the open invoice in Billing to keep running agents.")]
   let canUpgrade := plan == "free"
   let message :=
     if !reached.fst then

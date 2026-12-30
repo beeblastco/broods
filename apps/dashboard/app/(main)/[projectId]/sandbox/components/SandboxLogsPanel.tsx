@@ -1,11 +1,17 @@
 "use client";
 
-import { DataTableRow } from "@/app/components/DataTable";
+import { DataTableCopyItem, DataTableRow } from "@/app/components/DataTable";
 import { DetailRows, type DetailRow } from "@/app/components/DetailSections";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+} from "@/app/components/ui/context-menu";
+import { useSteadyScroll, useVisibleRows } from "@/app/hooks/useLiveList";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { useNow } from "@/app/hooks/useNow";
 import {
   entryKey,
@@ -29,8 +35,15 @@ import {
   type Query,
 } from "@/app/lib/queryTokens";
 import { LOG_VIEW } from "@/app/lib/urlState";
-import { ArrowRight } from "lucide-react";
-import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
+import { ArrowRight, PanelRight } from "lucide-react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   emptyStreamMessage,
   ObservabilityToolbar,
@@ -81,6 +94,8 @@ export function SandboxLogsPanel({
 }: Props): React.JSX.Element {
   const { navigate } = useRouteIntent();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const steady = useSteadyScroll(selectedKey);
+  const openRef = useRef<readonly string[]>([]);
   const {
     query: search,
     setQuery: setSearch,
@@ -95,6 +110,10 @@ export function SandboxLogsPanel({
     () => agentIdsFor(parseQuery(deferredSearch, QUERY_FIELDS), agents),
     [deferredSearch, agents],
   );
+  const bounds = useMemo(
+    () => effectiveWindow(timeWindow, range, now),
+    [timeWindow, range, now],
+  );
   const {
     entries,
     status,
@@ -102,9 +121,8 @@ export function SandboxLogsPanel({
     error,
     refresh,
     hasOlder,
+    isCut,
     loadOlder,
-    newCount,
-    showNew,
   } = useObservabilityStream({
     stream: "logs",
     projectSlug: scope.projectSlug,
@@ -115,18 +133,16 @@ export function SandboxLogsPanel({
     window: timeWindow,
     minLevel: "DEBUG",
     allSandboxes: true,
+    open: openRef,
+    shownFrom: bounds.from,
   });
-  const bounds = useMemo(
-    () => effectiveWindow(timeWindow, range, now),
-    [timeWindow, range, now],
-  );
   const ordered = useMemo(() => entries.toSorted(newestFirst), [entries]);
   const filtered = useMemo(
     () =>
       ordered.filter(
         (entry) =>
           entry.ts >= bounds.from &&
-          entry.ts <= bounds.to &&
+          entry.ts < bounds.to &&
           matchesQuery(entry, query),
       ),
     [ordered, query, bounds],
@@ -140,25 +156,47 @@ export function SandboxLogsPanel({
     [filtered, selectedKey],
   );
 
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
-  const viewSignature = `${search}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
-  const [prevViewSignature, setPrevViewSignature] = useState(viewSignature);
-  if (viewSignature !== prevViewSignature) {
-    setPrevViewSignature(viewSignature);
-    setVisibleCount(PAGE_SIZE);
-  }
-  const visible = filtered.slice(0, visibleCount);
-  const remaining = filtered.length - visible.length;
+  const { visible, remaining, showMore } = useVisibleRows({
+    rows: filtered,
+    keyOf: entryKey,
+    pageSize: PAGE_SIZE,
+    view: `${scope.stageSlug}|${deferredSearch}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
+    steady: steady,
+  });
+  // While someone reads or filters, a full list keeps the drawn lines too.
+  const keepsDrawn = steady.reading || deferredSearch !== "";
+  const openKeys = useMemo(
+    () => [
+      ...(selectedKey ? [selectedKey] : []),
+      ...(keepsDrawn ? visible.map(entryKey) : []),
+    ],
+    [selectedKey, keepsDrawn, visible],
+  );
+  useLatestRef(openRef, openKeys);
   const loadMore = useCallback((): void => {
-    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    if (remaining > 0) showMore();
     else loadOlder();
-  }, [remaining, loadOlder]);
+  }, [remaining, loadOlder, showMore]);
   const end = historyEnd({
     status: status,
     history: history,
     hasOlder: hasOlder,
+    isCut: isCut,
     remaining: remaining,
   });
+
+  const onViewTrace = useCallback(
+    (traceId: string) =>
+      navigate(
+        tabHref(
+          navHref(projectId, "/dashboard", null),
+          "tracing",
+          stageId ? `stage=${stageId}` : "",
+          { trace: traceId },
+        ),
+      ),
+    [navigate, projectId, stageId],
+  );
 
   if (!scope.apiKey) {
     return (
@@ -193,16 +231,6 @@ export function SandboxLogsPanel({
         refreshTitle={error ?? "Refresh logs"}
         isError={status === "error"}
       />
-      {newCount > 0 && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="cursor-pointer"
-          onClick={showNew}
-        >
-          Show {newCount} new lines
-        </Button>
-      )}
       {error && history === "failed" && entries.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -210,6 +238,7 @@ export function SandboxLogsPanel({
       )}
       <DetailSplit
         flush
+        scroller={steady.scroller}
         detail={
           selected && (
             <JobDetail
@@ -217,21 +246,12 @@ export function SandboxLogsPanel({
               selected={selected}
               entries={ordered}
               onClose={() => setSelectedKey(null)}
-              onViewTrace={(traceId) =>
-                navigate(
-                  tabHref(
-                    navHref(projectId, "/dashboard", null),
-                    "tracing",
-                    stageId ? `stage=${stageId}` : "",
-                    { trace: traceId },
-                  ),
-                )
-              }
+              onViewTrace={onViewTrace}
             />
           )
         }
       >
-        <table className="w-full table-fixed text-sm">
+        <table className="w-full table-fixed border-separate border-spacing-0 text-sm">
           <colgroup>
             <col className="w-24" />
             <col className="hidden w-36 md:table-column" />
@@ -240,15 +260,15 @@ export function SandboxLogsPanel({
           </colgroup>
           <thead
             ref={fadeBelow}
-            className="sticky top-0 z-10 border-b border-border bg-card/95"
+            className="sticky top-0 z-10 bg-card/95 [&_th]:border-b [&_th]:border-border"
           >
             <tr className="text-left text-muted-foreground">
-              <th className="px-3 py-2 font-medium">Time</th>
-              <th className="hidden px-3 py-2 font-medium md:table-cell">
+              <th className="h-9 px-3 font-medium">Time</th>
+              <th className="hidden h-9 px-3 font-medium md:table-cell">
                 Sandbox
               </th>
-              <th className="px-3 py-2 font-medium">Job</th>
-              <th className="px-3 py-2 font-medium">Output</th>
+              <th className="h-9 px-3 font-medium">Job</th>
+              <th className="h-9 px-3 font-medium">Output</th>
             </tr>
           </thead>
           <tbody>
@@ -261,6 +281,7 @@ export function SandboxLogsPanel({
                   entry={entry}
                   isSelected={key === selectedKey}
                   onSelect={setSelectedKey}
+                  onViewTrace={onViewTrace}
                 />
               );
             })}
@@ -286,6 +307,7 @@ export function SandboxLogsPanel({
           failed={end.failed}
           loading={end.loading}
           label={filtered.length === 0 ? "" : "Loading older logs…"}
+          note={end.note}
           onLoad={loadMore}
         />
       </DetailSplit>
@@ -336,7 +358,7 @@ function JobDetail({
     <DetailPanel
       title={command ?? sandbox ?? "Sandbox"}
       meta={
-        <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
           <span className="font-mono">
             {formatDateTimeMillis(selected.ts, true)}
           </span>
@@ -407,18 +429,44 @@ const LineRow = memo(function LineRow({
   entry,
   isSelected,
   onSelect,
+  onViewTrace,
 }: {
   entry: ObservabilityLogEntry;
   isSelected: boolean;
-  onSelect: (key: string) => void;
+  onSelect: (key: string | null) => void;
+  onViewTrace: (traceId: string) => void;
 }): React.JSX.Element {
   const { command, sandbox } = logData(entry);
+  const key = entryKey(entry);
+  const traceId = isTraceId(entry.traceId) ? entry.traceId : null;
 
   return (
     <DataTableRow
+      data-row-key={key}
       selected={isSelected}
-      onClick={() => onSelect(entryKey(entry))}
+      onClick={() => onSelect(key)}
       className="align-baseline"
+      menu={
+        <ContextMenuGroup>
+          <ContextMenuItem
+            className="cursor-pointer"
+            onClick={() => onSelect(isSelected ? null : key)}
+          >
+            <PanelRight />
+            {isSelected ? "Close details" : "Open details"}
+          </ContextMenuItem>
+          {traceId && (
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => onViewTrace(traceId)}
+            >
+              <ArrowRight />
+              View trace
+            </ContextMenuItem>
+          )}
+          <DataTableCopyItem value={entry.message} label="Copy output" />
+        </ContextMenuGroup>
+      }
     >
       <td className="px-3 py-1.5 font-mono whitespace-nowrap tabular-nums text-muted-foreground">
         {formatTime(entry.ts)}

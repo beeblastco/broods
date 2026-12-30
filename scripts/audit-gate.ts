@@ -18,7 +18,22 @@ export interface Exception {
 }
 
 /** Reviewed, time-limited exceptions. Each one needs a reachability note. */
-export const EXCEPTIONS: Exception[] = [];
+export const EXCEPTIONS: Exception[] = [
+  {
+    package: "html-minifier-terser",
+    advisory: "GHSA-8hjf-fpv2-qp3w",
+    expires: "2027-02-28",
+    reason:
+      "Quadratic-time HTML minification DoS, no patched release yet (<=8.0.0). Build-time docs bundler only (@docusaurus/bundler and html-webpack-plugin in @broods/docs): only minifies repo-authored docs HTML, never untrusted runtime input.",
+  },
+  {
+    package: "html-minifier-terser",
+    advisory: "GHSA-fqqw-8w82-9whr",
+    expires: "2027-02-28",
+    reason:
+      "Template injection on escaped delimiters, no patched release yet (<=8.0.0). Build-time docs bundler only (@docusaurus/bundler and html-webpack-plugin in @broods/docs): only minifies repo-authored docs HTML, never untrusted runtime input.",
+  },
+];
 
 // bun audit exits 0 when clean and 1 on advisories; any other exit or report is a failed audit.
 export function judgeAudit(

@@ -1,3 +1,9 @@
+---
+title: AI agent observability, logs and traces
+description: Inspect live logs and step-by-step traces for every Broods agent run in the dashboard or CLI, redact sensitive tool payloads and manage retention.
+sidebar_label: Logs and traces
+---
+
 # Observability
 
 Every run produces logs and a trace. You read them in the dashboard or the terminal.
@@ -25,7 +31,7 @@ Members and admins can both read logs and traces. See [Security](security.md).
 
 The search, range and selected run are in the page URL, so a link opens the same view.
 
-Both tabs start with the last hour. Choose a longer range when needed; older pages load by themselves as you scroll to the end of the list, skipping empty hours. Search filters the loaded rows; scroll to the end to search further back. New live rows wait behind **Show new logs/runs**, so the list stays still while you read it. A failed older page keeps the rows already loaded and shows **Retry**.
+Both tabs start with the last hour. Choose a longer range when needed; older pages load by themselves as you scroll to the end of the list, skipping empty hours. Search filters the loaded rows; scroll to the end to search further back. New rows join the top of the list by themselves. When you scrolled down or have a row open, the row you read stays where it is and the new ones are above it. In a list too short to scroll, an open row still moves down as new ones arrive. A list that got too long drops its oldest rows. They come back as you scroll to the end, or the end says to choose a time range to see them. A failed page keeps the rows already loaded and shows **Retry**.
 
 ## In the terminal
 

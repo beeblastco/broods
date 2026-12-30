@@ -13,6 +13,7 @@ import {
 } from "../../../packages/broods/src/observability-contracts.ts";
 import {
   readObservabilityStream,
+  type JsMsg,
   type NatsConnection,
 } from "../../core/src/shared/nats.ts";
 import { historyPage } from "./history-page.ts";
@@ -96,6 +97,8 @@ const TEMPO_BACKFILL_WINDOW_S = 7 * 24 * 60 * 60;
 const TEMPO_RETENTION_DAYS = 90;
 // A search walks every block in the window; a trace by id is an index hit.
 const TEMPO_SEARCH_TIMEOUT_MS = 15_000;
+// What Tempo may take for one bounded page, search and lookups together.
+const TEMPO_PAGE_BUDGET_MS = 12_000;
 const TEMPO_TRACE_TIMEOUT_MS = 5_000;
 // A still-growing trace is inside the NATS replay window, so a stale shared answer never shows.
 const TEMPO_TRACE_SHARE_MS = 5 * 60 * 1000;
@@ -121,8 +124,18 @@ const TEMPO_DETAIL_CONCURRENCY = 6;
 // No single TraceQL search instead: Tempo 2.7 select() has no wildcard, rejects span:parentID.
 const TEMPO_BACKFILL_CHUNK = 12;
 const OBS_SHED_BUFFERED_BYTES = 512 * 1024;
+const OBS_ANY_BUFFERED_BYTES = Number.MAX_SAFE_INTEGER;
 const OBS_DRAIN_POLL_MS = 20;
 const OBS_DRAIN_MAX_WAIT_MS = 5_000;
+// How long a history trace waits for a slow client.
+const OBS_HISTORY_MAX_WAIT_MS = 2 * 60 * 1000;
+const OBS_REPLAY_HOLD_MS = 2_000;
+// For each tab that opens. Reading the held rows takes a few times their size.
+const OBS_REPLAY_HOLD_BYTES = 16 * 1024 * 1024;
+// All sockets together. Past it no tab reads further ahead.
+const OBS_HELD_MAX_BYTES = 64 * 1024 * 1024;
+// The rows sent ahead go out again with the replay, and everything else waits for them.
+const OBS_AHEAD_MAX_BYTES = 1024 * 1024;
 // nats.js queues a whole replay, so a slow logs reader waits only while its queue is small: the
 // gateway pod has 512 MiB for every socket.
 const OBS_MAX_QUEUED_LOGS = 10_000;
@@ -143,6 +156,7 @@ const obsDrainWaiters = new WeakMap<
   Set<() => void>
 >();
 const tempoTraces = new Map<string, TempoTraceEntry>();
+let obsHeldBytes = 0;
 
 export function notifyObservabilityDrain(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
@@ -216,6 +230,7 @@ export async function handleObservabilityMessage(
           msg.agentId,
           msg.range,
           sandboxId,
+          msg.dreams,
         );
       },
     );
@@ -238,6 +253,7 @@ export async function handleObservabilityMessage(
       ? undefined
       : openCursor(socket.data.cursorKey, msg.afterSeq),
     msg.range,
+    msg.dreams,
   );
 }
 
@@ -251,6 +267,7 @@ export async function relayNatsMessages(
   state: Pick<ObservabilitySocketState, "logsMinLevel">,
 ): Promise<void> {
   const run = obsState.get(socket)?.runs[stream];
+  const isReplaced = (): boolean => obsState.get(socket)?.runs[stream] !== run;
   // A cursor past a shed row would resume after it, so none goes out once one is shed.
   let whole = true;
   let rows = 0;
@@ -280,17 +297,22 @@ export async function relayNatsMessages(
         )
           continue;
 
-        await waitForObsDrain(socket, OBS_SHED_BUFFERED_BYTES, isQueueFull);
-        // A new subscribe or a close may have ended this one during the wait.
-        if (obsState.get(socket)?.runs[stream] !== run) return;
-
-        const sent = sendObs(socket, {
-          ...(stream === "logs"
-            ? { type: "log", entry: parsed as ObservabilityLogEntry }
-            : { type: "span", entry: parsed as ObservabilitySpanRow }),
-          ...(whole ? sealedSeq(socket, msg.seq) : {}),
-        });
-        whole &&= sent;
+        const sent = await sendWithRoom(
+          socket,
+          {
+            ...(stream === "logs"
+              ? { type: "log", entry: parsed as ObservabilityLogEntry }
+              : { type: "span", entry: parsed as ObservabilitySpanRow }),
+            ...(whole ? sealedSeq(socket, msg.seq) : {}),
+          },
+          (): number =>
+            isQueueFull() ? OBS_ANY_BUFFERED_BYTES : OBS_SHED_BUFFERED_BYTES,
+          isReplaced,
+          OBS_DRAIN_MAX_WAIT_MS,
+        );
+        if (isReplaced()) return;
+        // One without a sequence comes again.
+        if (msg.seq !== undefined) whole &&= sent;
       } catch {
         continue;
       }
@@ -604,6 +626,7 @@ async function handleObservabilitySubscribe(
   agentId?: string,
   afterSeq?: number,
   range?: ObservabilityHistoryRange,
+  dreams?: boolean,
 ): Promise<void> {
   const state = obsState.get(socket);
   if (!state) return;
@@ -628,6 +651,20 @@ async function handleObservabilitySubscribe(
     state.logsSandboxId = historyOnly && range ? null : (sandboxId ?? null);
   }
 
+  const wantsHistory =
+    (!sandboxId || range !== undefined) &&
+    backfill !== undefined &&
+    backfill > 0;
+  // The replay goes by publish time and has few rows of a window that ended before it, those of
+  // tasks that published again later. So the history of such a window does not wait for it.
+  const announced =
+    stream === "traces" &&
+    wantsHistory &&
+    !historyOnly &&
+    !sandboxId &&
+    (!range || range.to >= Date.now() - OBS_REPLAY_WINDOW_MS)
+      ? Promise.withResolvers<void>()
+      : undefined;
   // A sandbox tail owns its backfill: one seen set across history and polls dedupes overlap.
   const live =
     historyOnly && (!sandboxId || range)
@@ -649,6 +686,7 @@ async function handleObservabilitySubscribe(
             liveOnly,
             getNatsConnection,
             afterSeq,
+            announced?.resolve,
           );
   if (state.runs[stream] !== run) {
     live?.unsubscribe();
@@ -670,7 +708,7 @@ async function handleObservabilitySubscribe(
     ...(agentId ? { agentId: agentId } : {}),
     ...sealedSeq(socket, live.cursor),
   });
-  if ((!sandboxId || range) && typeof backfill === "number" && backfill > 0)
+  if (wantsHistory)
     state.backfills[stream] = state.backfills[stream].then(
       (): Promise<void> | undefined =>
         state.runs[stream] === run
@@ -684,6 +722,8 @@ async function handleObservabilitySubscribe(
               agentId,
               range,
               sandboxId,
+              dreams,
+              announced?.promise,
             )
           : undefined,
     );
@@ -701,9 +741,12 @@ async function sendBackfill(
   agentId: string | undefined,
   range?: ObservabilityHistoryRange,
   sandboxId?: string,
+  dreams?: boolean,
+  announced?: Promise<void>,
 ): Promise<void> {
   const state = obsState.get(socket);
   if (!state) return;
+  const isReplaced = (): boolean => state.runs[stream] !== run;
 
   try {
     if (stream === "logs") {
@@ -756,6 +799,8 @@ async function sendBackfill(
         limit,
         agentId,
         range,
+        dreams,
+        isReplaced,
       )) {
         failures += chunk.failures;
         nextTo = chunk.nextTo ?? nextTo;
@@ -765,44 +810,65 @@ async function sendBackfill(
           if (rows) rows.push(row);
           else traces.set(row.traceId, [row]);
         }
-        // One trace per message on an empty buffer: a chunk could pass backpressure and close it.
+        // One trace per message, each after a wait: a send past the backpressure limit closes it.
         for (const rows of traces.values()) {
-          await waitForObsDrain(socket, 0);
-          if (state.runs.traces !== run) return;
-          const sent = sendObs(socket, {
-            type: "backfill",
-            stream: "traces",
-            ...(range ? { range: range } : {}),
-            entries: rows,
-            more: true,
-          });
+          // A proxy hands on what it buffered in order: a trace sent now delays a running task.
+          await announced;
+          const idleUntil = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
+          const sent = await sendWithRoom(
+            socket,
+            {
+              type: "backfill",
+              stream: "traces",
+              ...(range ? { range: range } : {}),
+              entries: rows,
+              more: true,
+            },
+            // For an idle link first, so live rows go between two traces.
+            (): number =>
+              Date.now() < idleUntil ? 0 : OBS_SHED_BUFFERED_BYTES,
+            isReplaced,
+            OBS_HISTORY_MAX_WAIT_MS,
+          );
           if (!sent) return;
         }
       }
-      if (state.runs.traces !== run) return;
-      sendObs(socket, {
-        type: "backfill",
-        stream: "traces",
-        ...(range ? { range: range } : {}),
-        entries: [],
-        ...(nextTo !== undefined ? { nextTo: nextTo } : {}),
-        ...(failures > 0
-          ? {
-              error: `${failures} trace${failures === 1 ? "" : "s"} could not be loaded from Tempo`,
-            }
-          : {}),
-      });
+      // Or a list without history says for a moment that there is nothing.
+      await announced;
+      await sendWithRoom(
+        socket,
+        {
+          type: "backfill",
+          stream: "traces",
+          ...(range ? { range: range } : {}),
+          entries: [],
+          ...(nextTo !== undefined ? { nextTo: nextTo } : {}),
+          ...(failures > 0
+            ? {
+                error: `${failures} trace${failures === 1 ? "" : "s"} could not be loaded from Tempo`,
+              }
+            : {}),
+        },
+        (): number => OBS_SHED_BUFFERED_BYTES,
+        isReplaced,
+        OBS_HISTORY_MAX_WAIT_MS,
+      );
     }
   } catch (error) {
     console.error(`observability ${stream} backfill failed:`, error);
     // A later good closer does not clear an error, so a superseded run must not send one.
-    if (state.runs[stream] !== run) return;
-    sendObs(socket, {
-      type: "backfill",
-      stream: stream,
-      entries: [],
-      error: errorMessage(error),
-    });
+    await sendWithRoom(
+      socket,
+      {
+        type: "backfill",
+        stream: stream,
+        entries: [],
+        error: errorMessage(error),
+      },
+      (): number => OBS_SHED_BUFFERED_BYTES,
+      isReplaced,
+      OBS_HISTORY_MAX_WAIT_MS,
+    );
   }
 }
 
@@ -913,6 +979,8 @@ export async function* fetchTempoBackfill(
   limit: number,
   agentId?: string,
   range?: ObservabilityHistoryRange,
+  dreams?: boolean,
+  isReplaced = (): boolean => false,
 ): AsyncGenerator<{
   rows: ObservabilitySpanRow[];
   failures: number;
@@ -926,13 +994,16 @@ export async function* fetchTempoBackfill(
   url.searchParams.set(
     "tags",
     `account_id=${quoteLabel(scope.accountId)} project=${quoteLabel(scope.projectSlug)} stage=${quoteLabel(scope.stageSlug)}` +
-      (agentId ? ` agent_id=${quoteLabel(agentId)}` : ""),
+      (agentId ? ` agent_id=${quoteLabel(agentId)}` : "") +
+      (dreams ? ' task.kind="dream"' : ""),
   );
   url.searchParams.set("start", String(start));
   url.searchParams.set("end", String(end));
 
-  const budget = range ? AbortSignal.timeout(12_000) : undefined;
-  const searchBudget = budget ?? AbortSignal.timeout(TEMPO_SEARCH_TIMEOUT_MS);
+  let askedAt = Date.now();
+  const searchBudget = AbortSignal.timeout(
+    range ? TEMPO_PAGE_BUDGET_MS : TEMPO_SEARCH_TIMEOUT_MS,
+  );
   // Starts an hour before range.to (an hour range is one page) or before now without a range.
   let pageStart = Math.max(
     start,
@@ -944,6 +1015,7 @@ export async function* fetchTempoBackfill(
   let newestComplete: typeof summaries | undefined;
   let summaries: Array<{ traceID: string; startTimeUnixNano?: string }> = [];
   while (true) {
+    if (isReplaced()) return;
     url.searchParams.set("start", String(pageStart));
     url.searchParams.set("limit", String(searchLimit));
     let body: { traces?: typeof summaries };
@@ -1030,13 +1102,19 @@ export async function* fetchTempoBackfill(
   };
   if (page.rows.length === 0 && page.nextTo !== undefined)
     yield { rows: [], failures: 0, nextTo: page.nextTo };
+  let tempoMs = Date.now() - askedAt;
   for (let at = 0; at < page.rows.length; at += TEMPO_BACKFILL_CHUNK) {
-    budget?.throwIfAborted();
+    if (isReplaced()) return;
+    if (range && tempoMs >= TEMPO_PAGE_BUDGET_MS)
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    askedAt = Date.now();
     const results = await mapWithConcurrency(
       page.rows.slice(at, at + TEMPO_BACKFILL_CHUNK),
       TEMPO_DETAIL_CONCURRENCY,
       (traceSummary) => fetchTempoTrace(tempoUrl, traceSummary.traceID),
     );
+    // Before the yield, which lasts as long as the client needs to take the rows.
+    tempoMs += Date.now() - askedAt;
     yield {
       rows: results
         .flatMap((result) =>
@@ -1107,10 +1185,11 @@ async function startLiveSubscription(
   liveOnly: boolean,
   getNatsConnection: () => Promise<NatsConnection>,
   afterSeq?: number,
+  onAnnounced?: () => void,
 ): Promise<LiveSubscription | null> {
   try {
     const connection = await getNatsConnection();
-    const { messages, cursor } = await readObservabilityStream({
+    const { messages, cursor, pending } = await readObservabilityStream({
       connection: connection,
       stream: stream,
       accountId: scope.accountId,
@@ -1126,12 +1205,97 @@ async function startLiveSubscription(
 
       return null;
     }
-    void relayNatsMessages(socket, messages, stream, state);
+    // Also without a replay, or when the feed ends early: the history waits for this.
+    void relayNatsMessages(
+      socket,
+      onAnnounced && pending > 0
+        ? runningTasksFirst(messages, onAnnounced, pending)
+        : messages,
+      stream,
+      state,
+    ).then(onAnnounced);
+    if (pending === 0) onAnnounced?.();
 
     return { unsubscribe: (): void => messages.stop(), cursor: cursor };
   } catch {
     return null;
   }
+}
+
+// Holds the replay back until it is read, and sends its tasks still in progress ahead of it, the
+// newest first: a proxy buffers megabytes, and what goes in first comes out first. They carry no
+// cursor and no info, because the replay sends them again.
+async function* runningTasksFirst(
+  messages: AsyncIterable<JsMsg>,
+  onAnnounced: () => void,
+  pending: number,
+): AsyncGenerator<Pick<JsMsg, "data"> & Partial<JsMsg>> {
+  const source = messages[Symbol.asyncIterator]();
+  const holdUntil = Date.now() + OBS_REPLAY_HOLD_MS;
+  const timeUp = Promise.withResolvers<void>();
+  const timer = setTimeout(timeUp.resolve, OBS_REPLAY_HOLD_MS);
+  const held: JsMsg[] = [];
+  let heldBytes = 0;
+  const running = new Map<string, { data: Uint8Array; startedAt: number }>();
+  let next = source.next();
+  try {
+    // The clock too, because rows that are already queued never give the timer a turn.
+    while (
+      held.length < pending &&
+      held.at(-1)?.info.pending !== 0 &&
+      heldBytes < OBS_REPLAY_HOLD_BYTES &&
+      obsHeldBytes < OBS_HELD_MAX_BYTES &&
+      Date.now() < holdUntil
+    ) {
+      // What was read still goes out when the feed fails.
+      const read = await Promise.race([next, timeUp.promise]).catch(
+        (): void => {},
+      );
+      if (!read || read.done) break;
+      const { data } = read.value;
+      held.push(read.value);
+      heldBytes += data.length;
+      obsHeldBytes += data.length;
+      next = source.next();
+      const row = parseJson(
+        decoder.decode(data),
+      ) as ObservabilitySpanRow | null;
+      if (!row || !isRootSpanKind(row.kind)) continue;
+      if (row.status === "running")
+        running.set(row.spanId, { data: data, startedAt: row.startTimeMs });
+      else running.delete(row.spanId);
+    }
+    // An open promise keeps every row that was raced against it in memory.
+    clearTimeout(timer);
+    timeUp.resolve();
+    // Awaited only after the held rows: a feed that fails before then would end the process.
+    next.catch((): void => {});
+    let ahead = 0;
+    const aheadUntil = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
+    // By start: a task that started long ago and reports sandbox CPU can have the newest row.
+    for (const { data } of [...running.values()].sort(
+      (a, b) => b.startedAt - a.startedAt,
+    )) {
+      if (ahead >= OBS_AHEAD_MAX_BYTES || Date.now() >= aheadUntil) break;
+      ahead += data.length;
+      yield { data: data };
+    }
+    running.clear();
+    onAnnounced();
+    // Popped, so that a slow client does not keep the rows it already has in memory.
+    held.reverse();
+    while (held.length > 0) {
+      const row = held.pop()!;
+      yield row;
+      heldBytes -= row.data.length;
+      obsHeldBytes -= row.data.length;
+    }
+  } finally {
+    // The reader can leave at any row.
+    obsHeldBytes -= heldBytes;
+  }
+  for (let read = await next; !read.done; read = await source.next())
+    yield read.value;
 }
 
 // The poll arms only after the backfill settles, so the two never race on `seen`.
@@ -1251,18 +1415,21 @@ function cleanupObservabilityStream(
   if (stream === "logs") state.logsSandboxId = null;
 }
 
+// Sends as soon as there is room, in one step, so no other sender takes that room in between.
 // Bounded so a dead tab cannot pin the relay loop; past the deadline sendObs sheds.
-async function waitForObsDrain(
+async function sendWithRoom(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
-  maxBufferedBytes = OBS_SHED_BUFFERED_BYTES,
-  isQueueFull = (): boolean => false,
-): Promise<void> {
-  const deadline = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
+  payload: ObservabilityServerMessage,
+  maxBufferedBytes: () => number,
+  isReplaced: () => boolean,
+  maxWaitMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + maxWaitMs;
   while (
-    socket.readyState === WebSocket.OPEN &&
-    socket.getBufferedAmount() > maxBufferedBytes &&
-    !isQueueFull() &&
-    Date.now() < deadline
+    socket.getBufferedAmount() > maxBufferedBytes() &&
+    !isReplaced() &&
+    Date.now() < deadline &&
+    socket.readyState === WebSocket.OPEN
   ) {
     await new Promise<void>((resolve) => {
       let waiters = obsDrainWaiters.get(socket);
@@ -1282,6 +1449,8 @@ async function waitForObsDrain(
       );
     });
   }
+
+  return !isReplaced() && sendObs(socket, payload);
 }
 
 function sealedSeq(

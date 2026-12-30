@@ -3,6 +3,7 @@ import {
   RUNTIME_KEY_PREFIX,
 } from "@broods/convex/model/accountSecrets";
 import type { RolePrincipal } from "@broods/convex/model/apiAuthorization";
+import type { EncryptedBlob } from "@broods/convex/model/envelope";
 import { RUN_TOKEN_PREFIX } from "@broods/convex/model/principal";
 import { ROLE_SESSION_TOKEN_PREFIX } from "@broods/convex/model/roleRules";
 import { VIA_GATEWAY_HEADER } from "@broods/convex/model/serviceBridge";
@@ -37,7 +38,7 @@ export type AuthContext =
       kind: "account";
       account: AccountRecord;
       viaServiceToken?: boolean;
-      // The WorkOS user an MCP OAuth sign-in proved; absent for an account key.
+      // The WorkOS user an MCP sign-in or a `broods login` proved; absent for an account key.
       signedInUserId?: string;
     }
   | {
@@ -161,7 +162,7 @@ export async function resolveBearerAuth(
   }
 
   if (isServiceToken(headers, token)) {
-    const accountId = headers["x-account-id"] ?? headers["X-Account-Id"];
+    const accountId = headers["x-account-id"];
     if (!accountId) return null;
     const account = await getStorage().accounts.getById(accountId);
     if (!account || account.status !== "active") return null;
@@ -224,29 +225,12 @@ export async function resolveDirectAuthAndAgent(
     if (!result || result.account.status !== "active") {
       return { auth: null };
     }
-    const userTokenHeader = headers[USER_TOKEN_HEADER];
-    let user: UserToken | undefined;
-    if (userTokenHeader !== undefined) {
-      const secret = result.userTokenSecret
-        ? (
-            await decryptAccountBlob(
-              result.accountId,
-              "agentDeployments:userTokenSecretCiphertext",
-              result.userTokenSecret,
-            )
-          ).value
-        : undefined;
-      const opened =
-        typeof secret === "string"
-          ? await openUserToken(userTokenHeader.trim(), secret)
-          : null;
-      if (!opened) return { auth: null };
-      user = opened;
-    }
-    const now = Date.now();
-    if (claimLastUsedWrite(keyLastUsedWrites, apiKeyHash, now)) {
-      waitUntil(getStorage().agentDeployments.touchLastUsed(apiKeyHash, now));
-    }
+    const user = await openDeploymentUser(
+      result,
+      apiKeyHash,
+      headers[USER_TOKEN_HEADER],
+    );
+    if (!user) return { auth: null };
 
     return {
       auth: {
@@ -255,7 +239,7 @@ export async function resolveDirectAuthAndAgent(
         endpointId: result.endpointId,
         projectSlug: result.projectSlug,
         stageSlug: result.stageSlug,
-        ...(user ? { user: user } : {}),
+        ...user,
       },
       preloadedAgent: result.agent,
       preloadedDeployment: result.agentDeployment,
@@ -335,8 +319,30 @@ async function resolveRuntimeKeyAuth(
   const deployment =
     await getStorage().agentDeployments.getByApiKeyHash(apiKeyHash);
   if (!deployment || deployment.account.status !== "active") return null;
+  const user = await openDeploymentUser(
+    deployment,
+    apiKeyHash,
+    userTokenHeader,
+  );
+  if (!user) return null;
+
+  return {
+    kind: "deployment",
+    account: deployment.account,
+    endpointId: deployment.endpointId,
+    projectSlug: deployment.projectSlug,
+    stageSlug: deployment.stageSlug,
+    ...user,
+  };
+}
+
+// A forged or expired user token refuses the whole credential, key included.
+async function openDeploymentUser(
+  deployment: { accountId: string; userTokenSecret?: EncryptedBlob },
+  apiKeyHash: string,
+  userTokenHeader: string | undefined,
+): Promise<{ user?: UserToken } | null> {
   let user: UserToken | undefined;
-  // A forged or expired user token refuses the whole credential, key included.
   if (userTokenHeader !== undefined) {
     const secret = deployment.userTokenSecret
       ? (
@@ -359,14 +365,7 @@ async function resolveRuntimeKeyAuth(
     waitUntil(getStorage().agentDeployments.touchLastUsed(apiKeyHash, now));
   }
 
-  return {
-    kind: "deployment",
-    account: deployment.account,
-    endpointId: deployment.endpointId,
-    projectSlug: deployment.projectSlug,
-    stageSlug: deployment.stageSlug,
-    ...(user ? { user: user } : {}),
-  };
+  return user ? { user: user } : {};
 }
 
 async function resolveStageSessionAuth(

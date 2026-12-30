@@ -180,7 +180,6 @@ async function runConversation(): Promise<TurnMetrics[]> {
       reservationKey: "perf",
       openApprovals: openApprovals(),
       settled: await settled(),
-      successful: true,
       type: "pi",
     }).then(
       (): undefined => undefined,

@@ -27,13 +27,15 @@ import {
 import {
   historyEnd,
   isRootSpanKind,
-  mergeBackfill,
+  parentTraceOf,
+  taskKey,
   useObservabilityStream,
   type ObservabilitySpanRow,
   type TaskWaitingOn,
 } from "@/app/hooks/useObservabilityStream";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { agentEndpointPath, resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
-import { describeSchedule } from "@/app/lib/cronSchedule";
+import { describeSchedule } from "@/app/lib/describeSchedule";
 import { formatNumber } from "@/app/lib/formatNumber";
 import {
   formatAge,
@@ -100,6 +102,7 @@ import {
   useState,
   type MouseEvent,
   type ReactNode,
+  type RefCallback,
 } from "react";
 import {
   emptyStreamMessage,
@@ -108,6 +111,7 @@ import {
 } from "./ObservabilityToolbar";
 import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
+import { useSteadyScroll, useVisibleRows } from "@/app/hooks/useLiveList";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { useRemembered } from "@/app/hooks/useRemembered";
@@ -306,7 +310,9 @@ const SHOWN_KEYS: ReadonlySet<string> = new Set([
   ...PREPARE_TIMINGS.map((timing) => timing.key),
   "agent.model_id",
   "agent.model_provider",
+  "agent.step_name",
   "agent.step_number",
+  "dream.change",
   "model.reasoning_stream_ms",
   "model.stream_ms",
   "model.text_stream_ms",
@@ -347,6 +353,7 @@ const KIND_BAR: Record<ObservabilitySpanRow["kind"], string> = {
   "tool.call": "bg-span-tool/70 dark:bg-span-tool",
   phase: "bg-span-phase/70 dark:bg-span-phase",
 };
+const DREAM_BAR = "bg-span-dream/70 dark:bg-span-dream";
 
 const TOOL_ICONS: ReadonlyArray<{ icon: LucideIcon; test: RegExp }> = [
   { icon: Terminal, test: /^(bash|shell|sh|exec|terminal|run_command)/i },
@@ -378,7 +385,9 @@ const CHANNEL_PREFIXES: ReadonlyArray<{ label: string; prefix: string }> = [
   { prefix: "discord:", label: "Discord" },
   { prefix: "gchat:", label: "Google Chat" },
   { prefix: "gh:", label: "GitHub" },
+  { prefix: "gmail:", label: "Gmail" },
   { prefix: "linear:", label: "Linear" },
+  { prefix: "notion:", label: "Notion" },
   { prefix: "pancake:", label: "Pancake" },
   { prefix: "teams:", label: "Teams" },
   { prefix: "twilio:", label: "Twilio" },
@@ -387,6 +396,7 @@ const CHANNEL_PREFIXES: ReadonlyArray<{ label: string; prefix: string }> = [
   { prefix: "messenger:", label: "Messenger" },
   { prefix: "whatsapp:", label: "WhatsApp" },
   { prefix: "cron:", label: "Cron" },
+  { prefix: "dream:", label: "Dream" },
 ];
 
 const STATUS_ALIASES: Readonly<Record<string, SpanStatus>> = {
@@ -579,6 +589,7 @@ interface ListRow {
 
 interface TaskListPaneProps {
   rail: boolean;
+  scroller: RefCallback<HTMLDivElement>;
   rows: ListRow[];
   agentNames: ReadonlyMap<string, string> | undefined;
   now: number;
@@ -659,6 +670,8 @@ export function TracingPanel({
   >(new Map());
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [selectedTaskKey, setSelectedTaskKey] = useState<string | null>(null);
+  const steady = useSteadyScroll(selectedTaskKey);
+  const openRef = useRef<readonly string[]>([]);
   const {
     query: filter,
     setQuery: setFilter,
@@ -684,7 +697,6 @@ export function TracingPanel({
     setTimeWindow(next);
     dropTrace();
   };
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const now = useNow();
   const [continueAttempts, setContinueAttempts] = useState<
     ReadonlyMap<string, ContinueAttempt>
@@ -696,6 +708,10 @@ export function TracingPanel({
     stageAgents === undefined &&
     parseQuery(filter, ["agent"]).fields.length > 0;
 
+  const bounds = useMemo(
+    () => effectiveWindow(timeWindow, range, now),
+    [timeWindow, range, now],
+  );
   const {
     entries,
     status,
@@ -705,10 +721,8 @@ export function TracingPanel({
     fetchTrace,
     lookup,
     hasOlder,
+    isCut,
     loadOlder,
-    newCount,
-    pending,
-    showNew,
   } = useObservabilityStream({
     stream: "traces",
     projectSlug: projectSlug,
@@ -718,12 +732,12 @@ export function TracingPanel({
     rangeMs: rangeMs(range),
     window: timeWindow,
     agentId: namedAgent(filter, agents)?.id,
+    dreams: parseQuery(filter, ["channel"]).fields.some(
+      ({ value }) => value === "dream",
+    ),
+    open: openRef,
+    shownFrom: bounds.from,
   });
-
-  const bounds = useMemo(
-    () => effectiveWindow(timeWindow, range, now),
-    [timeWindow, range, now],
-  );
 
   const deferredFilter = useDeferredValue(filter);
   const query = useMemo(
@@ -736,12 +750,10 @@ export function TracingPanel({
   // Text by SealedField id.
   const [opened, setOpened] = useState(NOTHING_OPENED);
   const listed = useMemo(() => {
-    const spans = taskSearch ? mergeBackfill(entries, pending) : entries;
-
     const texts = streaming || !canReveal ? NOTHING_OPENED : opened;
 
-    return spans.map((span) => withOpenedText(span, texts));
-  }, [taskSearch, entries, pending, streaming, canReveal, opened]);
+    return entries.map((span) => withOpenedText(span, texts));
+  }, [entries, streaming, canReveal, opened]);
   const askedRef = useRef(new Map<string, "asked" | "failed">());
   // Each call is one audit row, so only what the viewer opens is asked for, once. A failed call
   // is asked again only when the viewer opens the span again (`retry`), never by a live update.
@@ -802,7 +814,7 @@ export function TracingPanel({
     const anyStatusMatched: SpanGroup[] = [];
     for (const group of allGroups) {
       const { root } = group;
-      if (root.startTimeMs < bounds.from || root.startTimeMs > bounds.to) {
+      if (root.startTimeMs < bounds.from || root.startTimeMs >= bounds.to) {
         continue;
       }
       if (!matchesTaskQuery(group, anyStatus, now)) continue;
@@ -839,11 +851,19 @@ export function TracingPanel({
     [allGroups],
   );
 
-  const visibleGroups = useMemo(
-    () => groups.slice(0, visibleCount),
-    [groups, visibleCount],
-  );
-  const remaining = groups.length - visibleGroups.length;
+  const listView = `${stageSlug}|${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
+  const {
+    visible: visibleGroups,
+    remaining,
+    show,
+    showMore,
+  } = useVisibleRows({
+    rows: groups,
+    keyOf: groupKey,
+    pageSize: PAGE_SIZE,
+    view: listView,
+    steady: steady,
+  });
   const taskMissing = taskSearch && history === "loaded" && groups.length === 0;
   const [retriedFilter, setRetriedFilter] = useState<string | null>(null);
   const taskWaiting = taskMissing && retriedFilter !== deferredFilter;
@@ -858,29 +878,69 @@ export function TracingPanel({
     return () => clearTimeout(timer);
   }, [taskWaiting, deferredFilter, refresh]);
   const loadMore = useCallback((): void => {
-    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    if (remaining > 0) showMore();
     else loadOlder();
-  }, [remaining, loadOlder]);
+  }, [remaining, loadOlder, showMore]);
   const end = historyEnd({
     status: status,
     // The socket answers one history question at a time, so older pages wait for a lookup.
     history: lookup?.loading ? "loading" : history,
     hasOlder: hasOlder,
+    isCut: isCut,
     remaining: remaining,
   });
 
+  // With nothing picked, the newest run at load stays open; the next one must not replace it.
+  const [shown, setShown] = useState({ key: "", view: listView });
   const selectedGroup = useMemo(() => {
     // The listed run first. One whose status moved it out of the tab keeps its waterfall.
-    for (const group of [...visibleGroups, ...anyStatusGroups]) {
-      if (spanKey(group.root) === selectedTaskKey) return group;
-      const subagent = group.subagents.find(
-        (candidate) => spanKey(candidate.root) === selectedTaskKey,
-      );
-      if (subagent) return subagent;
-    }
+    const candidates = [...visibleGroups, ...anyStatusGroups].flatMap(
+      (group) => [group, ...group.subagents],
+    );
+    const find = (key: string | null): SpanGroup | undefined =>
+      key === null
+        ? undefined
+        : candidates.find((group) =>
+            taskRuns(group).some((run) => spanKey(run) === key),
+          );
 
-    return visibleGroups[0] ?? null;
-  }, [visibleGroups, anyStatusGroups, selectedTaskKey]);
+    return (
+      find(selectedTaskKey) ??
+      (shown.view === listView ? find(shown.key) : undefined) ??
+      visibleGroups[0] ??
+      null
+    );
+  }, [visibleGroups, anyStatusGroups, selectedTaskKey, shown, listView]);
+  const shownKey = selectedGroup ? groupKey(selectedGroup) : "";
+  if (
+    (history === "loaded" || history === "failed") &&
+    (shownKey !== shown.key || listView !== shown.view)
+  ) {
+    setShown({ key: shownKey, view: listView });
+  }
+  // An older page can bring the first run of the open task, which then names it.
+  if (
+    shownKey !== selectedTaskKey &&
+    selectedGroup &&
+    taskRuns(selectedGroup).some((run) => spanKey(run) === selectedTaskKey)
+  ) {
+    setSelectedTaskKey(shownKey);
+  }
+  // While someone reads or filters, a full list keeps the drawn tasks too: one trace names its
+  // whole task.
+  const keepsDrawn = steady.reading || deferredFilter !== "";
+  const openTraces = useMemo(
+    () => [
+      ...(selectedGroup
+        ? [selectedGroup, ...selectedGroup.subagents].flatMap((group) =>
+            taskRuns(group).map(({ traceId }) => traceId),
+          )
+        : []),
+      ...(keepsDrawn ? visibleGroups.map(({ root }) => root.traceId) : []),
+    ],
+    [selectedGroup, keepsDrawn, visibleGroups],
+  );
+  useLatestRef(openRef, openTraces);
   // Counts each time the viewer opens a run, so opening one again retries its failed calls.
   const [openings, setOpenings] = useState(0);
   const seenOpeningRef = useRef(openings);
@@ -898,24 +958,27 @@ export function TracingPanel({
     }
   }, [selectedGroup, selectedTaskKey, openings, selectedKey, toggled, reveal]);
   const listRows = useMemo<ListRow[]>(
-    () =>
-      visibleGroups.flatMap((group): ListRow[] => [
-        { group: group, parent: null },
-        ...(isStackOpen(group, selectedGroup, stackChoices)
-          ? group.subagents.map((subagent): ListRow => ({
-              group: subagent,
-              parent: group,
-            }))
-          : []),
-      ]),
+    () => stackedRows(visibleGroups, selectedGroup, stackChoices),
     [visibleGroups, selectedGroup, stackChoices],
   );
+  // The open task too, also when newer ones pushed it out of the drawn rows.
+  const pricedGroups = useMemo(() => {
+    const open = anyStatusGroups.find(
+      (group) =>
+        group === selectedGroup ||
+        group.subagents.some((subagent) => subagent === selectedGroup),
+    );
+
+    return open && !visibleGroups.includes(open)
+      ? [...visibleGroups, open]
+      : visibleGroups;
+  }, [visibleGroups, anyStatusGroups, selectedGroup]);
   const { rates, loading: ratesLoading } = useModelRates(
-    listedModels(visibleGroups),
+    listedModels(pricedGroups),
   );
   const costs = useMemo(
-    () => taskCosts(visibleGroups, rates, ratesLoading),
-    [visibleGroups, rates, ratesLoading],
+    () => taskCosts(pricedGroups, rates, ratesLoading),
+    [pricedGroups, rates, ratesLoading],
   );
   const selectedSpan =
     selectedGroup?.spans.find((span) => spanKey(span) === selectedKey) ?? null;
@@ -925,14 +988,6 @@ export function TracingPanel({
     () => (selectedGroup ? chainFor(selectedGroup, groupByTrace) : []),
     [selectedGroup, groupByTrace],
   );
-
-  const filterSignature = `${filter}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
-  const [prevFilterSignature, setPrevFilterSignature] =
-    useState(filterSignature);
-  if (filterSignature !== prevFilterSignature) {
-    setPrevFilterSignature(filterSignature);
-    setVisibleCount(PAGE_SIZE);
-  }
 
   // A ?trace= focuses once (focusedRef), so a later filter edit is not re-fought.
   const focusedRef = useRef<string | null>(null);
@@ -975,12 +1030,6 @@ export function TracingPanel({
       if (history === "loading" || history === "none" || lookup?.loading) {
         return;
       }
-      // A run still going is only in the live rows held back from the list.
-      if (pending.some((span) => span.traceId === focusTraceId)) {
-        showNew();
-
-        return;
-      }
       if (fetchedRef.current !== focusKey || !lookup) {
         if (fetchTrace(focusTraceId)) fetchedRef.current = focusKey;
 
@@ -999,36 +1048,29 @@ export function TracingPanel({
 
       return;
     }
+    // A filter just cleared still has its list to come, which starts at the top again.
+    if (filter !== deferredFilter) return;
     const target = groupByTrace.get(focusTraceId) ?? groups[index];
     // oxlint-disable-next-line react/set-state-in-effect -- selection follows router ?trace=
     setSelectedTaskKey(spanKey(target.root));
     if (target !== groups[index]) openStack(groups[index]);
-    if (index >= visibleCount) {
-      setVisibleCount(index + 1);
-
-      return;
-    }
-    // A subagent's row exists once its stack opens, on the re-run (listRows is a dep).
-    const element = document.getElementById(`task-${target.root.traceId}`);
-    if (!element) return;
+    show(index, spanKey(target.root));
     focusedRef.current = focusKey;
     setOpenings((count) => count + 1);
-    element.scrollIntoView(SCROLL_NEAREST);
   }, [
     focusTraceId,
     refocusNonce,
     groups,
     allGroups,
     groupByTrace,
-    listRows,
-    visibleCount,
+    filter,
+    deferredFilter,
+    show,
     history,
     status,
     entries,
     fetchTrace,
     lookup,
-    pending,
-    showNew,
     now,
     setFilter,
     setRange,
@@ -1085,35 +1127,28 @@ export function TracingPanel({
       ) {
         return;
       }
-      const listed = listRows.findIndex((row) => row.group === selectedGroup);
-      const index =
-        listed !== -1
-          ? listed
-          : listRows.findIndex(
-              (row) =>
-                selectedGroup !== null &&
-                row.group.subagents.includes(selectedGroup),
-            );
-      const nextIndex = Math.min(
-        listRows.length - 1 + (remaining > 0 ? 1 : 0),
-        Math.max(0, index + (event.key === "j" ? 1 : -1)),
-      );
       event.preventDefault();
-      const paged = nextIndex >= listRows.length;
-      if (paged) setVisibleCount(visibleCount + 1);
-      const next = paged ? groups[visibleCount] : listRows[nextIndex]?.group;
-      if (!next) return;
-      pickTask(next.root);
-      requestAnimationFrame(() =>
-        document
-          .getElementById(`task-${next.root.traceId}`)
-          ?.scrollIntoView(SCROLL_NEAREST),
+      const rows = stackedRows(groups, selectedGroup, stackChoices);
+      // The last match: an open stack lists the subagent itself after its task.
+      const at = rows.findLastIndex(
+        ({ group }) =>
+          selectedGroup !== null &&
+          (group === selectedGroup || group.subagents.includes(selectedGroup)),
       );
+      const next =
+        at === -1
+          ? listRows[0]
+          : (rows[at + (event.key === "j" ? 1 : -1)] ?? rows[at]);
+      if (!next) return;
+      const index = groups.indexOf(next.parent ?? next.group);
+      const { root } = next.group;
+      show(index, spanKey(root));
+      pickTask(root);
     }
     window.addEventListener("keydown", onKeyDown);
 
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [groups, listRows, remaining, selectedGroup, visibleCount, pickTask]);
+  }, [groups, listRows, selectedGroup, stackChoices, show, pickTask]);
 
   const toggle = (key: string): void => {
     setToggled((current) => flipped(current, key));
@@ -1209,16 +1244,6 @@ export function TracingPanel({
         refreshTitle={error ?? "Refresh traces"}
         isError={status === "error"}
       />
-      {newCount > 0 && !taskSearch && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="cursor-pointer"
-          onClick={showNew}
-        >
-          Show {newCount} new runs
-        </Button>
-      )}
       {error && history === "failed" && entries.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -1249,6 +1274,7 @@ export function TracingPanel({
         <TaskListPane
           // Never narrow while empty: the empty message needs the width.
           rail={rail && listRows.length > 0}
+          scroller={steady.scroller}
           rows={listRows}
           agentNames={agentNames}
           now={now}
@@ -1256,7 +1282,7 @@ export function TracingPanel({
           stackChoices={stackChoices}
           statusFilter={statusFilter}
           statusCounts={statusCounts}
-          countsPartial={hasOlder}
+          countsPartial={hasOlder || isCut}
           onFold={() => {
             setRail(!rail);
             setListKept(rail);
@@ -1644,7 +1670,9 @@ function axisLabel(ms: number): string {
 function canContinue(group: SpanGroup): boolean {
   return (
     (group.root.kind === "task" || group.root.kind === "cron") &&
-    group.status === "error"
+    group.status === "error" &&
+    // A dream has no chat to continue: the next night reads what this one did not.
+    !isDream(group.root)
   );
 }
 
@@ -1814,9 +1842,15 @@ function isTaskRunning(root: ObservabilitySpanRow, now = Date.now()): boolean {
   );
 }
 
+function isDream(span: ObservabilitySpanRow): boolean {
+  return span.kind === "task" && taskChannel(span) === "Dream";
+}
+
 // Core can ship a span kind before this build knows it.
-function kindBar(kind: ObservabilitySpanRow["kind"]): string {
-  return KIND_BAR[kind] ?? KIND_BAR["tool.call"];
+function kindBar(span: ObservabilitySpanRow): string {
+  if (isDream(span)) return DREAM_BAR;
+
+  return KIND_BAR[span.kind] ?? KIND_BAR["tool.call"];
 }
 
 function listedModels(groups: SpanGroup[]): ModelRef[] {
@@ -1864,14 +1898,6 @@ function ownerOf(
   }
 
   return undefined;
-}
-
-function parentTraceOf(span: ObservabilitySpanRow): string | undefined {
-  const parentTraceId = span.attributes?.["parent.trace_id"];
-
-  return span.kind === "subtask" && typeof parentTraceId === "string"
-    ? parentTraceId || undefined
-    : undefined;
 }
 
 // A sensitive MCP tool's run keeps a keyed hash of each input and output, and maybe a sealed copy.
@@ -1947,6 +1973,10 @@ function scheduleOf(root: ObservabilitySpanRow): string | null {
     : null;
 }
 
+function groupKey(group: SpanGroup): string {
+  return spanKey(group.root);
+}
+
 function spanKey(span: ObservabilitySpanRow): string {
   return `${span.traceId}:${span.spanId}`;
 }
@@ -1958,6 +1988,8 @@ function spanLabel(span: ObservabilitySpanRow): string {
     return typeof toolName === "string" ? toolName : "tool call";
   }
   if (span.kind === "model.step") {
+    const stepName = span.attributes?.["agent.step_name"];
+    if (typeof stepName === "string") return stepName;
     const stepNumber = span.attributes?.["agent.step_number"];
 
     return typeof stepNumber === "number" ? `step ${stepNumber + 1}` : "step";
@@ -2024,6 +2056,23 @@ function spanTokens(span: ObservabilitySpanRow): number | undefined {
     numericAttribute(span, "usage.total_tokens") ??
     numericAttribute(span, "model.total_tokens")
   );
+}
+
+/** Each task, followed by its subagents while its stack is open. */
+function stackedRows(
+  groups: readonly SpanGroup[],
+  selected: SpanGroup | null,
+  choices: ReadonlyMap<string, boolean>,
+): ListRow[] {
+  return groups.flatMap((group): ListRow[] => [
+    { group: group, parent: null },
+    ...(isStackOpen(group, selected, choices)
+      ? group.subagents.map((subagent): ListRow => ({
+          group: subagent,
+          parent: group,
+        }))
+      : []),
+  ]);
 }
 
 // Null with no `status:` token (the All tab); undefined when tokens disagree or name an
@@ -2141,13 +2190,6 @@ function taskRuns(group: SpanGroup): ObservabilitySpanRow[] {
       span === group.root ||
       (isRootSpanKind(span.kind) && span.kind !== "subtask"),
   );
-}
-
-function taskKey(root: ObservabilitySpanRow): string {
-  const taskId =
-    root.attributes?.["task.root_id"] ?? root.attributes?.["task.id"];
-
-  return typeof taskId === "string" && taskId ? taskId : root.traceId;
 }
 
 function timelinePct(ms: number, scale: TimelineScale): number {
@@ -2527,12 +2569,14 @@ function SpanDetails({
     [span],
   );
   const modelId = span.attributes?.["model.id"];
+  const change = attributeText(span.attributes?.["dream.change"]);
   const sealedError = span.attributes?.[`${SEALED_ERROR}${SEALED_SUFFIX}`];
 
   // minmax(0,1fr): a long unbroken payload would otherwise widen the track past the panel.
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
       <SpanTimings span={span} />
+      {change && <p className="text-sm">{change}</p>}
       {span.error && (
         <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {typeof sealedError === "string" ? (
@@ -2765,7 +2809,11 @@ function SpanLine({
   span: ObservabilitySpanRow;
 }): React.JSX.Element {
   if (isTaskRow) {
-    const name = span.kind === "cron" ? "scheduled run" : spanLabel(span);
+    const name = isDream(span)
+      ? "dream"
+      : span.kind === "cron"
+        ? "scheduled run"
+        : spanLabel(span);
 
     return (
       <span className="block min-w-0 truncate font-medium" title={name}>
@@ -2816,12 +2864,16 @@ function StepLine({
 
   return (
     <TraceLine>
-      <TraceTitle strong>{name}</TraceTitle>
-      {cost !== undefined && tokens !== undefined && (
-        <TraceDescription>{cost}</TraceDescription>
-      )}
+      <TraceTitle strong className="shrink-0">
+        {name}
+      </TraceTitle>
       {tokens !== undefined && (
-        <TraceDescription>{formatNumber(tokens)} tok</TraceDescription>
+        <TraceDescription className="min-w-0 shrink">
+          <span className="block truncate">
+            {cost !== undefined && <span className="mr-2">{cost}</span>}
+            {formatNumber(tokens)} tok
+          </span>
+        </TraceDescription>
       )}
       {hasChildren && (
         <button
@@ -3152,6 +3204,7 @@ function TaskListFold({
 
 function TaskListPane({
   rail,
+  scroller,
   rows,
   agentNames,
   now,
@@ -3170,9 +3223,10 @@ function TaskListPane({
 }: TaskListPaneProps): React.JSX.Element {
   return (
     <div
+      ref={scroller}
       data-scroll-pane
       className={cn(
-        "fade-block max-h-72 shrink-0 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
+        "fade-block max-h-72 shrink-0 [overflow-anchor:none] overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
         rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-96",
       )}
     >
@@ -3258,6 +3312,7 @@ function TaskListPane({
         failed={end.failed}
         loading={end.loading}
         label={rows.length === 0 ? "" : "Loading older tasks…"}
+        note={end.note}
         onLoad={onLoadMore}
       />
     </div>
@@ -3286,14 +3341,31 @@ const TaskListRow = memo(function TaskListRow({
       ? TASK_STATUS_WORD[status].toLowerCase()
       : null;
   const subagents = subagentNames === "" ? [] : subagentNames.split("\n");
+  const kindName = isDream(root)
+    ? "Dream"
+    : root.kind === "cron"
+      ? "Scheduled run"
+      : null;
 
   return (
     <div
+      data-row-key={spanKey(root)}
       className={cn(
-        "flex h-7.5 items-center border-b border-border/40 text-sm transition-colors",
+        "relative flex h-7.5 items-center border-b border-border/40 text-sm transition-colors",
         isSelected ? "bg-accent" : "hover:bg-accent/50",
       )}
     >
+      {kindName && (
+        <span
+          title={kindName}
+          className={cn(
+            "absolute inset-y-2 left-0.5 w-0.75 rounded-full forced-color-adjust-none",
+            kindBar(root),
+          )}
+        >
+          <span className="sr-only">{kindName}</span>
+        </span>
+      )}
       <button
         type="button"
         id={`task-${root.traceId}`}
@@ -3611,7 +3683,7 @@ function TimelineBar({
   const barColor = failed
     ? "bg-destructive/70 dark:bg-destructive"
     : ((span.name === WAIT_SPAN_NAME ? WAIT_BAR[span.status] : undefined) ??
-      kindBar(span.kind));
+      kindBar(span));
   const end = runsToNow
     ? (scale.nowMs ?? scale.startMs + scale.spanMs)
     : Math.max(span.endTimeMs, span.startTimeMs);

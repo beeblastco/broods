@@ -229,7 +229,7 @@ flowchart LR
 - One release serves every config plane. Plane `dev` reads its admin key from `CONVEX_DEPLOY_KEY_DEV`. Add a plane to the array, never a release per stage.
 - Convex decrypts and returns only the token and webhook path. The forwarder never holds `ACCOUNT_CONFIG_ENCRYPTION_SECRET`.
 - A plane that errors keeps its last answer, so a Convex blip closes no socket. `/healthz` never waits on Convex; `/readyz` is `503` until the first plane answers.
-- A webhook that still rejects an event after three tries loses it.
+- A webhook gets three tries when the request fails (a timeout, a network error, a redirect) or it answers `408`, `429` or a `5xx`. Any other refusal loses the event on the first try.
 
 A Discord socket, from `apps/discord-forwarder/src/socket.ts`:
 
@@ -239,6 +239,7 @@ stateDiagram-v2
   connecting --> ready: READY or RESUMED
   connecting --> exhausted: no IDENTIFY left
   exhausted --> connecting: window has room
+  connecting --> backoff: other close, or not ready in 30 s
   ready --> backoff: socket closed
   backoff --> connecting: after backoff delay
   connecting --> fatal: close 4004, 4010 to 4014
@@ -256,7 +257,7 @@ stateDiagram-v2
 | Symptom                                                        | Fix                                                                                             |
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | Core exits at boot naming a secret                             | Set the missing service secret in the pod env                                                   |
-| New route answers `404`, or reaches the wrong plane            | `bun run --filter @broods/edge generate kubernetes`, land it in infra                           |
+| New route answers `404`, or reaches the wrong plane            | `bun run --cwd apps/edge generate kubernetes`, land it in infra                                 |
 | Crons never fire, sandbox deletes leave reservations           | Point `BROODS_ACCOUNT_MANAGE_URL` at core in-cluster; match `SERVICE_AUTH_SECRET` on both sides |
 | Every agent config fails to decrypt                            | Put the value that wrapped the keys back in `ACCOUNT_CONFIG_ENCRYPTION_SECRET`                  |
 | `deny-all` or `restricted` `lambda` sandboxes fail to launch   | Set `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN` from the `microvmEgressNetworkConnectorArn` output   |

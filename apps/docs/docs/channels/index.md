@@ -1,10 +1,12 @@
 ---
-title: Channels
+title: "Chat channels for Slack, Telegram, Discord & more"
+description: Connect TypeScript AI agents to 15 channels including Slack, Telegram, Discord, GitHub, Linear, Notion, WhatsApp, Teams, Gmail and Twilio SMS.
+sidebar_label: Channels
 ---
 
 # Channels
 
-A channel puts your agent in Slack, Telegram, Discord, GitHub, Linear, Pancake, Zalo, WhatsApp, Microsoft Teams, Google Chat, Twilio SMS, Messenger or Instagram. Messages that arrive there become agent turns, and the answer goes back to the same place.
+A channel puts your agent in Slack, Telegram, Discord, GitHub, Linear, Notion, Pancake, Zalo, WhatsApp, Microsoft Teams, Google Chat, Gmail, Twilio SMS, Messenger or Instagram. Messages that arrive there become agent turns, and the answer goes back to the same place.
 
 - A connection is one app install and holds its credentials, such as a Slack bot token.
 - A channel names one room the connection answers in, such as `#product-eng`.
@@ -46,21 +48,23 @@ An agent can hold several connections of different providers. One connection bel
 
 ## Supported channels
 
-| Provider                  | Reaches                                | Required connection fields                                 | Commands |
-| ------------------------- | -------------------------------------- | ---------------------------------------------------------- | -------- |
-| [Telegram](telegram.md)   | private chats, groups, forum topics    | `botToken`, `webhookSecret`                                | yes      |
-| [Slack](slack.md)         | channels, private groups, DMs          | `botToken`, `signingSecret`                                | yes      |
-| [Discord](discord.md)     | guild channels and threads             | `botToken`, `publicKey`                                    | yes      |
-| [GitHub](github.md)       | issues, pull requests, comment threads | `webhookSecret`, `appId`, `privateKey`                     | no       |
-| [Linear](linear.md)       | issue comments that mention the agent  | `apiKey`, `webhookSecret`, `userName`                      | no       |
-| [Pancake](pancake.md)     | Pancake inbox messages and comments    | `pageId`, `pageAccessToken`, `webhookSecret`               | no       |
-| [Zalo](zalo.md)           | private chats and groups               | `botToken`, `webhookSecret`                                | yes      |
-| [WhatsApp](whatsapp.md)   | customer chats with a business number  | `accessToken`, `appSecret`, `phoneNumberId`, `verifyToken` | yes      |
-| [Teams](teams.md)         | personal chats, group chats, channels  | `appId`, `appPassword`, `appTenantId`                      | yes      |
-| [Google Chat](gchat.md)   | direct messages, @-mentions in spaces  | `credentials`, `googleChatProjectNumber` or `endpointUrl`  | yes      |
-| [Twilio SMS](twilio.md)   | SMS and MMS to a Twilio number         | `accountSid`, `authToken`                                  | yes      |
-| [Instagram](instagram.md) | professional account DMs               | `accessToken`, `accountId`, `appSecret`, `verifyToken`     | yes      |
-| [Messenger](messenger.md) | Facebook Page DMs                      | `appSecret`, `pageAccessToken`, `verifyToken`              | yes      |
+| Provider                  | Reaches                                | Required connection fields                                                                   | Commands |
+| ------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------- | -------- |
+| [Telegram](telegram.md)   | private chats, groups, forum topics    | `botToken`, `webhookSecret`                                                                  | yes      |
+| [Slack](slack.md)         | channels, private groups, DMs          | `botToken`, `signingSecret`                                                                  | yes      |
+| [Discord](discord.md)     | guild channels and threads             | `botToken`, `publicKey`                                                                      | yes      |
+| [GitHub](github.md)       | issues, pull requests, comment threads | `webhookSecret`, `appId`, `privateKey`                                                       | no       |
+| [Linear](linear.md)       | issue comments that mention the agent  | `apiKey`, `webhookSecret`, `userName`                                                        | no       |
+| [Notion](notion.md)       | page comments that address the agent   | `token`, `verificationToken`                                                                 | no       |
+| [Pancake](pancake.md)     | Pancake inbox messages and comments    | `pageId`, `pageAccessToken`, `webhookSecret`                                                 | no       |
+| [Zalo](zalo.md)           | private chats and groups               | `botToken`, `webhookSecret`                                                                  | yes      |
+| [WhatsApp](whatsapp.md)   | customer chats with a business number  | `accessToken`, `appSecret`, `phoneNumberId`, `verifyToken`                                   | yes      |
+| [Teams](teams.md)         | personal chats, group chats, channels  | `appId`, `appPassword`, `appTenantId`                                                        | yes      |
+| [Google Chat](gchat.md)   | direct messages, @-mentions in spaces  | `credentials`, `googleChatProjectNumber` or `endpointUrl`                                    | yes      |
+| [Gmail](gmail.md)         | new mail in one inbox                  | `mailbox`, OAuth grant, `topicName`, `subscription`, `serviceAccountEmail`, `allowedUserIds` | no       |
+| [Twilio SMS](twilio.md)   | SMS and MMS to a Twilio number         | `accountSid`, `authToken`                                                                    | yes      |
+| [Instagram](instagram.md) | professional account DMs               | `accessToken`, `accountId`, `appSecret`, `verifyToken`                                       | yes      |
+| [Messenger](messenger.md) | Facebook Page DMs                      | `appSecret`, `pageAccessToken`, `verifyToken`                                                | yes      |
 
 Store every secret with `broods env set NAME` and reference it with `env("NAME")`. Never inline a token.
 
@@ -96,7 +100,7 @@ A connection that declares no channel and no `allowedChannelIds` fails `broods d
 
 ## Chat commands
 
-Telegram, Slack, Discord, Zalo, WhatsApp, Teams, Google Chat, Twilio, Messenger and Instagram route these commands to Broods instead of the agent. GitHub, Linear and Pancake pass slash text to the agent as normal input.
+Telegram, Slack, Discord, Zalo, WhatsApp, Teams, Google Chat, Twilio, Messenger and Instagram route these commands to Broods instead of the agent. GitHub, Linear, Notion and Pancake pass slash text to the agent as normal input.
 
 | Command                                   | Effect                                                                               |
 | ----------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -116,10 +120,10 @@ An ordinary message sent while the agent is busy steers the running turn. See [C
 
 When every worker slot is busy and the run queue behind them is full, a new message is turned away before it is counted against the plan or recorded. Where the provider sends a delivery again after a server error, Broods answers `503` with `Retry-After`, and the message is admitted on the first retry that finds room; a retry that arrives while the queue is still full gets another `503`. Everywhere else the chat is told the agent is busy, so the sender can try again.
 
-| Provider                                                                                     | A message the full queue turns away           |
-| -------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Telegram, Slack messages, WhatsApp, Messenger, Instagram, Linear                             | `503`, the provider sends it again            |
-| Discord, Slack slash commands and buttons, GitHub, Pancake, Zalo, Teams, Google Chat, Twilio | acked, and the chat is told the agent is busy |
+| Provider                                                                                             | A message the full queue turns away           |
+| ---------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| Telegram, Slack messages, WhatsApp, Messenger, Instagram, Linear                                     | `503`, the provider sends it again            |
+| Discord, Slack slash commands and buttons, GitHub, Notion, Pancake, Zalo, Teams, Google Chat, Twilio | acked, and the chat is told the agent is busy |
 
 An account out of budget hears its plan refusal instead, full queue or not.
 
@@ -155,6 +159,8 @@ Tools other than `send-update` appear only where the provider supports them. The
 | Messenger   | sent as links                     | sent as links                     | text only               |
 | GitHub      | links in text                     | links in text                     | text only               |
 | Linear      | links in text                     | links in text                     | text only               |
+| Notion      | links in text                     | links in text                     | text only               |
+| Notion      | links in text                     | links in text                     | text only               |
 
 Where a provider has no document endpoint, `send-files` posts the links as text and tells the model so. If a provider rejects pictures, `send-images` falls back to sending them as documents or links. A caption rides the first message only.
 
@@ -177,6 +183,8 @@ Media sent to the agent is read while the turn runs.
 | Twilio      | MMS pictures, audio and video                                              |
 | GitHub      | none. A pasted image stays a markdown URL in the text                      |
 | Linear      | none. A pasted image stays a markdown URL in the text                      |
+| Notion      | files attached to the comment                                              |
+| Notion      | files attached to the comment                                              |
 
 The limits are 6 MB per picture, 25 MB for anything else, and 10 attachments per message. The media type comes from the bytes, not the provider's label. An attachment that cannot be read becomes a line of text saying so, and the rest of the message still arrives.
 
@@ -216,7 +224,7 @@ A failed transcription never drops the message. The note names the cause, such a
 
 ## Shared behavior
 
-- Typing and reactions. An accepted message triggers a typing indicator and a reaction where the provider supports them. Telegram and Slack reactions are configurable with `reactionEmoji`. GitHub and Linear react with eyes. Zalo, Teams, Messenger and Instagram show typing only. WhatsApp shows typing and reacts only when the agent calls `send-reactions`. Pancake, Google Chat and Twilio do neither.
+- Typing and reactions. An accepted message triggers a typing indicator and a reaction where the provider supports them. Telegram and Slack reactions are configurable with `reactionEmoji`. GitHub and Linear react with eyes. Zalo, Teams, Messenger and Instagram show typing only. WhatsApp shows typing and reacts only when the agent calls `send-reactions`. Pancake, Notion, Google Chat and Twilio do neither.
 - Edits. Editing a message never starts a run, on any channel. Send a new message to correct the agent.
 - Tool approval. Tools with `needsApproval` are denied on channel turns with `Tool approval is only supported through the direct API.` The model gets two more passes to answer without them; a third denial ends the turn with a message saying so. Keep approval-gated tools off channel agents.
 - Errors. If a turn fails, the room receives a short `⚠️` line with the error simplified, for example a quota or timeout message.

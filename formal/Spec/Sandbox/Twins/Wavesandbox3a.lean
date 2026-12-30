@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Sandbox.Twins.Wavesandbox8a
 
 /-!
 The recorder cannot see `#private` fields, so a method whose effects carry `#config`, `#env`, `#shared`
@@ -188,6 +189,7 @@ private def refreshBuildingSnapshots (_call : Json) : Prog Json := do
 
 /-- `DEFAULT_SIZE` in `sandbox-sizes.ts`. -/
 private def defaultSize : String := "xsmall"
+private def workdirDefaultSize : String := "small"
 
 /-- `resolveSandboxSpecs`. -/
 private def resolveSandboxSpecs (call : Json) : Prog Json := do
@@ -197,10 +199,11 @@ private def resolveSandboxSpecs (call : Json) : Prog Json := do
   let base := field sizes defaultSize
   if provider == "sandbox" then
     let resources ← Prog.effect "workdirResources" [input]
+    let given := field sizes workdirDefaultSize
     return obj
-      [("vcpu", orElse (field resources "cpu") (field base "vcpu")),
-       ("memoryMb", orElse (field resources "memoryMb") (field base "memoryMb")),
-       ("storageGb", orElse (field resources "diskGb") (field base "storageGb"))]
+      [("vcpu", orElse (field resources "cpu") (field given "vcpu")),
+       ("memoryMb", orElse (field resources "memoryMb") (field given "memoryMb")),
+       ("storageGb", orElse (field resources "diskGb") (field given "storageGb"))]
   if provider == "lambda" then return Twin.moduleValue call "MICROVM_SPECS"
   if provider == "worker" then return Twin.moduleValue call "WORKER_SPECS"
   let size := field input "size"
@@ -268,21 +271,23 @@ private def workdirInstanceInfo (call : Json) : Prog Json := do
   let some id ← reservedId call | return Json.null
   Prog.catchFail
     (do
-      let sandbox ← Prog.effect "this.#client.sandboxes.get" [id]
+      let sandbox ← Wavesandbox8a.lookUp id
       let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
       let errorMessage ←
         if str state == "error" then Prog.effect "workdirRecordError" [sandbox] else pure undef
       pure (obj [("externalId", id), ("state", state), ("errorMessage", errorMessage)]))
     (fun error => do
-      let gone ← Prog.effect "isSandboxGoneError" [error]
+      if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
+      let gone ← Prog.effect "hostAnswersGone" [error]
       if truthy gone then
         pure (obj [("externalId", id), ("state", toJson "terminating")])
       else
         Prog.fail error)
 
 /-- `workdirRecordError`. -/
-private def workdirRecordError (call : Json) : Prog Json :=
-  Prog.effect "configString" [field (Twin.field (Twin.callArg call 0) "data") "error"]
+private def workdirRecordError (call : Json) : Prog Json := do
+  let record ← Prog.effect "workdirRecord" [Twin.callArg call 0]
+  Prog.effect "configString" [field record "error"]
 
 /-- Both harness sessions' `runCommand`: spawn, then the process collects its own output. -/
 private def runCommand (call : Json) : Prog Json := do
@@ -365,7 +370,7 @@ private def microvmWriteFile (call : Json) : Prog Json := do
     [toJson s!"mkdir -p {quotedDir} && printf %s {quotedContent} | base64 -d > {quotedPath}",
      if isUndef signal then undef else obj [("abortSignal", signal)]]
   if num? (field result "exitCode") != some 0 then
-    Prog.fail (← Prog.effect "microvmError" [toJson "write file", result])
+    Prog.fail (← Prog.effect "shellProcessError" [toJson "write file", result, toJson "MicroVM"])
   return undef
 
 /-- The most chunks one read takes in this model. The TypeScript loop has no bound. -/

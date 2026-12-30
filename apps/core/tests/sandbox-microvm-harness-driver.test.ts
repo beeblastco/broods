@@ -8,6 +8,11 @@ import {
   HARNESS_OUTPUT_MAX_BYTES,
 } from "../src/harness/sandbox/harness-shell-process.ts";
 import { SandboxOutputTooLargeError } from "../src/shared/errors.ts";
+import {
+  type FakeHarnessProcess,
+  harnessLookOutput,
+  isHarnessLook,
+} from "./helpers/harness-look.ts";
 
 const encoder = new TextEncoder();
 
@@ -155,6 +160,27 @@ describe("MicrovmHarnessDriver", () => {
     expect(executor.commandCalls).toBe(commandCalls);
   });
 
+  test("looks at a bridge no more once its session stops", async () => {
+    const executor = fakeExecutor(true);
+    executor.runProcessesUntilKilled(new Uint8Array());
+    const driver = new MicrovmHarnessDriver(
+      { ...driverOptions(), bridge: true },
+      executor.value as never,
+    );
+    const { session } = await driver.createSession({
+      identity: "bootstrap-v1",
+    });
+    const bridge = await session.spawnCommand({ command: "node bridge.mjs" });
+    const ended = bridge.wait().then(null, (error: Error) => error.message);
+    await session.stop();
+
+    expect(await ended).toBe("The harness session is stopped");
+    const commandCalls = executor.commandCalls;
+    await Bun.sleep(200);
+    expect(executor.commandCalls).toBe(commandCalls);
+    expect(executor.runningProcesses).toBe(1);
+  });
+
   test("refuses to stitch a file that changed between chunks", async () => {
     const executor = fakeExecutor(true);
     const driver = new MicrovmHarnessDriver(
@@ -254,15 +280,7 @@ function fakeExecutor(isFirstCreate: boolean, afterAcquire?: () => void) {
   let longRunningStdout: Uint8Array | undefined;
   let killCalls = 0;
   let commandCalls = 0;
-  const processes = new Map<
-    string,
-    {
-      stdout: Uint8Array;
-      stderr: Uint8Array;
-      exitCode: number;
-      running: boolean;
-    }
-  >();
+  const processes = new Map<string, FakeHarnessProcess>();
 
   return {
     acquisitions: acquisitions,
@@ -340,6 +358,11 @@ function fakeExecutor(isFirstCreate: boolean, afterAcquire?: () => void) {
 
           return result();
         }
+        if (isHarnessLook(request.code) && processRoot) {
+          return result(
+            harnessLookOutput(request.code, processes.get(processRoot)),
+          );
+        }
         const chunk = request.code.match(
           /if \[ -f '([^']+)' \]; then stat .* tail -c \+(\d+) .* head -c (\d+)/,
         );
@@ -360,16 +383,6 @@ function fakeExecutor(isFirstCreate: boolean, afterAcquire?: () => void) {
 
           return result(`${stamp}\n${Buffer.from(bytes).toString("base64")}`);
         }
-        if (request.code.includes('echo "done $(cat') && processRoot) {
-          const process = processes.get(processRoot);
-
-          if (!process) return result("unknown\n");
-
-          return result(
-            process.running ? "running\n" : `done ${process.exitCode}\n`,
-          );
-        }
-
         const write = request.code.match(
           /printf %s '([^']*)' \| base64 -d > '([^']+)'/,
         );

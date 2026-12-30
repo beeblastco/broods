@@ -4,11 +4,13 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
 } from "@/app/components/DataTable";
 import { DeleteZone } from "@/app/components/DangerZone";
+import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { DetailRows, type DetailRow } from "@/app/components/DetailSections";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState, PageLink } from "@/app/components/EmptyState";
@@ -18,6 +20,11 @@ import { StatusWord } from "@/app/components/StatusDot";
 import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
 import {
   Dialog,
   DialogContent,
@@ -52,7 +59,7 @@ import {
 } from "@broods/convex/model/policyRules";
 import type { FunctionReturnType } from "convex/server";
 import { useMutation, useQuery } from "convex/react";
-import { Plus } from "lucide-react";
+import { PanelRight, Pencil, Plus, Trash2, Unlink } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useQueryState } from "nuqs";
@@ -83,8 +90,12 @@ export function RolesPanel(): React.JSX.Element {
   const canChange = can("access:write");
   const roles = useQuery(api.access.listRoles, {});
   const policies = useQuery(api.access.listPolicies, {});
+  const removeRole = useMutation(api.access.removeRole);
   const [selectedName, setSelectedName] = useQueryState("sel", parseAsName);
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<CustomRole | null>(null);
+  const [deleting, setDeleting] = useState<CustomRole | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const list = useListState({
     rows: roles ?? NO_ROWS,
     fields: QUERY_FIELDS,
@@ -164,42 +175,89 @@ export function RolesPanel(): React.JSX.Element {
             </tr>
           </DataTableHeader>
           <DataTableBody>
-            {list.shown.map((role) => (
-              <DataTableRow
-                key={role.name}
-                selected={selectedName === role.name}
-                onClick={() =>
-                  setSelectedName(selectedName === role.name ? null : role.name)
-                }
-              >
-                <DataTableCell className="font-medium">
-                  {role.name}
-                </DataTableCell>
-                <DataTableCell muted className="max-w-72 truncate">
-                  {role.description}
-                </DataTableCell>
-                <DataTableCell muted={role.kind === "built-in"}>
-                  {role.kind === "built-in" ? "all" : role.policyIds.length}
-                </DataTableCell>
-                <DataTableCell muted={role.members.length === 0}>
-                  {role.members.length === 0 ? (
-                    "—"
-                  ) : (
-                    <WhoGroup actors={role.members} />
-                  )}
-                </DataTableCell>
-                <DataTableCell muted>
-                  {role.kind === "custom" ? formatDate(role.createdAt) : "—"}
-                </DataTableCell>
-                <DataTableCell>
-                  <Who
-                    actor={
-                      (role.kind === "custom" && role.createdBy) || PLATFORM
-                    }
-                  />
-                </DataTableCell>
-              </DataTableRow>
-            ))}
+            {list.shown.map((role) => {
+              const custom = role.kind === "custom" ? role : null;
+              const editable = canChange && custom !== null;
+              const isSelected = selectedName === role.name;
+
+              return (
+                <DataTableRow
+                  key={role.name}
+                  selected={isSelected}
+                  onClick={() => setSelectedName(isSelected ? null : role.name)}
+                  menu={
+                    <>
+                      <ContextMenuGroup>
+                        <ContextMenuItem
+                          className="cursor-pointer"
+                          onClick={() =>
+                            setSelectedName(isSelected ? null : role.name)
+                          }
+                        >
+                          <PanelRight />
+                          {isSelected ? "Close details" : "Open details"}
+                        </ContextMenuItem>
+                        {editable && custom && (
+                          <ContextMenuItem
+                            className="cursor-pointer"
+                            onClick={() => setEditing(custom)}
+                          >
+                            <Pencil />
+                            Edit
+                          </ContextMenuItem>
+                        )}
+                        <DataTableCopyItem
+                          value={role.name}
+                          label="Copy name"
+                        />
+                      </ContextMenuGroup>
+                      {editable && custom && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuGroup>
+                            <ContextMenuItem
+                              variant="destructive"
+                              className="cursor-pointer"
+                              onClick={() => setDeleting(custom)}
+                            >
+                              <Trash2 />
+                              Delete
+                            </ContextMenuItem>
+                          </ContextMenuGroup>
+                        </>
+                      )}
+                    </>
+                  }
+                >
+                  <DataTableCell className="font-medium">
+                    {role.name}
+                  </DataTableCell>
+                  <DataTableCell muted className="max-w-72 truncate">
+                    {role.description}
+                  </DataTableCell>
+                  <DataTableCell muted={role.kind === "built-in"}>
+                    {role.kind === "built-in" ? "all" : role.policyIds.length}
+                  </DataTableCell>
+                  <DataTableCell muted={role.members.length === 0}>
+                    {role.members.length === 0 ? (
+                      "—"
+                    ) : (
+                      <WhoGroup actors={role.members} />
+                    )}
+                  </DataTableCell>
+                  <DataTableCell muted>
+                    {role.kind === "custom" ? formatDate(role.createdAt) : "—"}
+                  </DataTableCell>
+                  <DataTableCell>
+                    <Who
+                      actor={
+                        (role.kind === "custom" && role.createdBy) || PLATFORM
+                      }
+                    />
+                  </DataTableCell>
+                </DataTableRow>
+              );
+            })}
           </DataTableBody>
         </DataTable>
         {list.shown.length === 0 && (
@@ -208,6 +266,33 @@ export function RolesPanel(): React.JSX.Element {
       </DetailSplit>
       {creating && (
         <RoleDialog policies={policies} onClose={() => setCreating(false)} />
+      )}
+      {editing && (
+        <RoleDialog
+          role={editing}
+          policies={policies}
+          onClose={() => setEditing(null)}
+        />
+      )}
+      {deleting && (
+        <DeleteConfirmDialog
+          open
+          onOpenChange={(open) => !open && setDeleting(null)}
+          resourceName={deleting.name}
+          resourceType="role"
+          critical={false}
+          isDeleting={isDeleting}
+          onConfirm={async (): Promise<void> => {
+            setIsDeleting(true);
+            try {
+              await removeRole({ roleId: deleting._id });
+              if (selectedName === deleting.name) void setSelectedName(null);
+              setDeleting(null);
+            } finally {
+              setIsDeleting(false);
+            }
+          }}
+        />
       )}
     </div>
   );
@@ -268,7 +353,7 @@ function RolePanel({
         editable && (
           <Button
             variant="outline"
-            size="sm"
+            size="xs"
             tone="muted"
             className="cursor-pointer"
             onClick={() => setEditing(true)}
@@ -324,7 +409,39 @@ function RolePanel({
           </DataTableHeader>
           <DataTableBody>
             {attached.map((policy) => (
-              <DataTableRow key={policy._id}>
+              <DataTableRow
+                key={policy._id}
+                menu={
+                  <>
+                    <ContextMenuGroup>
+                      <DataTableCopyItem
+                        value={policy.name}
+                        label="Copy name"
+                      />
+                    </ContextMenuGroup>
+                    {editable && (
+                      <>
+                        <ContextMenuSeparator />
+                        <ContextMenuGroup>
+                          <ContextMenuItem
+                            className="cursor-pointer"
+                            onClick={() =>
+                              setPolicies(
+                                role.policyIds.filter(
+                                  (id) => id !== policy._id,
+                                ),
+                              )
+                            }
+                          >
+                            <Unlink />
+                            Detach
+                          </ContextMenuItem>
+                        </ContextMenuGroup>
+                      </>
+                    )}
+                  </>
+                }
+              >
                 <DataTableCell>{policy.name}</DataTableCell>
                 <DataTableCell muted className="tabular-nums">
                   {policy.rules.length}

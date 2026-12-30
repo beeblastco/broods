@@ -1,7 +1,7 @@
 "use client";
 
 import { CopyButton } from "@/app/components/CopyButton";
-import { DataTableRow } from "@/app/components/DataTable";
+import { DataTableCopyItem, DataTableRow } from "@/app/components/DataTable";
 import {
   DetailFields,
   DetailPayload,
@@ -11,6 +11,10 @@ import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { StatusDot, type StatusTone } from "@/app/components/StatusDot";
 import { Button } from "@/app/components/ui/button";
 import {
+  ContextMenuGroup,
+  ContextMenuItem,
+} from "@/app/components/ui/context-menu";
+import {
   entryKey,
   historyEnd,
   isTraceId,
@@ -18,10 +22,11 @@ import {
   type ObservabilityLogEntry,
 } from "@/app/hooks/useObservabilityStream";
 import { LoadMore } from "@/app/components/LoadMore";
+import { useSteadyScroll, useVisibleRows } from "@/app/hooks/useLiveList";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { fadeBelow } from "@/app/lib/fadeBelow";
-import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { formatDateTimeMillis, formatTime } from "@/app/lib/formatTime";
 import { tabHref } from "@/app/lib/navigation";
 import {
@@ -33,10 +38,17 @@ import {
   type Query,
 } from "@/app/lib/queryTokens";
 import { LOG_VIEW } from "@/app/lib/urlState";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, PanelRight } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { usePathname, useSearchParams } from "next/navigation";
-import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   emptyStreamMessage,
   ObservabilityToolbar,
@@ -100,6 +112,11 @@ interface Props {
   onAgentsWanted?: () => void;
 }
 
+interface IsolateUsage {
+  toolName?: string;
+  cpuMs?: number;
+}
+
 export function MonitoringPanel({
   projectSlug,
   stageSlug,
@@ -126,17 +143,18 @@ export function MonitoringPanel({
     window: timeWindow,
     setWindow: setTimeWindow,
   } = useObservabilityView(LOG_VIEW);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const steady = useSteadyScroll(selectedKey);
+  const openRef = useRef<readonly string[]>([]);
   const now = useNow();
 
-  const viewTrace = (traceId: string): void =>
-    navigate(
-      tabHref(pathname, "tracing", searchParams.toString(), {
-        trace: traceId,
-      }),
-    );
+  const search = searchParams.toString();
+  const viewTrace = useCallback(
+    (traceId: string): void =>
+      navigate(tabHref(pathname, "tracing", search, { trace: traceId })),
+    [navigate, pathname, search],
+  );
 
-  // The stream's level follows each keystroke; the 2,000-line filter trails it.
+  // The stream's level follows each keystroke; the filter over the lines trails it.
   const wantsDebug = useMemo(
     () =>
       parseQuery(filter, LOG_QUERY_FIELDS).fields.some(
@@ -150,6 +168,10 @@ export function MonitoringPanel({
     [deferredFilter, agents],
   );
 
+  const bounds = useMemo(
+    () => effectiveWindow(timeWindow, range, now),
+    [timeWindow, range, now],
+  );
   const {
     entries,
     status,
@@ -157,9 +179,8 @@ export function MonitoringPanel({
     error,
     refresh,
     hasOlder,
+    isCut,
     loadOlder,
-    newCount,
-    showNew,
   } = useObservabilityStream({
     stream: "logs",
     projectSlug: projectSlug,
@@ -169,12 +190,9 @@ export function MonitoringPanel({
     rangeMs: rangeMs(range),
     window: timeWindow,
     minLevel: wantsDebug ? "DEBUG" : "INFO",
+    open: openRef,
+    shownFrom: bounds.from,
   });
-
-  const bounds = useMemo(
-    () => effectiveWindow(timeWindow, range, now),
-    [timeWindow, range, now],
-  );
 
   // AGENT, not <agent>: a pasted <agent> is a shell redirect.
   const firstRunCommand = `broods run AGENT "hello"${stageSlug ? ` --stage ${stageSlug}` : ""}`;
@@ -184,7 +202,7 @@ export function MonitoringPanel({
       entries.filter(
         (entry) =>
           entry.ts >= bounds.from &&
-          entry.ts <= bounds.to &&
+          entry.ts < bounds.to &&
           matchesLogQuery(entry, query),
       ),
     [entries, query, bounds],
@@ -206,24 +224,32 @@ export function MonitoringPanel({
     [entries],
   );
 
-  const filterSignature = `${filter}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
-  const [prevFilterSignature, setPrevFilterSignature] =
-    useState(filterSignature);
-  if (filterSignature !== prevFilterSignature) {
-    setPrevFilterSignature(filterSignature);
-    setVisibleCount(PAGE_SIZE);
-  }
-
-  const visible = filtered.slice(0, visibleCount);
-  const remaining = filtered.length - visible.length;
+  const { visible, remaining, showMore } = useVisibleRows({
+    rows: filtered,
+    keyOf: entryKey,
+    pageSize: PAGE_SIZE,
+    view: `${stageSlug}|${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
+    steady: steady,
+  });
+  // While someone reads or filters, a full list keeps the drawn lines too.
+  const keepsDrawn = steady.reading || deferredFilter !== "";
+  const openKeys = useMemo(
+    () => [
+      ...(selectedKey ? [selectedKey] : []),
+      ...(keepsDrawn ? visible.map(entryKey) : []),
+    ],
+    [selectedKey, keepsDrawn, visible],
+  );
+  useLatestRef(openRef, openKeys);
   const loadMore = useCallback((): void => {
-    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    if (remaining > 0) showMore();
     else loadOlder();
-  }, [remaining, loadOlder]);
+  }, [remaining, loadOlder, showMore]);
   const end = historyEnd({
     status: status,
     history: history,
     hasOlder: hasOlder,
+    isCut: isCut,
     remaining: remaining,
   });
   const selectedTraceId =
@@ -254,16 +280,6 @@ export function MonitoringPanel({
         refreshTitle={error ?? "Refresh logs"}
         isError={status === "error"}
       />
-      {newCount > 0 && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="cursor-pointer"
-          onClick={showNew}
-        >
-          Show {newCount} new logs
-        </Button>
-      )}
       {error && history === "failed" && entries.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -272,13 +288,14 @@ export function MonitoringPanel({
 
       <DetailSplit
         flush
+        scroller={steady.scroller}
         detail={
           selected && (
             <DetailPanel
               key={entryKey(selected)}
               title={selectedSummary}
               meta={
-                <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
                   <span>{sourceLabel(selected)}</span>
                   <StatusDot
                     tone={LEVEL_TONE[selected.level]}
@@ -306,7 +323,7 @@ export function MonitoringPanel({
           )
         }
       >
-        <table className="w-full table-fixed text-sm">
+        <table className="w-full table-fixed border-separate border-spacing-0 text-sm">
           <colgroup>
             <col className="w-24 md:w-46" />
             <col className="w-19" />
@@ -315,15 +332,15 @@ export function MonitoringPanel({
           </colgroup>
           <thead
             ref={fadeBelow}
-            className="sticky top-0 z-10 border-b border-border bg-card/95"
+            className="sticky top-0 z-10 bg-card/95 [&_th]:border-b [&_th]:border-border"
           >
             <tr className="text-left text-muted-foreground">
-              <th className="px-3 py-2 font-medium">Time</th>
-              <th className="px-3 py-2 font-medium">Level</th>
-              <th className="hidden px-3 py-2 font-medium md:table-cell">
+              <th className="h-9 px-3 font-medium">Time</th>
+              <th className="h-9 px-3 font-medium">Level</th>
+              <th className="hidden h-9 px-3 font-medium md:table-cell">
                 Service
               </th>
-              <th className="px-3 py-2 font-medium">Message</th>
+              <th className="h-9 px-3 font-medium">Message</th>
             </tr>
           </thead>
           <tbody>
@@ -336,6 +353,7 @@ export function MonitoringPanel({
                   entry={entry}
                   isSelected={key === selectedKey}
                   onSelect={setSelectedKey}
+                  onViewTrace={viewTrace}
                 />
               );
             })}
@@ -370,6 +388,7 @@ export function MonitoringPanel({
           failed={end.failed}
           loading={end.loading}
           label={filtered.length === 0 ? "" : "Loading older logs…"}
+          note={end.note}
           onLoad={loadMore}
         />
       </DetailSplit>
@@ -403,6 +422,26 @@ function detailRows(entry: ObservabilityLogEntry): DetailRow[] {
   });
 
   return rows;
+}
+
+function isolateUsage(data: unknown): IsolateUsage | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return undefined;
+  }
+  const toolName =
+    "toolName" in data && typeof data.toolName === "string"
+      ? data.toolName
+      : undefined;
+  const cpuMs =
+    "cpuMs" in data &&
+    typeof data.cpuMs === "number" &&
+    Number.isFinite(data.cpuMs)
+      ? data.cpuMs
+      : undefined;
+
+  return toolName !== undefined || cpuMs !== undefined
+    ? { toolName: toolName, cpuMs: cpuMs }
+    : undefined;
 }
 
 function matchesLogQuery(
@@ -497,23 +536,47 @@ const LogRow = memo(function LogRow({
   entry,
   isSelected,
   onSelect,
+  onViewTrace,
 }: {
   entry: ObservabilityLogEntry;
   isSelected: boolean;
-  onSelect: (key: string) => void;
+  onSelect: (key: string | null) => void;
+  onViewTrace: (traceId: string) => void;
 }): React.JSX.Element {
   const parsed = useMemo(() => parseLogMessage(entry.message), [entry.message]);
   const eventType = parsed.eventType ?? entry.eventType;
   const meter =
-    parsed.summary === "isolate.usage"
-      ? parseOr(configObject, entry.data)
-      : undefined;
+    parsed.summary === "isolate.usage" ? isolateUsage(entry.data) : undefined;
+  const key = entryKey(entry);
+  const traceId = isTraceId(entry.traceId) ? entry.traceId : null;
 
   return (
     <DataTableRow
+      data-row-key={key}
       selected={isSelected}
-      onClick={() => onSelect(entryKey(entry))}
+      onClick={() => onSelect(key)}
       className="align-baseline"
+      menu={
+        <ContextMenuGroup>
+          <ContextMenuItem
+            className="cursor-pointer"
+            onClick={() => onSelect(isSelected ? null : key)}
+          >
+            <PanelRight />
+            {isSelected ? "Close details" : "Open details"}
+          </ContextMenuItem>
+          {traceId && (
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => onViewTrace(traceId)}
+            >
+              <ArrowRight />
+              View trace
+            </ContextMenuItem>
+          )}
+          <DataTableCopyItem value={entry.message} label="Copy message" />
+        </ContextMenuGroup>
+      }
     >
       <td className="px-3 py-1.5 font-mono whitespace-nowrap tabular-nums text-muted-foreground">
         <span className="md:hidden">{formatTime(entry.ts)}</span>
@@ -535,10 +598,8 @@ const LogRow = memo(function LogRow({
       </td>
       <td className="px-3 py-1.5 max-w-0 truncate text-foreground/90">
         {parsed.summary}
-        {typeof meter?.toolName === "string" && (
-          <span> · {meter.toolName}</span>
-        )}
-        {typeof meter?.cpuMs === "number" && (
+        {meter?.toolName !== undefined && <span> · {meter.toolName}</span>}
+        {meter?.cpuMs !== undefined && (
           <span className="text-muted-foreground">
             {" "}
             · {meter.cpuMs.toFixed(2)} ms CPU

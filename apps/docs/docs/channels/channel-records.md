@@ -1,5 +1,7 @@
 ---
-title: Channel records
+title: Channel records for per-room agent routing
+description: Bind specific Slack channels, Discord rooms or repositories to Broods agents with per-room instructions, workspaces, policies, denied tools and routing.
+sidebar_label: Channel records
 ---
 
 # Channel records
@@ -72,6 +74,7 @@ The room id field is named after the provider:
 | Discord     | `channelId`      | `guildId`       |
 | GitHub      | `repo`           |                 |
 | Linear      | `team`           |                 |
+| Notion      | `pageId`         |                 |
 | Telegram    | `chatId`         | `botId`         |
 | Zalo        | `chatId`         | `botId`         |
 | WhatsApp    | `waId`           | `phoneNumberId` |

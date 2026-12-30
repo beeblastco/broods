@@ -143,6 +143,7 @@ def routeCoreRequest (call : Json) : Prog Json := do
     [("handleDirectRequest", named "handleDirectRequest"),
      ("handleAsyncRequest", named "handleAsyncRequest"),
      ("handleStatusRequest", named "handleStatusRequest"),
+     ("handleStopRequest", named "handleStopRequest"),
      ("handleSandboxJobCompletionRequest", named "handleSandboxJobCompletionRequest"),
      ("handleChannelRequest", named "handleChannelRequest"),
      ("handleChannelContext", named "handleChannelContext")]

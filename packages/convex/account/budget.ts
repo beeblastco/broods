@@ -20,12 +20,22 @@ import {
   projectUsage,
   type BudgetStatus,
   type BudgetUsage,
-  meterDay,
   type UsageOrigin,
   recordContributions,
 } from "../model/usageMeter";
 import { getActiveCaller } from "../model/activeCaller";
-import { planValidator, usageQuantityFields } from "../schema";
+import { NO_EXTRA_USAGE } from "../model/extraUsage";
+import {
+  type ExtraUsageView,
+  extraUsageView,
+} from "../model/extraUsageCharges";
+import { accountOrg } from "../model/planLimits";
+import { meterDay, meterMonth } from "../model/pricing";
+import {
+  extraUsageChargesFields,
+  planValidator,
+  usageQuantityFields,
+} from "../schema";
 
 // Core's retries end within a minute; a day of ids is ample.
 const USAGE_WRITE_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -42,6 +52,7 @@ const resourceCapsValidator = v.object({
 
 const budgetStatusValidator = v.object({
   enforced: v.boolean(),
+  extraUsage: v.union(v.literal("off"), v.literal("on"), v.literal("paused")),
   plan: planValidator,
   month: v.string(),
   usedPercent: v.number(),
@@ -66,6 +77,25 @@ const poolUsageValidator = v.object({
   totals: usageAmountsValidator,
 });
 
+const extraUsageViewValidator = v.object({
+  state: v.union(v.literal("off"), v.literal("on"), v.literal("paused")),
+  firstMonth: v.union(v.string(), v.null()),
+  charged: v.boolean(),
+  quantities: resourceCapsValidator,
+  cents: resourceCapsValidator,
+  ratesEur: resourceCapsValidator,
+  earlyChargeCents: v.number(),
+  charges: v.array(
+    v.object({
+      cents: v.number(),
+      day: v.string(),
+      status: extraUsageChargesFields.status,
+    }),
+  ),
+  closesOn: v.string(),
+  unpaid: v.array(v.object({ month: v.string(), cents: v.number() })),
+});
+
 const budgetUsageValidator = v.object({
   enforced: v.boolean(),
   plan: planValidator,
@@ -76,6 +106,7 @@ const budgetUsageValidator = v.object({
   shares: resourceCapsValidator,
   orgShares: resourceCapsValidator,
   level: v.union(v.literal("ok"), v.literal("warning"), v.literal("exhausted")),
+  counted: usageAmountsValidator,
   totals: usageAmountsValidator,
   days: v.array(v.object({ day: v.string(), ...usageAmountsFields })),
   projects: v.optional(
@@ -139,6 +170,32 @@ export const get = internalQuery({
     const accountId = ctx.db.normalizeId("accounts", args.accountId);
 
     return accountId ? await budgetStatus(ctx, accountId, Date.now()) : null;
+  },
+});
+
+// The Billing page's extra usage for a month of the owner's pool. Its prices are public; the
+// amounts, charges and unpaid sum are the owner's and go to the owner only.
+export const extraUsageForActiveOrg = query({
+  args: { month: v.optional(v.string()) },
+  returns: v.union(extraUsageViewValidator, v.null()),
+  handler: async (ctx, args): Promise<ExtraUsageView | null> => {
+    const user = await authKit.getAuthUser(ctx);
+    if (!user) {
+      throw new Error("User not found or not authenticated");
+    }
+    const active = await getActiveCaller(ctx);
+    if (!active) return null;
+    const view = await extraUsageView(
+      ctx,
+      await accountOrg(ctx, active.account._id),
+      args.month !== undefined && /^\d{4}-\d{2}$/.test(args.month)
+        ? args.month
+        : meterMonth(Date.now()),
+    );
+
+    return active.role === "owner"
+      ? view
+      : { ...view, cents: NO_EXTRA_USAGE, charges: [], unpaid: [] };
   },
 });
 

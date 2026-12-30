@@ -1,3 +1,9 @@
+---
+title: "Core concepts: stages, resources, runs and keys"
+description: "Learn how Broods organizes organizations, projects, stages, define* resources, conversations, runtime keys, account keys and the config plane."
+sidebar_label: Concepts
+---
+
 # Concepts
 
 Every other page assumes the ideas on this one. Read it once after the [Quickstart](quickstart.md).
@@ -62,11 +68,11 @@ flowchart LR
 
 Use the narrowest credential that works. The three you meet first:
 
-| Credential  | Prefix  | Who holds it                   | What it can do                                                                                                                         |
-| ----------- | ------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime key | `bsk_`  | Your app or frontend           | Run agents with `publicAccess: true` in its own stage. Nothing else.                                                                   |
-| Account key | `bask_` | Your backend, kept secret      | The whole config plane, to create agents, crons and files at runtime                                                                   |
-| CLI login   | `bcli_` | `broods login` on your machine | Owners and admins: everything the CLI does and the account API, except rotating the account key. Other members: what their role allows |
+| Credential  | Prefix  | Who holds it                   | What it can do                                                                                                                                                       |
+| ----------- | ------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime key | `bsk_`  | Your app or frontend           | Run agents with `publicAccess: true` in its own stage. Nothing else.                                                                                                 |
+| Account key | `bask_` | Your backend, kept secret      | The whole config plane, to create agents, crons and files at runtime                                                                                                 |
+| CLI login   | `bcli_` | `broods login` on your machine | Owners and admins: everything the CLI does and the account API, except rotating the account key and running code in a sandbox. Other members: what their role allows |
 
 `broods dev` and `broods deploy` write the runtime key to `.env.local` as `BROODS_API_KEY`. The account key is shown once, when your organization is provisioned. Rotate it under Org Settings, API Access. Project keys, scoped account keys, role sessions and stage tickets are in [Security](guides/security.md).
 

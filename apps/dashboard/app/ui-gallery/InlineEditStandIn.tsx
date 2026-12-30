@@ -276,6 +276,7 @@ function ProjectCardStandIn({
       runsSince={0}
       updated="2h"
       canWrite={canWrite}
+      onDelete={() => undefined}
       onRename={(next) => {
         setName(next);
 

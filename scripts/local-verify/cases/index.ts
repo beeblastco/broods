@@ -1,6 +1,7 @@
 import type { VerifyCase } from "../harness.ts";
 import { agentRun } from "./agent-run.ts";
 import { cronInheritedContext, cronRun } from "./cron-run.ts";
+import { dreaming } from "./dreaming.ts";
 import { asyncToolHandback } from "./async-tool-handback.ts";
 import { auditLedger } from "./audit-ledger.ts";
 import { authFailures } from "./auth-failures.ts";
@@ -15,10 +16,12 @@ import { credentialPrefixes } from "./credential-prefixes.ts";
 import { devWatch } from "./dev-watch.ts";
 import { directRunStage } from "./direct-run-stage.ts";
 import { edgeHeaders } from "./edge-headers.ts";
+import { gmailChannel } from "./gmail-channel.ts";
 import { githubRepo } from "./github-repo.ts";
 import { deployHistory } from "./deploy-history.ts";
 import { handChanges } from "./hand-changes.ts";
 import { harnessCheckpoint } from "./harness-checkpoint.ts";
+import { workdirExec } from "./workdir-exec.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
 import { heldMcpBundle } from "./held-mcp-bundle.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
@@ -29,6 +32,7 @@ import { applyTicket } from "./apply-ticket.ts";
 import { observabilityTicket } from "./observability-ticket.ts";
 import { mcpCommand } from "./mcp-command.ts";
 import { mcpHeaderEnv } from "./mcp-header-env.ts";
+import { mcpRuns } from "./mcp-runs.ts";
 import { mcpTasks } from "./mcp-tasks.ts";
 import { machineSandbox } from "./machine-sandbox.ts";
 import { machineKey } from "./machine-key.ts";
@@ -79,6 +83,7 @@ import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 export const verifyCases: readonly VerifyCase[] = [
   agentRun,
   cronRun,
+  dreaming,
   cronInheritedContext,
   websocketAttachAbort,
   websocketRuntimeKey,
@@ -96,6 +101,7 @@ export const verifyCases: readonly VerifyCase[] = [
   subagentMessageAgents,
   subagentNoReplyWake,
   asyncToolHandback,
+  mcpRuns,
   mcpTasks,
   statusReadHandback,
   autoCompaction,
@@ -112,6 +118,7 @@ export const verifyCases: readonly VerifyCase[] = [
   workerSandbox,
   conversationFiles,
   vercelSandbox,
+  workdirExec,
   trailingSlash,
   edgeHeaders,
   credentialPrefixes,
@@ -143,6 +150,7 @@ export const verifyCases: readonly VerifyCase[] = [
   sensitiveMcp,
   traceReveal,
   workToolWebhooks,
+  gmailChannel,
   webhookHandshake,
   bodyBudget,
   connections,

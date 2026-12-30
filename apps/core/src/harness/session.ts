@@ -59,6 +59,7 @@ import {
   isUserConversationKey,
 } from "../shared/runtime-keys.ts";
 import { isMissingS3Error, readS3TextHead } from "../shared/s3.ts";
+import { ISOLATED_SANDBOX_RELEASE_SECONDS } from "../shared/sandbox.ts";
 import { getStorage } from "../shared/storage.ts";
 import {
   resolveAgentRuntime,
@@ -192,6 +193,8 @@ export interface StepBoundary {
 export interface TurnContextSnapshot {
   channelContextCursor?: string;
   messages: ModelMessage[];
+  // Asked for in the history and still answerable by a person. `messages` leaves them out.
+  openApprovalIds?: string[];
   system: SystemModelMessage[];
   // Also inside `system`; kept apart so a prepareStep rebuild does not drop them.
   ephemeralSystem: SystemModelMessage[];
@@ -288,7 +291,7 @@ interface StoredConversationEvent extends StoredEventBase {
   message: ModelMessage;
 }
 
-interface StoredConversationEntry {
+export interface StoredConversationEntry {
   createdAt: string;
   event: StoredConversationEvent;
 }
@@ -375,7 +378,7 @@ export class Session {
   readonly #userCredential: string | undefined;
   // Set for good once a steer from anyone but the run's requester joins it.
   #startedByUnknown: boolean;
-  private readonly agentConfig: AgentConfig;
+  readonly agentConfig: AgentConfig;
   private readonly persist: boolean;
   private messageSequence = 0;
   private lastSystemCursor: string | null = null;
@@ -971,8 +974,14 @@ export class Session {
     }
     // A fenced turn writes its rows with the first step boundary: one mutation fewer.
     const unwritten = [...this.pendingStoredEvents, ...appended];
-    const fenced = this.ownerGeneration !== undefined;
-    if (fenced) this.pendingStoredEvents.push(...appended);
+    const answers = this.agentConfig.harness
+      ? []
+      : input.persisted.filter(isToolApprovalResponseMessage);
+    const saveInput = (): Promise<void> | void => {
+      if (this.ownerGeneration === undefined)
+        return this.appendStoredEvents(appended);
+      this.pendingStoredEvents.push(...appended);
+    };
     const phases: ContextPreparePhases = {
       historyMs: 0,
       historyRows: 0,
@@ -984,12 +993,16 @@ export class Session {
     };
     const [history] = await Promise.all([
       this.loadTurnHistory(phases, unwritten, turnContent),
-      fenced ? undefined : this.appendStoredEvents(appended),
+      answers.length ? undefined : saveInput(),
       timePhase(phases, "runtimeMs", () => this.ensureResolvedRuntime()),
       timePhase(phases, "memoryMs", () => this.loadMemoryFiles()),
       timePhase(phases, "skillsMs", () => this.loadSkillMetadata()),
       timePhase(phases, "subagentsMs", () => this.loadSubagentMetadata()),
     ]);
+    if (answers.length) {
+      validateApprovalAnswers(history.entries, answers);
+      await saveInput();
+    }
     this.noteSensitiveEntries(history.entries);
     const systemContextSnapshot = createSystemContextSnapshot(history.entries);
     let messages = history.messages;
@@ -1009,6 +1022,11 @@ export class Session {
 
     return {
       messages: messages,
+      // Nobody can answer on a channel, and a subagent, which has no delivery, answers to a parent.
+      openApprovalIds:
+        this.delivery && this.delivery.kind !== "channel"
+          ? openApprovalIds(history.entries)
+          : [],
       system: system,
       ephemeralSystem: ephemeralSystem,
       systemContextSnapshot: systemContextSnapshot,
@@ -1147,6 +1165,35 @@ export class Session {
   /** Records that tool call `toolCallId` handed the model the async tool result `resultId`. */
   recordToolResultRead(toolCallId: string, resultId: string): void {
     this.toolResultReads.set(toolCallId, resultId);
+  }
+
+  /** What a dream reads of this chat: its newest rows after `since`, and the folder it saves to. */
+  async dreamSource(since: string): Promise<{
+    entries: StoredConversationEntry[];
+    workspace: ResolvedWorkspace | undefined;
+  }> {
+    const { workspaces } = await this.ensureResolvedRuntime();
+    const workspace = workspaces.find(
+      ({ config, sandbox }) => sandbox && workspaceMemoryHarnessEnabled(config),
+    );
+
+    // Two pages hold more text than a dream reads of one chat; a long chat's rest is let go.
+    let pages: StoredConversationEntry[][] = [];
+    let cursor = workspace ? since : null;
+    while (cursor !== null) {
+      const result = await runtime.query("listConversationEvents", {
+        conversationKey: this.conversationKey,
+        afterCursor: cursor,
+      });
+      const page = result.page.map((row) => ({
+        createdAt: row.cursor,
+        event: loadedEvent(row.event),
+      }));
+      pages = [...pages.slice(-1), page];
+      cursor = result.isDone ? null : result.continueCursor;
+    }
+
+    return { entries: pages.flat(), workspace: workspace };
   }
 
   /** The agent's own secret values, which every log line and span of its runs drops. */
@@ -2208,6 +2255,27 @@ function missingHarnessRole(
     : "user";
 }
 
+function openApprovalIds(entries: StoredConversationEntry[]): string[] {
+  // By then the machine that waits for the answer is released.
+  const oldest = new Date(
+    Date.now() - ISOLATED_SANDBOX_RELEASE_SECONDS * 1000,
+  ).toISOString();
+  const open = new Set<string>();
+  for (const { createdAt, event } of entries) {
+    if (createdAt < oldest || typeof event.message.content === "string") {
+      continue;
+    }
+    for (const part of event.message.content) {
+      if (part.type === "tool-approval-request") open.add(part.approvalId);
+      else if (part.type === "tool-approval-response") {
+        open.delete(part.approvalId);
+      }
+    }
+  }
+
+  return [...open];
+}
+
 function projectActiveConversationEntries(
   entries: StoredConversationEntry[],
 ): StoredConversationEntry[] {
@@ -2618,6 +2686,42 @@ function withStorableToolResults<P extends StoredContentPart>(
         }
       : part,
   );
+}
+
+// An interrupted turn may have saved the answer before the tool produced a result.
+function validateApprovalAnswers(
+  entries: StoredConversationEntry[],
+  answers: ToolModelMessage[],
+): void {
+  if (answers.length > 1) {
+    throw new Error(
+      "Send all approval decisions for this request in one tool message.",
+    );
+  }
+  const calls = new Map<string, string>();
+  const completed = new Set<string>();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const message = entries[i]!.event.message;
+    if (
+      message.role === "user" ||
+      (message.role === "system" && isCompactionSummaryMessage(message))
+    )
+      break;
+    if (typeof message.content === "string") continue;
+    for (const part of message.content) {
+      if (part.type === "tool-approval-request")
+        calls.set(part.approvalId, part.toolCallId);
+      if (part.type === "tool-result") completed.add(part.toolCallId);
+    }
+  }
+  for (const part of answers[0]!.content) {
+    if (part.type !== "tool-approval-response") continue;
+    const call = calls.get(part.approvalId);
+    if (!call) throw new Error("This approval is no longer pending.");
+    if (completed.has(call))
+      throw new Error("This approval was already answered.");
+    completed.add(call);
+  }
 }
 
 // A lease-free context write can land before this run's rows: merge by cursor.

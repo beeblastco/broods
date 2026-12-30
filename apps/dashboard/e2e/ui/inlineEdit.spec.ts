@@ -206,7 +206,7 @@ test.describe("a project card", () => {
     await openGallery(page, "inline-edit");
   });
 
-  test("renames from its pencil, and Enter hands focus back to the pencil", async ({
+  test("renames from a click on its name, and Enter hands focus back to the name", async ({
     page,
   }) => {
     const section = fixture(page, "inline-edit-project");
@@ -227,6 +227,34 @@ test.describe("a project card", () => {
     await expect(page).not.toHaveURL(/opened=/);
   });
 
+  test("a click on the name opens the field and moves no cell; delete shows only on hover", async ({
+    page,
+  }) => {
+    const section = fixture(page, "inline-edit-project");
+    const cells = section.locator("td");
+    const boxes = (): Promise<string[]> =>
+      cells.evaluateAll((all) =>
+        all.map((cell) => JSON.stringify(cell.getBoundingClientRect())),
+      );
+    const remove = section.getByRole("button", { name: "Delete alpha" });
+    await page.mouse.move(0, 0);
+    await expect(remove.locator("..")).toHaveCSS("opacity", "0");
+    const before = await boxes();
+
+    await section.getByRole("button", { name: "Open alpha" }).hover();
+    await expect(remove.locator("..")).toHaveCSS("opacity", "1");
+    const iconBox = (await remove.locator("svg").boundingBox())!;
+    expect(iconBox.width).toBe(14);
+    expect(iconBox.height).toBe(14);
+    await section.getByRole("button", { name: "Rename alpha" }).click();
+    await expect(page).not.toHaveURL(/opened=/);
+    await expect(
+      section.getByRole("textbox", { name: "Rename alpha" }),
+    ).toBeFocused();
+
+    expect(await boxes()).toEqual(before);
+  });
+
   test("a refused rename goes back to the old name and says why", async ({
     page,
   }) => {
@@ -241,7 +269,7 @@ test.describe("a project card", () => {
     ).toBeVisible();
   });
 
-  test("a reader has no pencil", async ({ page }) => {
+  test("a reader cannot rename", async ({ page }) => {
     const section = fixture(page, "inline-edit-project");
     await expect(
       section.getByRole("button", { name: "Open gamma" }),
@@ -259,6 +287,27 @@ test.describe("a project card", () => {
     );
     await expect(page).toHaveURL(/opened=alpha/);
     await page.mouse.up();
+  });
+
+  test("right-clicking a project row opens its menu and Rename edits inline", async ({
+    page,
+  }) => {
+    const section = fixture(page, "inline-edit-project");
+    const row = section.locator("tbody tr").first();
+    await row.click({ button: "right" });
+    await expect(page.getByRole("menuitem", { name: "Open" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Delete" })).toBeVisible();
+    await expect(page).not.toHaveURL(/opened=/);
+
+    await page.getByRole("menuitem", { name: "Rename" }).click();
+    const field = section.getByRole("textbox", { name: "Rename alpha" });
+    await expect(field).toBeFocused();
+    await page.keyboard.type("-ctx");
+    await page.keyboard.press("Enter");
+    await expect(
+      section.getByRole("button", { name: "Rename alpha-ctx" }),
+    ).toBeFocused();
+    await expect(renamed(page)).toHaveText(["project alpha-ctx"]);
   });
 });
 

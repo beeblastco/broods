@@ -1,5 +1,7 @@
 ---
-title: Messenger
+title: Facebook Messenger AI agent channel setup
+description: Connect a Broods AI agent to direct messages on a Facebook Page through the Messenger Platform Send API with webhook verification and page tokens.
+sidebar_label: Messenger
 ---
 
 # Messenger

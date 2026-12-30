@@ -437,6 +437,7 @@ describe("owner billing", () => {
   );
 
   test("checkout bills the owner one Pro unit, filed under them, while the included seats cover every developer", async () => {
+    vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
     const t = billingTest();
     await seedPayer(t);
     await addMember(t, "auth_member", "member@example.com");
@@ -468,8 +469,39 @@ describe("owner billing", () => {
       params: {
         line_items: [{ price: "price_pro", quantity: 1 }],
         allow_promotion_codes: true,
+        billing_address_collection: "required",
+        customer_update: { address: "auto", name: "auto" },
+        name_collection: { business: { enabled: true } },
+        tax_id_collection: { enabled: true },
+        custom_text: {
+          submit: {
+            message: expect.stringMatching(
+              /for your business or profession.*\(https:\/\/broods\.app\/terms\)/,
+            ),
+          },
+        },
       },
     });
+  });
+
+  test("a self-hosted checkout does not ask the buyer to accept the hosted service's terms", async () => {
+    const t = billingTest();
+    await seedPayer(t);
+    vi.spyOn(stripeClient, "createCustomer").mockResolvedValue({
+      customerId: CUSTOMER_ID,
+    });
+    const checkoutSession = vi
+      .spyOn(stripeClient, "createCheckoutSession")
+      .mockResolvedValue({ sessionId: "cs_pro", url: "https://checkout.test" });
+
+    await t.action(api.stripe.createCheckoutSession, {
+      successUrl: "http://localhost:3000/ok",
+      cancelUrl: "http://localhost:3000/cancel",
+    });
+
+    expect(checkoutSession.mock.calls[0][1].params).not.toHaveProperty(
+      "custom_text",
+    );
   });
 
   test("upgrading an owner who kept 4 developers across 2 orgs bills Pro plus 2 extra seats", async () => {

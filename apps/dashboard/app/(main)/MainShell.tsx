@@ -137,7 +137,10 @@ export function MainShell({
     return isLoading ? (
       <>
         <PerfReporter />
-        <div className="flex h-dvh w-full items-center justify-center bg-background">
+        <div
+          data-loading=""
+          className="flex h-dvh w-full items-center justify-center bg-background"
+        >
           <p className="text-sm text-muted-foreground">Loading…</p>
         </div>
       </>

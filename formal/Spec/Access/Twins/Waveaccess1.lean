@@ -639,18 +639,23 @@ private def closeExpired (call : Json) : Prog Json := do
 private def socketReady (socket : Json) : Json :=
   if isOpaque socket then Twin.field socket "readyState" else f socket "readyState"
 
-private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog Json
+/-- The limit is asked again at every look, because the wait for an idle link can end meanwhile. -/
+private def hasRoom : Prog Bool := do
+  let buffered ← Prog.effect "socket.getBufferedAmount"
+  let limit ← Prog.effect "maxBufferedBytes"
+  return n buffered <= n limit
+
+private def drainPolls (socket : Json) (deadline : Float) : Nat → Prog Json
   | 0 => Prog.unsupported "more drain polls than the model allows"
   | fuel + 1 => do
-    if socketReady socket != num 1 then return undef
-    let buffered ← Prog.effect "socket.getBufferedAmount"
-    if n buffered <= limit then return undef
-    let full ← Prog.effect "isQueueFull"
-    if truth full then return undef
+    if (← hasRoom) then return undef
+    let replaced ← Prog.effect "isReplaced"
+    if truth replaced then return undef
     let now ← Prog.effect "Date.now"
     if n now >= deadline then return undef
+    if socketReady socket != num 1 then return undef
     Prog.input fun
-      | none => Prog.unsupported "the promise executor was not entered"
+      | none => return undef -- The socket closed during an earlier wait.
       | some (_, _) => do
         let waiters ← Prog.effect "obsDrainWaiters.get" [socket]
         if u waiters then
@@ -662,14 +667,16 @@ private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog J
           | some ("wake", _) => do
             let _ ← Prog.effect "clearTimeout" [timer]
             let _ ← Prog.effect "resolve"
-            drainPolls socket limit deadline fuel
+            drainPolls socket deadline fuel
           | _ => Prog.unsupported "drain timer did not wake"
 
-private def waitDrain (call : Json) : Prog Json := do
+/-- The send follows the last look at the room with nothing between them. -/
+private def sendWithRoom (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0
-  let limit := if u (Twin.callArg call 1) then 524288.0 else n (Twin.callArg call 1)
   let now ← Prog.effect "Date.now"
-  drainPolls socket limit (n now + 5000.0) 1024
+  let _ ← drainPolls socket (n now + n (Twin.callArg call 4)) 8192
+  if truth (← Prog.effect "isReplaced") then return toJson false
+  Prog.effect "sendObs" [socket, Twin.callArg call 1]
 
 private def openObsSocket (call : Json) : Prog Json := do
   let promise := Json.mkObj [("$opaque", j "Promise"), ("$fields", Json.mkObj [])]
@@ -855,7 +862,7 @@ private def stageSessionAuth (call : Json) : Prog Json := do
        [("expiresAt", f ticket "expiresAt")]))])
 
 private def serviceAccount (headers : Json) : Prog Json := do
-  let accountId := orElse (f headers "x-account-id") (f headers "X-Account-Id")
+  let accountId := f headers "x-account-id"
   if !truth accountId then return Json.null
   let _ ← Prog.effect "getStorage"
   let account ← Prog.effect "getStorage().accounts.getById" [accountId]
@@ -923,7 +930,7 @@ private def observabilityMessage (call : Json) : Prog Json := do
      toJson (f parsed "liveOnly" == toJson true), orElse (f parsed "minLevel") (j "INFO"),
      Twin.callArg call 2, if truth (f parsed "allSandboxes") then j "*" else f parsed "sandboxId",
      toJson (f parsed "historyOnly" == toJson true),
-     f parsed "agentId", cursor, range]
+     f parsed "agentId", cursor, range, f parsed "dreams"]
   pure undef
 
 private def queryParams (search : String) : Json :=
@@ -986,7 +993,7 @@ private def waveTwins : List Twin :=
   [Twin.traced "apps/gateway/src/utils.ts#mapWithConcurrency" mapConcurrent,
    Twin.traced "apps/gateway/src/observability.ts#sendObs" sendObservability,
    Twin.traced "apps/gateway/src/observability.ts#closeIfExpired" closeExpired,
-   Twin.traced "apps/gateway/src/observability.ts#waitForObsDrain" waitDrain,
+   Twin.traced "apps/gateway/src/observability.ts#sendWithRoom" sendWithRoom,
    Twin.traced "apps/gateway/src/observability.ts#openObservabilitySocket" openObsSocket,
    Twin.traced "apps/gateway/src/observability.ts#requestTempoTrace" requestTempo,
    Twin.traced "apps/gateway/src/observability.ts#fetchLokiBackfill" lokiBackfill,

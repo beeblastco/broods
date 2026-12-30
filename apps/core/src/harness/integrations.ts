@@ -81,6 +81,7 @@ import {
   createGoogleChatChannel,
   parseServiceAccountKey,
 } from "../shared/gchat-channel.ts";
+import { createGmailChannel } from "../shared/gmail-channel.ts";
 import { createGitHubChannel } from "../shared/github-channel.ts";
 import { createInstagramChannel } from "../shared/instagram-channel.ts";
 import type { QuestionAnswer } from "../../../../packages/broods/src/websocket-contracts.ts";
@@ -91,6 +92,7 @@ import {
   type CoreRequest,
 } from "../shared/http.ts";
 import { createLinearChannel } from "../shared/linear-channel.ts";
+import { createNotionChannel } from "../shared/notion-channel.ts";
 import {
   collectSecretValues,
   logDebug,
@@ -118,6 +120,7 @@ import {
   isRunId,
   normalizeDirectIdentifier,
   parseAccountAgentScopedKey,
+  subagentParentEventId,
   publicConversationKeyFromScoped,
   publicEventIdForScope,
   scopedDirectConversationKey,
@@ -202,6 +205,11 @@ export const READ_ONLY_SESSION_MESSAGE =
   "This stage session can only read: your role does not allow runs:write";
 const RUN_PATH = "/v1/runs";
 const RUN_PATH_PREFIX = `${RUN_PATH}/`;
+const RUN_STOP_PATH = `${RUN_PATH}/stop`;
+const STOP_BODY = z.union([
+  z.object({ runId: z.string() }),
+  z.object({ agentId: z.string(), eventId: z.string() }),
+]);
 const FILES_SUFFIX = "/files";
 
 type ChannelReceipt =
@@ -373,6 +381,7 @@ interface IntegrationHandlers {
   handleDirectRequest(event: DirectInboundEvent): Promise<Response>;
   handleAsyncRequest?(event: AsyncDirectInboundEvent): Promise<Response>;
   handleStatusRequest?(event: StatusInboundEvent): Promise<Response>;
+  handleStopRequest?(event: StatusInboundEvent): Promise<Response>;
   handleSandboxJobCompletionRequest?(
     event: SandboxJobCompletionInboundEvent,
   ): Promise<Response>;
@@ -585,63 +594,26 @@ async function handleHttpRequest(
     );
   }
 
-  if (method === "GET" && request.path.startsWith(RUN_PATH_PREFIX)) {
+  const stopping = method === "POST" && request.path === RUN_STOP_PATH;
+  if (
+    stopping ||
+    (method === "GET" && request.path.startsWith(RUN_PATH_PREFIX))
+  ) {
     const auth = await context.authResolver(headers);
-    const account =
-      auth?.kind === "account" ||
-      auth?.kind === "deployment" ||
-      auth?.kind === "agent" ||
-      auth?.kind === "role"
-        ? auth.account
-        : null;
-    if (!account) {
-      return unauthorizedResponse();
-    }
+    if (!auth || auth.kind === "admin") return unauthorizedResponse();
 
+    let run: StatusInboundEvent | Response;
     try {
-      if (!handlers.handleStatusRequest) {
-        return notFoundResponse();
-      }
-
-      const target = parseStatusPath(request.path, account);
-      const ingress = await context.ingressStatusLoader(target);
-      if (!ingress) {
-        return errorResponse(404, `No run ${target.runId}`, {
-          code: "run_not_found",
-        });
-      }
-      const parsed: StatusInboundEvent = {
-        ...target,
-        agentId: ingress.agentId,
-        eventId: ingress.eventId,
-        publicEventId: publicEventIdForScope(
-          ingress.eventId,
-          target.accountId,
-          ingress.agentId,
-          ingress.eventId,
-        ),
-        ingress: ingress,
-      };
-      if (auth?.kind === "deployment") {
-        const denial = await statusAccessDenial(auth, parsed, context);
-        if (denial) {
-          return errorResponse(403, denial.message, { code: denial.code });
-        }
-      }
-      if (auth?.kind === "agent" && ingress.agentId !== auth.agentId) {
-        return runTokenScopeResponse(auth.agentId);
-      }
-      // Another caller's run answers like a missing one, so a role learns nothing of it.
-      if (auth?.kind === "role" && !(await roleReachesRun(auth.role, parsed))) {
-        return errorResponse(404, `No run ${target.runId}`, {
-          code: "run_not_found",
-        });
-      }
-
-      return handlers.handleStatusRequest(parsed);
+      run = await loadRun(request, auth, stopping, context);
     } catch (err) {
       return badRequestResponse(err);
     }
+    if (run instanceof Response) return run;
+    const answer = stopping
+      ? await handlers.handleStopRequest?.(run)
+      : await handlers.handleStatusRequest?.(run);
+
+    return answer ?? notFoundResponse();
   }
 
   // A provider console GETs a webhook URL to check it is live; a GET with a query may be a
@@ -2057,7 +2029,9 @@ function createChannelRegistry(config: AgentConfig): ChannelRegistry {
   const telegramChannel = createTelegramChannelFromConfig(config);
   const googleChatChannel = createGoogleChatChannelFromConfig(config);
   const githubChannel = createGitHubChannelFromConfig(config);
+  const gmailChannel = createGmailChannelFromConfig(config);
   const linearChannel = createLinearChannelFromConfig(config);
+  const notionChannel = createNotionChannelFromConfig(config);
   const slackChannel = createSlackChannelFromConfig(config);
   const discordChannel = createDiscordChannelFromConfig(config);
   const pancakeChannel = createPancakeChannelFromConfig(config);
@@ -2073,7 +2047,9 @@ function createChannelRegistry(config: AgentConfig): ChannelRegistry {
       telegramChannel,
       googleChatChannel,
       githubChannel,
+      gmailChannel,
       linearChannel,
+      notionChannel,
       slackChannel,
       discordChannel,
       pancakeChannel,
@@ -2542,6 +2518,126 @@ function roleNamespace(role: RolePrincipal): UserToken {
   return { userId: `#${role.roleId}`, expiresAt: Number.MAX_SAFE_INTEGER };
 }
 
+/** The run a status or stop request names, or the refusal its credential gets. */
+async function loadRun(
+  request: CoreRequest,
+  auth: Exclude<AuthContext, { kind: "admin" }>,
+  stopping: boolean,
+  context: HttpRoutingContext,
+): Promise<StatusInboundEvent | Response> {
+  const target = stopping
+    ? parseStopBody(request.body)
+    : { runId: runIdFromPath(request.path) };
+  // An event id is chosen by the caller, not issued, so an app's key may not name a run by it.
+  if ("eventId" in target && auth.kind === "deployment" && !auth.stageTicket) {
+    throw new Error("A runtime key stops a run by its runId");
+  }
+  const run = await findRun(target, auth, context);
+  // Another caller's run answers like a missing one, so a role learns nothing of it.
+  if (
+    !run ||
+    (auth.kind === "role" && !(await roleReachesRun(auth.role, run)))
+  ) {
+    return errorResponse(
+      404,
+      `No run ${"runId" in target ? target.runId : target.eventId}`,
+      { code: "run_not_found" },
+    );
+  }
+
+  return (await runDenial(auth, run, stopping, context)) ?? run;
+}
+
+async function findRun(
+  target: z.infer<typeof STOP_BODY>,
+  auth: Exclude<AuthContext, { kind: "admin" }>,
+  context: HttpRoutingContext,
+): Promise<StatusInboundEvent | null> {
+  const { accountId } = auth.account;
+  const ingress =
+    "runId" in target
+      ? await context.ingressStatusLoader({
+          accountId: accountId,
+          runId: assertRunId(target.runId),
+        })
+      : await context.ingressStatusByEventIdLoader({
+          accountId: accountId,
+          agentId: target.agentId,
+          // A trace shows the scoped id, a run's status the caller's own.
+          eventId: parseAccountAgentScopedKey(target.eventId)
+            ? target.eventId
+            : scopedDirectEventId(
+                accountId,
+                target.agentId,
+                auth.kind === "role"
+                  ? userScopedEventId(roleNamespace(auth.role), target.eventId)
+                  : target.eventId,
+              ),
+        });
+  const runId = "runId" in target ? target.runId : ingress?.runId;
+  if (!ingress || !runId) return null;
+
+  return {
+    accountId: accountId,
+    runId: runId,
+    agentId: ingress.agentId,
+    eventId: ingress.eventId,
+    publicEventId: publicEventIdForScope(
+      ingress.eventId,
+      accountId,
+      ingress.agentId,
+      ingress.eventId,
+    ),
+    ingress: ingress,
+  };
+}
+
+async function runDenial(
+  auth: AuthContext,
+  run: StatusInboundEvent,
+  stopping: boolean,
+  context: HttpRoutingContext,
+): Promise<Response | null> {
+  if (auth.kind === "agent" && (stopping || run.agentId !== auth.agentId)) {
+    return runTokenScopeResponse(auth.agentId);
+  }
+  if (
+    auth.kind === "role" &&
+    stopping &&
+    !(await roleMayRun(auth.role, run.agentId, ["runs:write"]))
+  ) {
+    return errorResponse(403, "This credential may read runs, not stop them");
+  }
+  if (auth.kind !== "deployment") return null;
+  if (stopping && auth.stageTicket) {
+    if (auth.stageTicket.readOnly) {
+      return errorResponse(403, READ_ONLY_SESSION_MESSAGE, {
+        code: "read_only_session",
+      });
+    }
+    // It stops what runs in its stage, a chat channel's run too, whose answer it cannot read.
+    if (deploymentScopeMatches(auth, await runStage(run, context))) return null;
+  }
+  const denial = await statusAccessDenial(auth, run, context);
+
+  return denial && errorResponse(403, denial.message, { code: denial.code });
+}
+
+// A subagent the parent made up is deployed nowhere itself: it runs in its parent's stage.
+async function runStage(
+  run: StatusInboundEvent,
+  context: HttpRoutingContext,
+): Promise<AgentDeploymentScope | null> {
+  const own = await context.deploymentLoader(run.accountId, run.agentId);
+  if (own) return own;
+  const parentEventId = subagentParentEventId(run.publicEventId);
+  const parent = parentEventId && parseAccountAgentScopedKey(parentEventId);
+
+  return parent
+    ? await context.deploymentLoader(run.accountId, parent.agentId)
+    : null;
+}
+
 async function roleReachesRun(
   role: RolePrincipal,
   run: StatusInboundEvent,
@@ -2815,20 +2911,27 @@ function parseSystemOverride(raw: unknown): SystemModelMessage[] {
   });
 }
 
-function parseStatusPath(
-  rawPath: string,
-  account: AccountRecord,
-): StatusRunTarget {
-  const match = rawPath.match(/^\/v1\/runs\/([^/]+)$/);
-  const rawRunId = match?.[1] ? decodeURIComponent(match[1]) : "";
-  if (!isRunId(rawRunId)) {
+function assertRunId(runId: string): string {
+  if (!isRunId(runId)) {
     throw new Error("Run id is not one this API issued");
   }
 
-  return {
-    accountId: account.accountId,
-    runId: rawRunId,
-  };
+  return runId;
+}
+
+function parseStopBody(body: string): z.infer<typeof STOP_BODY> {
+  const parsed = STOP_BODY.safeParse(JSON.parse(body));
+  if (!parsed.success) {
+    throw new Error("Send the run's runId, or its agentId and eventId");
+  }
+
+  return parsed.data;
+}
+
+function runIdFromPath(rawPath: string): string {
+  const match = rawPath.match(/^\/v1\/runs\/([^/]+)$/);
+
+  return match?.[1] ? decodeURIComponent(match[1]) : "";
 }
 
 function parseSandboxJobCompletionPayload(
@@ -3147,6 +3250,40 @@ function createGitHubChannelFromConfig(
   );
 }
 
+function createGmailChannelFromConfig(
+  config: AgentConfig,
+): ChannelAdapter | null {
+  const channel = config.channels?.gmail;
+  if (
+    !channel?.clientId ||
+    !channel.clientSecret ||
+    !channel.refreshToken ||
+    !channel.mailbox ||
+    !channel.serviceAccountEmail ||
+    !channel.subscription
+  ) {
+    return null;
+  }
+
+  return createGmailChannel({
+    allowedChannelIds: reachSet(
+      channel.allowedChannelIds?.map((id): string => id.toLowerCase()),
+    ),
+    allowedUserIds: reachSet(
+      channel.allowedUserIds?.map((id): string => id.toLowerCase()),
+    ),
+    audience: channel.audience,
+    autoSend: channel.autoSend === true,
+    clientId: channel.clientId,
+    clientSecret: channel.clientSecret,
+    mailbox: channel.mailbox,
+    publicBaseUrl: getHarnessPublicUrl(),
+    refreshToken: channel.refreshToken,
+    serviceAccountEmail: channel.serviceAccountEmail,
+    subscription: channel.subscription,
+  });
+}
+
 function createLinearChannelFromConfig(
   config: AgentConfig,
 ): ChannelAdapter | null {
@@ -3162,6 +3299,26 @@ function createLinearChannelFromConfig(
     apiUrl: channel.apiUrl,
     userName: channel.userName,
     webhookSecret: channel.webhookSecret,
+  });
+}
+
+// With no verificationToken yet, the connection takes only Notion's one-time handshake.
+function createNotionChannelFromConfig(
+  config: AgentConfig,
+): ChannelAdapter | null {
+  const channel = config.channels?.notion;
+  if (!channel?.token) {
+    return null;
+  }
+
+  return createNotionChannel({
+    allowedChannelIds: reachSet(channel.allowedChannelIds),
+    allowedUserIds: reachSet(channel.allowedUserIds),
+    keywords: channel.keywords,
+    mentionMode: channel.mentionMode,
+    token: channel.token,
+    userName: channel.userName,
+    verificationToken: channel.verificationToken,
   });
 }
 

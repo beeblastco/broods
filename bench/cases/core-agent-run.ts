@@ -199,6 +199,7 @@ function fakeStorage(): Storage {
   return {
     accounts: {
       getById: none,
+      getByLogin: none,
       getBySecretHash: none,
       getForUser: async () => ({ refused: "not in bench" }),
       create: async () => {
@@ -241,6 +242,11 @@ function fakeStorage(): Storage {
       },
       completeRun: async () => undefined,
       failRun: async () => undefined,
+    },
+    dreams: {
+      begin: none,
+      finish: async () => undefined,
+      saveFiles: async () => undefined,
     },
     machineConnections: {
       connected: async () => undefined,

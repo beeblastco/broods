@@ -303,7 +303,7 @@ function AllowanceTableRow({
   const pooled = (budget.pool?.totals ?? budget.totals)[row.key];
   const { forecast, forecastShare, runsOut } = rowForecast(
     row,
-    pooled,
+    budget.counted[row.key],
     cap,
     pace,
   );
@@ -416,7 +416,7 @@ export function ResourceLabel({
   );
 }
 
-function SplitBar({
+export function SplitBar({
   share,
   forecastShare,
   total,

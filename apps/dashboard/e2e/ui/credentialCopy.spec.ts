@@ -166,3 +166,23 @@ test("ignores a failed earlier write after a newer copy succeeds", async ({
       .locator("svg.lucide-check"),
   ).toBeVisible();
 });
+
+test("revealing the key moves no cell", async ({ page }) => {
+  await page.goto(GALLERY_URL);
+  await expect(page.locator('[data-hydrated="true"]')).toBeVisible();
+  const boxes = (): Promise<string[]> =>
+    page
+      .locator("td, th")
+      .evaluateAll((all) =>
+        all.map((cell) => JSON.stringify(cell.getBoundingClientRect())),
+      );
+  const before = await boxes();
+
+  await page
+    .getByRole("button", { name: "Reveal runtime key", exact: true })
+    .first()
+    .click();
+  await expect(page.getByText("clipboard fixture").first()).toBeVisible();
+
+  expect(await boxes()).toEqual(before);
+});

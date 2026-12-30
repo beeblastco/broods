@@ -3,12 +3,13 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { type ExtraUsageState, extraUsageState } from "./extraUsage";
 import {
   accountOrg,
   BUDGET_WARNING_RATIO,
   type BudgetLevel,
   budgetLevel,
-  isManagedService,
+  limitsApply,
   PLAN_LIMITS,
   type Plan,
   type ResourceCaps,
@@ -16,22 +17,15 @@ import {
 import {
   DAYS_PER_MONTH,
   EMPTY_USAGE,
-  HOSTED_MCP_MEMORY_GB,
   meterCostByCategoryEur,
+  meterDay,
+  meterHours,
+  meterMonth,
   MICROVM_BASELINE,
-  UNIT_RATES_EUR,
   type UsageQuantities,
 } from "./pricing";
 import { sandboxIdleMs } from "./sandboxIdle";
 import { workspaceSandboxLimits } from "./sandboxRules";
-
-// Hours are cost over one default-size hour: a bigger sandbox, a resume or a snapshot use more.
-const SANDBOX_HOUR_EUR =
-  3600 *
-  (MICROVM_BASELINE.vcpu * UNIT_RATES_EUR.sandboxVcpuSeconds +
-    MICROVM_BASELINE.memoryGb * UNIT_RATES_EUR.sandboxGbSeconds);
-const HOSTED_MCP_HOUR_EUR =
-  3600 * HOSTED_MCP_MEMORY_GB * UNIT_RATES_EUR.hostedMcpGbSeconds;
 
 const MONTH_SECONDS = DAYS_PER_MONTH * 24 * 60 * 60;
 // core's MAX_MICROVM_DURATION_SECONDS: gone 8 h after last use, whatever its row says.
@@ -53,6 +47,7 @@ const BILLED_STATUSES: ReadonlySet<Doc<"sandboxInstances">["status"]> = new Set(
 
 export interface BudgetStatus {
   enforced: boolean;
+  extraUsage: ExtraUsageState;
   plan: Plan;
   month: string;
   usedPercent: number;
@@ -69,8 +64,9 @@ export interface PoolUsage {
 }
 
 /**
- * Never euros, so each plan's budget stays private. `usedPercent`, `shares` and `level` are
- * the pool's (what core enforces); `totals`, `days`, `projects` and `orgShares` this org's.
+ * Never euros, so each plan's budget stays private. `usedPercent`, `shares`, `level` and
+ * `counted` are the pool's (what core enforces); `totals`, `days`, `projects` and `orgShares`
+ * this org's. `counted` is what `shares` measures: on Pro only the use made while on Pro.
  */
 export interface BudgetUsage {
   enforced: boolean;
@@ -82,6 +78,7 @@ export interface BudgetUsage {
   shares: Record<keyof ResourceCaps, number>;
   orgShares: Record<keyof ResourceCaps, number>;
   level: BudgetLevel;
+  counted: UsageAmounts;
   totals: UsageAmounts;
   days: Array<UsageAmounts & { day: string }>;
   projects?: ProjectUsage[];
@@ -363,7 +360,7 @@ export async function budgetUsage(
       ? await latestStorageGb(ctx, accountId, month, meter)
       : (meter?.storageGb ?? null),
   );
-  const enforced = isManagedService();
+  const enforced = limitsApply(org?.ownerAuthId);
   const caps = PLAN_LIMITS[plan].caps;
   const orgShares = enforced ? capShares(totals, caps) : costShares(usage);
   // An account no org owns is its own pool.
@@ -372,7 +369,13 @@ export async function budgetUsage(
       ? await readPool(ctx, accountId, org, month, month === currentMonth)
       : null;
   const poolTotals = pool ? toAmounts(pool.usage, pool.storageGb) : null;
-  const shares = poolTotals ? capShares(poolTotals, caps) : orgShares;
+  const counted = pool
+    ? toAmounts(
+        countedUsage(plan, pool, month === currentMonth),
+        pool.storageGb,
+      )
+    : totals;
+  const shares = pool ? capShares(counted, caps) : orgShares;
   const usedPercent = closestShare(shares);
   const owned =
     org && pool
@@ -407,6 +410,7 @@ export async function budgetUsage(
     shares: shares,
     orgShares: orgShares,
     level: enforced ? budgetLevel(usedPercent) : "ok",
+    counted: counted,
     totals: totals,
     days: days,
     ...(poolTotals
@@ -437,14 +441,6 @@ export async function claimBudgetWarning(
   await ctx.db.patch(rowId, { warnedAt: now });
 
   return true;
-}
-
-export function meterDay(now: number): string {
-  return new Date(now).toISOString().slice(0, 10);
-}
-
-export function meterMonth(now: number): string {
-  return new Date(now).toISOString().slice(0, 7);
 }
 
 export function ephemeralSandboxMaxMs(
@@ -574,6 +570,21 @@ function closestShare(shares: Record<keyof ResourceCaps, number>): number {
   return Math.max(...Object.values(shares));
 }
 
+// Pro's limits measure only the use made while on Pro; Hobby's measure the whole month.
+// An earlier month with no Pro use recorded shows its whole use.
+function countedUsage(
+  plan: Plan,
+  pool: PoolRead,
+  current: boolean,
+): UsageQuantities {
+  if (plan !== "pro") return pool.usage;
+  const onPro =
+    pool.row && "proUsage" in pool.row ? pool.row.proUsage : undefined;
+  if (!onPro && !current) return pool.usage;
+
+  return { ...EMPTY_USAGE, ...onPro };
+}
+
 function costShares(
   usage: UsageQuantities,
 ): Record<keyof ResourceCaps, number> {
@@ -626,6 +637,7 @@ async function addPoolUsage(
     await ctx.db.patch(pool._id, {
       ...withUsage(pool, usage),
       ...storage,
+      ...proUsageOf(org, pool.proUsage, usage),
       updatedAt: now,
     });
 
@@ -638,6 +650,7 @@ async function addPoolUsage(
     month: month,
     ...owned.usage,
     ...(owned.storageGb === null ? {} : { storageGb: owned.storageGb }),
+    ...proUsageOf(org, undefined, usage),
     updatedAt: now,
   });
 }
@@ -652,13 +665,14 @@ async function readBudget(
   const month = meterMonth(now);
   const pool = await readPool(ctx, accountId, org, month, true);
   const shares = capShares(
-    toAmounts(pool.usage, pool.storageGb),
+    toAmounts(countedUsage(plan, pool, true), pool.storageGb),
     PLAN_LIMITS[plan].caps,
   );
 
   return {
     status: {
-      enforced: isManagedService(),
+      enforced: limitsApply(org?.ownerAuthId),
+      extraUsage: await extraUsageState(ctx, org),
       plan: plan,
       month: month,
       usedPercent: closestShare(shares),
@@ -778,11 +792,8 @@ export function toAmounts(
   usage: UsageQuantities,
   storageGb: number | null,
 ): UsageAmounts {
-  const costs = meterCostByCategoryEur(usage);
-
   return {
-    sandboxHours: costs.sandboxes / SANDBOX_HOUR_EUR,
-    hostedMcpHours: costs.hostedMcp / HOSTED_MCP_HOUR_EUR,
+    ...meterHours(usage),
     storageGb: storageGb,
     egressGb: usage.egressGb,
     ingressGb: usage.ingressGb,
@@ -822,11 +833,29 @@ function toPercent(part: number, base: number): number {
   return base > 0 ? Math.round((part / base) * 1000) / 10 : 0;
 }
 
+// A write made while the owner is on Pro, and not listed as unlimited, also counts in the
+// pool's Pro-time usage. Only that usage can be billed.
+function proUsageOf(
+  org: Doc<"orgs">,
+  before: UsageQuantities | undefined,
+  usage: Partial<UsageQuantities>,
+): { proUsage?: UsageQuantities } {
+  return org.plan === "pro" && limitsApply(org.ownerAuthId)
+    ? { proUsage: addQuantities({ ...EMPTY_USAGE, ...before }, usage) }
+    : {};
+}
+
 function withUsage(
   row: MeterRow | null,
   usage: Partial<UsageQuantities>,
 ): UsageQuantities {
-  const totals = pickUsage(row);
+  return addQuantities(pickUsage(row), usage);
+}
+
+function addQuantities(
+  totals: UsageQuantities,
+  usage: Partial<UsageQuantities>,
+): UsageQuantities {
   for (const key of Object.keys(usage) as (keyof UsageQuantities)[]) {
     totals[key] += usage[key] ?? 0;
   }

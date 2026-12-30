@@ -183,6 +183,7 @@ import agentSkillText from "../../skills/broods/SKILL.md" with { type: "text" };
 import agentSkillOnboardText from "../../skills/broods/scripts/onboard.sh" with { type: "text" };
 
 const VERSION = packageJson.version;
+const RUN_ID_PATTERN = /^run_[0-9a-f]{32}$/;
 const AGENT_SKILL_DIR = join(".agents", "skills", "broods");
 const DEV_SYNC_ATTEMPTS = 3;
 const DEFAULT_SERVICE_REGION = "eu-west-1";
@@ -207,13 +208,14 @@ const COMMAND_GROUPS = `Commands
   Develop   dev  diff  run  logs  stream
   Ship      deploy  deploys  env  stage  github
   Resources workspace  sandbox
-  Inspect   agent  runs  trace  audit  usage  whoami
+  Inspect   agent  dreams  runs  trace  audit  usage  whoami
   Account   login  logout  connect  disconnect  org  project  keys
   Tools     init  machine  mcp  update  completion`;
 // Verbs shell completion offers after each command; the rest take free arguments.
 const COMMAND_VERBS: Record<string, readonly string[]> = {
   agent: ["list", "get"],
   completion: COMPLETION_SHELLS,
+  dreams: ["list", "start", "undo"],
   env: ["set", "get", "list", "rm", "sync"],
   github: ["status", "repos", "link", "unlink", "connect"],
   keys: KEYS_VERBS,
@@ -228,6 +230,7 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   ],
   org: ["list", "use", "create"],
   project: ["list", "delete"],
+  runs: ["stop"],
   sandbox: SANDBOX_VERBS,
   stage: ["list", "use", "create", "delete"],
   update: UPDATE_VERBS,
@@ -245,6 +248,7 @@ const STAGE_SCOPED_COMMANDS = new Set([
   "deploys",
   "dev",
   "diff",
+  "dreams",
   "env",
   "keys",
   "logs",
@@ -560,10 +564,30 @@ Options:
   --json                Print them as JSON
 
 ${GLOBAL_OPTIONS}`,
+  dreams: `Usage: broods dreams <list|start|undo> <agent> [--json]
+
+An agent with \`dreaming: true\` rereads its new chats every night and corrects its
+memory. Takes an agent name or id. Authenticates with your \`broods login\`.
+
+Subcommands:
+  list <agent>         What each night read, changed and cost, newest first
+  start <agent>        Dream now, on the agent's own model key
+  undo <agent>         Put the memory back as it was before the newest dream
+
+Options:
+  --json               Print as JSON
+
+${GLOBAL_OPTIONS}`,
   runs: `Usage: broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
+       broods runs stop <run-id> [--json]
+       broods runs stop <event-id> --agent <id|name> [--json]
 
 Prints the stage's recent runs, newest first, with the trace id \`broods trace\`
 takes. Authenticates with your \`broods login\`.
+
+\`stop\` ends a run at its next model step. It takes the \`run_...\` id a
+background run answered with, or the \`eventId\` that \`broods runs --json\` shows
+for any run, together with its agent.
 
 Options:
   --limit <n>           How many to print. Default 20
@@ -579,7 +603,8 @@ ${GLOBAL_OPTIONS}`,
 
 Prints the stage's tokens, invocations, model calls, run time and sandbox CPU.
 "bill" prints what this month costs: the plan, the stage's model tokens so far and
-forecast at public rates, and the day each plan limit runs out at this pace.
+forecast at public rates, the day each plan limit runs out at this pace, and what
+usage past the limits costs so far on Pro.
 "resources" prints the project's sandbox, hosted MCP, storage and transfer usage by agent
 and service instead. Its rows add up to what the project was billed.
 
@@ -623,8 +648,9 @@ Auth comes from the environment, same as the SDK. Prefer a role session
 (BROODS_SESSION_TOKEN) so the role's policy bounds what the agent can reach;
 BROODS_ACCOUNT_SECRET (the account key) is the full-tenant fallback. Mint a
 session with the assume-role tool, or with the account key from another
-client. With only a stored \`broods login\`, the org, project and stage tools
-and the run, log, trace, usage, bill and audit reads still register.
+client. With neither set, the stored \`broods login\` is used: the agent can do
+what your org role allows, except rotate the account key, run code in a sandbox
+or open its terminal.
 
 rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
@@ -761,6 +787,10 @@ async function main(): Promise<void> {
       return;
     case "audit":
       await audit(args);
+
+      return;
+    case "dreams":
+      await dreams(args);
 
       return;
     case "runs":
@@ -3380,7 +3410,37 @@ async function audit(args: string[]): Promise<void> {
 
 async function runs(args: string[]): Promise<void> {
   const configured = resolveProjectStage(args);
+  const [verb, id] = positionalArgs(args);
   const agent = optionValue(args, "--agent");
+  if (verb !== undefined) {
+    if (verb !== "stop" || !id) throw new Error(commandHelp("runs"));
+    const auth = await accountAuth(args);
+    const session = await new BroodsAccountClient({
+      baseUrl: auth.baseUrl,
+      sessionToken: auth.token,
+    }).openRunSession(configured);
+    const stopped = await new BroodsClient(session).stopRun(
+      agent && !RUN_ID_PATTERN.test(id)
+        ? {
+            agentId: await deployedAgentId(auth, configured, agent),
+            eventId: id,
+          }
+        : { runId: id },
+    );
+    console.log(
+      hasFlag(args, "--json")
+        ? JSON.stringify(stopped)
+        : stopped.stopping
+          ? "Stopping at the next model step."
+          : stopped.joinedRunId
+            ? `Not stopped: this message is part of ${stopped.joinedRunId}. Stop that run instead.`
+            : stopped.status === "queued"
+              ? "Not stopped: the run is still queued, and will run."
+              : `Not stopped: the run is ${stopped.status}.`,
+    );
+
+    return;
+  }
   const status = optionValue(args, "--status");
   const auth = await accountAuth(args);
   const { incomplete, runs: found } = await new BroodsAccountClient({
@@ -3409,6 +3469,65 @@ async function runs(args: string[]): Promise<void> {
           ?.trimEnd() ?? "",
       ),
     );
+}
+
+async function dreams(args: string[]): Promise<void> {
+  const [verb, agent] = positionalArgs(args);
+  if (!agent || !["list", "start", "undo"].includes(verb ?? ""))
+    throw new Error(commandHelp("dreams"));
+  const configured = resolveProjectStage(args);
+  const auth = await accountAuth(args);
+  const client = new BroodsAccountClient({
+    baseUrl: auth.baseUrl,
+    sessionToken: auth.token,
+  });
+  const agentId = await deployedAgentId(auth, configured, agent);
+  if (verb === "start") {
+    const started = await client.startDream(agentId);
+    console.log(
+      hasFlag(args, "--json")
+        ? JSON.stringify({ started: started })
+        : started
+          ? `Dreaming. See it with: broods dreams list ${agent}`
+          : "Nothing to do: no new chats, or a dream is already running.",
+    );
+
+    return;
+  }
+  const found = await client.listDreams(agentId);
+  if (verb === "undo") {
+    const dream = found.find(({ canUndo }): boolean => canUndo);
+    if (!dream) throw new Error("No dream left to undo.");
+    await client.undoDream(agentId, dream.dreamId);
+    console.log(
+      hasFlag(args, "--json")
+        ? JSON.stringify({ undone: dream.dreamId })
+        : `Undid the dream of ${dream.startedAt}.`,
+    );
+
+    return;
+  }
+  if (hasFlag(args, "--json")) {
+    console.log(JSON.stringify({ dreams: found }, null, 2));
+
+    return;
+  }
+  if (found.length === 0) console.log("No dreams yet.");
+  for (const dream of found) {
+    const cost =
+      dream.costUsd === undefined ? "" : `, $${dream.costUsd.toFixed(4)}`;
+    const subject = dream.subject ? ` ${dream.subject}:` : "";
+    const state = dream.undoneAt ? "undone" : (dream.error ?? dream.status);
+    console.log(
+      stripVTControlCharacters(
+        `${dream.startedAt}${subject} ${dream.chatsRead} chats read, ${dream.changes.length} changes${cost} (${state})`,
+      ),
+    );
+    for (const { kind, note, title } of dream.changes)
+      console.log(
+        stripVTControlCharacters(`  ${kind.padEnd(8)} ${title}: ${note}`),
+      );
+  }
 }
 
 // The stage's manifest maps an agent's name to its deployed id; anything else is an id already,
@@ -3497,10 +3616,26 @@ async function bill(args: string[]): Promise<void> {
     const forecast =
       limit.forecast === null ? "" : `, ${limit.forecast.toFixed(2)} forecast`;
     const out = limit.runsOut ? `, runs out ${limit.runsOut}` : "";
+    const extra = limit.extraEur ? `, €${limit.extraEur.toFixed(2)} extra` : "";
     console.log(
-      `  ${limit.resource.padEnd(16)}${limit.used.toFixed(2)}${cap}${forecast}${out}`,
+      `  ${limit.resource.padEnd(16)}${limit.used.toFixed(2)}${cap}${forecast}${out}${extra}`,
     );
   }
+  const { extraUsage } = result;
+  if (!extraUsage) return;
+  const charged = result.limits.some((limit): boolean =>
+    Boolean(limit.extraRateEur),
+  );
+  if (!charged && extraUsage.soFarEur === 0 && extraUsage.billedEur === 0) {
+    return;
+  }
+  const paused =
+    extraUsage.state === "paused"
+      ? ", paused until the failed payment is paid"
+      : "";
+  console.log(
+    `  extra usage     €${extraUsage.soFarEur.toFixed(2)} so far, €${extraUsage.billedEur.toFixed(2)} already invoiced${paused}`,
+  );
 }
 
 async function resourceUsage(args: string[]): Promise<void> {
@@ -4128,9 +4263,18 @@ async function mcp(): Promise<void> {
   const runtime = loadBroodsRuntimeConfig();
   const auth = readStoredAuth();
   // The org, project and stage tools need a stored login: the CLI router refuses other keys.
-  const { createBroodsMcpServer, serveBroodsMcp } = await import("../mcp.ts");
+  const { createBroodsMcpServer, oneOrgFetch, serveBroodsMcp } =
+    await import("../mcp.ts");
+  // BROODS_TOKEN may hold a key instead, and a key never changes organization.
+  const loginFetch = auth?.token.startsWith("bcli_")
+    ? oneOrgFetch(auth)
+    : undefined;
   const cli = auth
-    ? new BroodsSyncClient({ baseUrl: auth.baseUrl, token: auth.token })
+    ? new BroodsSyncClient({
+        baseUrl: auth.baseUrl,
+        fetch: loginFetch,
+        token: auth.token,
+      })
     : null;
   // Shell-owned only: `.env.local` is writable by the very agent this gate fences.
   const server = createBroodsMcpServer({
@@ -4141,6 +4285,7 @@ async function mcp(): Promise<void> {
     login: auth
       ? new BroodsAccountClient({
           baseUrl: auth.baseUrl,
+          fetch: loginFetch,
           sessionToken: auth.token,
         })
       : null,

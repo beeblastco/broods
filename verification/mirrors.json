@@ -49,7 +49,7 @@
   },
   "Gateway": {
     "apps/edge/src/routes.ts": {
-      "ROUTERS": "956ee52d7abe78d6",
+      "ROUTERS": "5117aad0d1139a16",
       "resolveRouter": "3ee948aef0561a03"
     },
     "apps/core/src/shared/paths.ts": {
@@ -62,7 +62,7 @@
       "applySteering": "b0549cb62b9991b8",
       "claimSteering": "9ebb4187705c8490",
       "promoteQueuedGroup": "976077cf485d7f8a",
-      "settleAppliedEnvelopes": "499a3b42677771bf",
+      "settleAppliedEnvelopes": "5c4aafe09df10c59",
       "expireQueuedEnvelopes": "9fcfa7acaa0bf0b5",
       "expireStaleOwner": "7fbf1f799a9db5f2",
       "maintain": "b273e97771f85c09",
@@ -132,7 +132,7 @@
       "upsertDeclaredCron": "ae51ab6623c98f3a"
     },
     "packages/convex/model/agentSync.ts": {
-      "deleteAgentRow": "cb6d1eb5bcb814e8"
+      "deleteAgentRow": "fbde64a4d0436930"
     }
   },
   "SyncEnv": {
@@ -171,11 +171,14 @@
     "apps/core/src/harness/integrations.ts": {
       "observabilityTicketScope": "3eac80fc162f9f97"
     },
+    "apps/core/src/accounts/handler.ts": {
+      "loginSandboxAuth": "80d1b645431dda2b"
+    },
     "packages/convex/config/http.ts": {
       "handleConfigRequest": "eb6051543b50405b"
     },
     "apps/core/src/shared/auth.ts": {
-      "resolveBearerAuth": "511e000d58faf2cc"
+      "resolveBearerAuth": "cc26722a9f4160a0"
     },
     "packages/convex/agentDock.ts": {
       "session": "d602a4fd1e98b392"

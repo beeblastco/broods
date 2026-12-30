@@ -5,6 +5,10 @@ import {
   rolePrincipal,
 } from "@broods/convex/model/apiAuthorization";
 import {
+  CLI_TOKEN_PREFIX,
+  READ_ONLY_AFTER_LOGS,
+} from "@broods/convex/model/accountSecrets";
+import {
   assertSandboxBudget,
   BudgetExhaustedError,
   planRefusalResponse,
@@ -22,6 +26,7 @@ import {
   MICROVM_SHELL_AUTH_HEADER,
   microvmShellConnection,
 } from "../harness/sandbox/microvm-executor.ts";
+import { assertNamesWorkspace } from "../harness/sandbox/utils.ts";
 import { workdirTerminalTarget } from "../harness/sandbox/workdir-executor.ts";
 import {
   queueMirrorRemove,
@@ -48,6 +53,7 @@ import {
   upsertSandboxSnapshot,
 } from "../shared/convex/sandbox-snapshots.ts";
 import {
+  hashAccountSecret,
   normalizeCreateAccountInput,
   type AccountRecord,
 } from "../shared/domain/accounts.ts";
@@ -97,6 +103,14 @@ import {
   deleteAccountSkills,
   deleteAccountBundles,
 } from "./cleanup.ts";
+
+// What a `broods login` may do; everything else takes a key or a role session.
+const LOGIN_ACTIONS: ReadonlySet<SandboxLifecycleAction> = new Set([
+  "resume",
+  "snapshot",
+  "suspend",
+  "terminate",
+]);
 
 const COMPUTE_ACTIONS: ReadonlySet<SandboxLifecycleAction> = new Set([
   "exec",
@@ -168,10 +182,18 @@ async function handleAccountRequest(request: CoreRequest): Promise<Response> {
 
     const isAccountSelfDelete =
       method === "DELETE" && rawPath === "/v1/account";
-    const auth = await resolveBearerAuth(headers, {
-      // Cleanup can fail after the account is disabled; only its own secret may retry.
-      allowDisabledAccountSecret: isAccountSelfDelete,
-    });
+    const lifecycle = rawPath.match(
+      /^\/v1\/sandboxes\/([^/]+)\/(suspend|resume|terminate|snapshot|refresh|exec|terminal)$/,
+    );
+    const token = extractBearerToken(headers.authorization);
+    const auth =
+      lifecycle && token?.startsWith(CLI_TOKEN_PREFIX)
+        ? await loginSandboxAuth(token, lifecycle[2] as SandboxLifecycleAction)
+        : await resolveBearerAuth(headers, {
+            // Cleanup can fail after the account is disabled; only its own secret may retry.
+            allowDisabledAccountSecret: isAccountSelfDelete,
+          });
+    if (auth instanceof Response) return auth;
     if (!auth) {
       logWarn("Account manage request unauthorized", {
         method: method,
@@ -211,15 +233,12 @@ async function handleAccountRequest(request: CoreRequest): Promise<Response> {
       return jsonResponse(200, { rechecked: true });
     }
 
-    const selfSandboxLifecycleMatch = rawPath.match(
-      /^\/v1\/sandboxes\/([^/]+)\/(suspend|resume|terminate|snapshot|refresh|exec|terminal)$/,
-    );
-    if (selfSandboxLifecycleMatch?.[1] && selfSandboxLifecycleMatch[2]) {
+    if (lifecycle?.[1] && lifecycle[2]) {
       return await handleSandboxLifecycleRoute(
         auth,
         method,
-        selfSandboxLifecycleMatch[1],
-        selfSandboxLifecycleMatch[2] as SandboxLifecycleAction,
+        lifecycle[1],
+        lifecycle[2] as SandboxLifecycleAction,
         request,
       );
     }
@@ -446,14 +465,18 @@ async function execSandbox(
     context.config.outputLimitBytes ?? limits.defaultOutputLimitBytes,
     limits.maxOutputLimitBytes,
   );
-  const result = await auditedSandboxCall(context, () =>
-    context.executor.run({
+  const result = await auditedSandboxCall(context, async () => {
+    // A config that is no longer persistent runs every command in a new sandbox.
+    if (context.config.persistent !== true)
+      assertNamesWorkspace(context.ref, context.reservationKey);
+
+    return context.executor.run({
       code: code,
       reservationKey: context.reservationKey,
       timeoutSeconds: timeoutSeconds,
       outputLimitBytes: outputLimitBytes,
-    }),
-  );
+    });
+  });
   await queueMirrorStatus(context, "running");
   await context.audit(result.ok ? "ok" : "error", {
     status: "running",
@@ -885,6 +908,40 @@ function requireAccountAuth(
   return auth.account;
 }
 
+// Judged here, not in `resolveBearerAuth`, so no other core route starts taking logins.
+async function loginSandboxAuth(
+  token: string,
+  action: SandboxLifecycleAction,
+): Promise<AuthContext | Response | null> {
+  const login = await getStorage().accounts.getByLogin(
+    hashAccountSecret(token),
+  );
+  if (!login) return null;
+  if (!login.admin) {
+    return errorResponse(
+      403,
+      "Only an org owner or admin can act on a sandbox with a broods login.",
+    );
+  }
+  if (!LOGIN_ACTIONS.has(action)) {
+    return errorResponse(
+      403,
+      `A broods login cannot use ${action} on a sandbox. Use the dashboard, the account key, or a role session with sandboxes:write.`,
+    );
+  }
+  if (login.readOnly) {
+    return errorResponse(403, READ_ONLY_AFTER_LOGS.message, {
+      code: READ_ONLY_AFTER_LOGS.code,
+    });
+  }
+
+  return {
+    kind: "account",
+    account: login.account,
+    signedInUserId: login.authId,
+  };
+}
+
 // Only the config plane, on the service token, may name the dashboard user it acts for.
 function sandboxAuditActor(
   auth: AuthContext,
@@ -892,7 +949,12 @@ function sandboxAuditActor(
 ): SandboxAuditActor {
   if (auth.kind === "role") return { source: "service", id: auth.role.roleId };
   if (auth.kind !== "account" || !auth.viaServiceToken) {
-    return { source: "service" };
+    return {
+      source: "service",
+      ...(auth.kind === "account" && auth.signedInUserId
+        ? { id: auth.signedInUserId }
+        : {}),
+    };
   }
   const value = parseOr(configObject, input);
   if (!value) {

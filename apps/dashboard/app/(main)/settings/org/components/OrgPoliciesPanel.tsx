@@ -4,11 +4,13 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
 } from "@/app/components/DataTable";
 import { DeleteZone } from "@/app/components/DangerZone";
+import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { DetailRows, type DetailRow } from "@/app/components/DetailSections";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState } from "@/app/components/EmptyState";
@@ -18,6 +20,11 @@ import { StatusWord } from "@/app/components/StatusDot";
 import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
 import {
   Dialog,
   DialogContent,
@@ -52,7 +59,7 @@ import {
 } from "@broods/convex/model/policyRules";
 import type { FunctionReturnType } from "convex/server";
 import { useMutation, useQuery } from "convex/react";
-import { Plus } from "lucide-react";
+import { PanelRight, Pencil, Plus, Trash2 } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { useState } from "react";
 
@@ -105,8 +112,12 @@ export function OrgPoliciesPanel(): React.JSX.Element {
   const { can } = usePermissions();
   const canChange = can("access:write");
   const policies = useQuery(api.access.listPolicies, {});
+  const removePolicy = useMutation(api.access.removePolicy);
   const [selectedId, setSelectedId] = useQueryState("sel", POLICY_ID);
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<Policy | null>(null);
+  const [deleting, setDeleting] = useState<Policy | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const list = useListState({
     rows: policies ?? NO_ROWS,
     fields: QUERY_FIELDS,
@@ -192,37 +203,85 @@ export function OrgPoliciesPanel(): React.JSX.Element {
             </tr>
           </DataTableHeader>
           <DataTableBody>
-            {list.shown.map((policy) => (
-              <DataTableRow
-                key={policy._id}
-                selected={selectedId === policy._id}
-                onClick={() =>
-                  setSelectedId(selectedId === policy._id ? null : policy._id)
-                }
-              >
-                <DataTableCell className="font-medium">
-                  {policy.name}
-                </DataTableCell>
-                <DataTableCell muted className="max-w-72 truncate">
-                  {policy.description || "—"}
-                </DataTableCell>
-                <DataTableCell className="tabular-nums">
-                  {policy.permissions.length}
-                </DataTableCell>
-                <DataTableCell muted>{policy.scope}</DataTableCell>
-                <DataTableCell>
-                  <StatusWord tone={policy.mode === "enforce" ? "ok" : "ended"}>
-                    {policy.mode}
-                  </StatusWord>
-                </DataTableCell>
-                <DataTableCell muted>
-                  {formatDate(policy.createdAt)}
-                </DataTableCell>
-                <DataTableCell>
-                  <Who actor={policy.createdBy ?? PLATFORM} />
-                </DataTableCell>
-              </DataTableRow>
-            ))}
+            {list.shown.map((policy) => {
+              const editable = canChange && policy.managedBy !== "cli";
+              const isSelected = selectedId === policy._id;
+
+              return (
+                <DataTableRow
+                  key={policy._id}
+                  selected={isSelected}
+                  onClick={() => setSelectedId(isSelected ? null : policy._id)}
+                  menu={
+                    <>
+                      <ContextMenuGroup>
+                        <ContextMenuItem
+                          className="cursor-pointer"
+                          onClick={() =>
+                            setSelectedId(isSelected ? null : policy._id)
+                          }
+                        >
+                          <PanelRight />
+                          {isSelected ? "Close details" : "Open details"}
+                        </ContextMenuItem>
+                        {editable && (
+                          <ContextMenuItem
+                            className="cursor-pointer"
+                            onClick={() => setEditing(policy)}
+                          >
+                            <Pencil />
+                            Edit
+                          </ContextMenuItem>
+                        )}
+                        <DataTableCopyItem
+                          value={policy.name}
+                          label="Copy name"
+                        />
+                      </ContextMenuGroup>
+                      {editable && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuGroup>
+                            <ContextMenuItem
+                              variant="destructive"
+                              className="cursor-pointer"
+                              onClick={() => setDeleting(policy)}
+                            >
+                              <Trash2 />
+                              Delete
+                            </ContextMenuItem>
+                          </ContextMenuGroup>
+                        </>
+                      )}
+                    </>
+                  }
+                >
+                  <DataTableCell className="font-medium">
+                    {policy.name}
+                  </DataTableCell>
+                  <DataTableCell muted className="max-w-72 truncate">
+                    {policy.description || "—"}
+                  </DataTableCell>
+                  <DataTableCell className="tabular-nums">
+                    {policy.permissions.length}
+                  </DataTableCell>
+                  <DataTableCell muted>{policy.scope}</DataTableCell>
+                  <DataTableCell>
+                    <StatusWord
+                      tone={policy.mode === "enforce" ? "ok" : "ended"}
+                    >
+                      {policy.mode}
+                    </StatusWord>
+                  </DataTableCell>
+                  <DataTableCell muted>
+                    {formatDate(policy.createdAt)}
+                  </DataTableCell>
+                  <DataTableCell>
+                    <Who actor={policy.createdBy ?? PLATFORM} />
+                  </DataTableCell>
+                </DataTableRow>
+              );
+            })}
           </DataTableBody>
         </DataTable>
         {list.shown.length === 0 && (
@@ -240,6 +299,29 @@ export function OrgPoliciesPanel(): React.JSX.Element {
         )}
       </DetailSplit>
       {creating && <PolicyDialog onClose={() => setCreating(false)} />}
+      {editing && (
+        <PolicyDialog policy={editing} onClose={() => setEditing(null)} />
+      )}
+      {deleting && (
+        <DeleteConfirmDialog
+          open
+          onOpenChange={(open) => !open && setDeleting(null)}
+          resourceName={deleting.name}
+          resourceType="policy"
+          critical={false}
+          isDeleting={isDeleting}
+          onConfirm={async (): Promise<void> => {
+            setIsDeleting(true);
+            try {
+              await removePolicy({ policyId: deleting._id });
+              if (selectedId === deleting._id) void setSelectedId(null);
+              setDeleting(null);
+            } finally {
+              setIsDeleting(false);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -278,7 +360,7 @@ function PolicyPanel({
         editable && (
           <Button
             variant="outline"
-            size="sm"
+            size="xs"
             tone="muted"
             className="cursor-pointer"
             onClick={() => setEditing(true)}

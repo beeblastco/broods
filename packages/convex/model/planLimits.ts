@@ -22,8 +22,8 @@ export function budgetLevel(usedPercent: number): BudgetLevel {
 // EUR budgets stay in the backend; the dashboard gets caps and percentages (account/budget.ts).
 export const FREE_MONTHLY_BUDGET_EUR = 5;
 
-// Half of one €20 unit: the rest covers VAT, Stripe's fee, the fixed hosts and margin.
-export const PRO_MONTHLY_BUDGET_EUR = 10;
+// The most one €20 unit may cost when every cap is used up.
+export const PRO_MONTHLY_BUDGET_EUR = 19;
 
 export type Plan = Infer<typeof planValidator>;
 
@@ -65,10 +65,10 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
   },
   pro: {
     caps: {
-      sandboxHours: 18,
-      hostedMcpHours: 32,
-      storageGb: 50,
-      egressGb: 30,
+      sandboxHours: 50,
+      hostedMcpHours: 40,
+      storageGb: 250,
+      egressGb: 40,
     },
     maxOwnedOrgs: 10,
     maxScheduledJobs: Infinity,
@@ -88,4 +88,12 @@ export async function accountOrg(
 
 export function isManagedService(): boolean {
   return process.env.BROODS_MANAGED_SERVICE === "true";
+}
+
+// `BROODS_UNLIMITED_OWNERS` lists owner auth ids, comma separated: our own developers.
+export function limitsApply(ownerAuthId: string | undefined): boolean {
+  if (!isManagedService()) return false;
+  const unlimited = process.env.BROODS_UNLIMITED_OWNERS?.split(",") ?? [];
+
+  return !unlimited.some((owner) => owner.trim() === ownerAuthId);
 }

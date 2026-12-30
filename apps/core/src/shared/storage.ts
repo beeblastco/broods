@@ -86,9 +86,18 @@ export interface SandboxUsageEntry {
   cpuUsec: number;
 }
 
+export interface AccountLoginRecord {
+  account: AccountRecord;
+  admin: boolean;
+  authId: string;
+  readOnly: boolean;
+}
+
 interface AccountStore {
   getById(accountId: string): Promise<AccountRecord | null>;
   getBySecretHash(secretHash: string): Promise<AccountRecord | null>;
+  /** Whose `bcli_` login this is; `readOnly` once the agent it is lent to has read logs. */
+  getByLogin(tokenHash: string): Promise<AccountLoginRecord | null>;
   /** The account a WorkOS user's `broods login` lands on, below admin their role, or why none. */
   getForUser(
     authId: string,
@@ -152,6 +161,51 @@ interface AgentDeploymentStore {
     accountId: string,
     agentId: string,
   ): Promise<AgentStageScope | null>;
+}
+
+/** One memory file a dream changed, before and after; an absent text means no file. */
+export interface DreamFile {
+  workspaceId: string;
+  namespace: string;
+  file: string;
+  before?: string;
+  after?: string;
+  beforeLine?: string;
+}
+
+export interface DreamOutcome {
+  dreamId: string;
+  status: "completed" | "failed";
+  chatsRead: number;
+  subject?: string;
+  traceId?: string;
+  changes: {
+    kind: "learned" | "fixed" | "merged" | "removed";
+    title: string;
+    note: string;
+  }[];
+  modelProvider?: string;
+  modelId?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteTokens: number;
+  error?: string;
+}
+
+interface DreamStore {
+  // Null: no chat is new, or a dream of this agent is still running.
+  begin(
+    accountId: string,
+    agentId: string,
+  ): Promise<{
+    dreamId: string;
+    since: number;
+    conversationKeys: string[];
+  } | null>;
+  finish(outcome: DreamOutcome): Promise<void>;
+  // The copies undo needs, stored before the files are written.
+  saveFiles(dreamId: string, files: DreamFile[]): Promise<void>;
 }
 
 interface CronStore {
@@ -453,6 +507,7 @@ export interface Storage {
   directLookups?: DirectLookupStore;
   channelRecords: ChannelRecordStore;
   crons: CronStore;
+  dreams: DreamStore;
   sandboxConfigs: SandboxConfigStore;
   workspaceConfigs: WorkspaceConfigStore;
   accountHooks: AccountHookStore;

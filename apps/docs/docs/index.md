@@ -1,6 +1,7 @@
 ---
 slug: /
-title: Broods docs
+title: TypeScript AI agents, sandboxes and channels
+description: Build and deploy AI agents in TypeScript with sandboxes, workspaces, MCP tools, subagents, cron jobs and 15 chat channels on Broods.
 sidebar_label: Overview
 ---
 
@@ -30,7 +31,7 @@ broods run support "Hi there"    # chat with it in the terminal
 - Agents with any AI SDK model provider, streaming, structured output, and reasoning.
 - Sandboxes where the agent runs `bash`, Python and Node. They run on AWS Lambda MicroVMs, Daytona, E2B, Vercel, or your own computer, and on Firecracker VMs when you self-host.
 - Workspaces with persistent files and memory. They survive between runs and several agents can share one.
-- Channels for Telegram, Slack, Discord, GitHub, Linear, Pancake, Zalo, WhatsApp, Teams, Google Chat, Twilio SMS, Messenger and Instagram, each on its own webhook URL under the account.
+- Channels for Telegram, Slack, Discord, GitHub, Linear, Notion, Pancake, Zalo, WhatsApp, Teams, Google Chat, Gmail, Twilio SMS, Messenger and Instagram, each on its own webhook URL under the account.
 - Tools from your model provider or any MCP server, including servers Broods hosts for you.
 - Skills, subagents, cron jobs, code hooks, lifecycle webhooks, and policies.
 - A typed SDK, a raw HTTP and WebSocket API, a CLI, and a dashboard for logs, traces and config.

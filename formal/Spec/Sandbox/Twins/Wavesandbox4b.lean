@@ -55,10 +55,11 @@ private def ignoring (fn : String) (args : List Json) : Prog Unit := do
   let _ ← Prog.attempt fn args
   pure ()
 
-/-- The `try`/`catch` of a provider's release: only a gone sandbox is forgotten. -/
-private def goneOr (body : Prog Unit) : Prog Unit :=
+/-- The `try`/`catch` of a provider's release: only a sandbox `check` calls gone is forgotten. -/
+private def goneOr (body : Prog Unit) (check : String := "isSandboxGoneError") : Prog Unit :=
   Prog.catchFail body fun error => do
-    let gone ← Prog.effect "isSandboxGoneError" [error]
+    if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
+    let gone ← Prog.effect check [error]
     if truthy gone then pure () else Prog.fail error
 
 /-- `request.expectedExternalId ?? await getSandboxExternalId(provider, key)`. -/
@@ -67,13 +68,13 @@ private def releaseTarget (provider : String) (request key : Json) : Prog Json :
   if nullish expected then Prog.effect "getSandboxExternalId" [jsStr provider, key]
   else pure expected
 
-private def releaseWith (provider : String) (cfg request : Json) (kill : Json → Prog Unit) :
-    Prog Json := do
+private def releaseWith (provider : String) (cfg request : Json) (kill : Json → Prog Unit)
+    (check : String := "isSandboxGoneError") : Prog Json := do
   let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   if !truthy key then return nothing
   let externalId ← releaseTarget provider request key
   if !truthy externalId then return nothing
-  goneOr (kill externalId)
+  goneOr (kill externalId) check
   ignoring "deleteSandboxInstance" [jsStr provider, key, accountOf cfg, externalId]
   return nothing
 
@@ -104,8 +105,6 @@ private def e2bSnapshot (call : Json) : Prog Json := do
   let options ← Prog.effect "e2bApiOptions" [cfg]
   let snapshot ← Prog.effect "Sandbox.createSnapshot" [externalId, options]
   return Json.mkObj [("snapshotId", field snapshot "snapshotId")]
-
-private def workdirState (sandbox : Json) : Json := field (Twin.field sandbox "data") "state"
 
 /-- `#workDir`. -/
 private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
@@ -149,23 +148,26 @@ private def workdirResume (call : Json) : Prog Json := do
     let error ← Prog.effect "new SandboxGoneError"
       [jsStr "no reserved workdir sandbox for this Harness session"]
     return ← Prog.fail error
-  let sandbox ← Wavesandbox8a.reconnect call externalId
+  let sandbox ← Prog.catchFail (Wavesandbox8a.reconnect call externalId) fun error => do
+    if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
+    Wavesandbox8a.retireGone call key externalId error
+    let message ← Prog.effect "toErrorMessage" [error]
+    Prog.fail (← Prog.effect "new SandboxGoneError" [message, Json.mkObj [("cause", error)]])
   runLifecycle cfg (← workDir cfg key)
   let plane := field cfg "controlPlane"
   ignoring "saveSandboxInstance"
     [jsStr "sandbox", key, externalId, accountOf cfg, field plane "releaseAfterIdleSeconds"]
+  let specs ← Prog.effect "workdirSpecs" [sandbox]
   Prog.spawn "queueMirrorUpsert"
-    [Tools.mirrorUpsert plane (jsStr "sandbox") key externalId (field request "metadata") none]
+    [Tools.mirrorUpsert plane (jsStr "sandbox") key externalId (field request "metadata")
+      (some [("specs", specs)])]
   harnessGuard request
   return sandbox
 
 private def workdirRelease (call : Json) : Prog Json :=
   let cfg := config call
-  releaseWith "sandbox" cfg (Twin.callArg call 0) fun externalId => do
-    let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
-    let mapped ← Prog.effect "mapWorkdirState" [workdirState sandbox]
-    if mapped != jsStr "terminating" then
-      let _ ← Prog.effect "sandbox.delete"
+  releaseWith "sandbox" cfg (Twin.callArg call 0) (check := "hostAnswersGone") fun externalId => do
+    Wavesandbox8a.deleteFromHost (← Wavesandbox8a.lookUp externalId)
 
 private def sessionField (call : Json) (name : String) : Json :=
   Twin.field (Twin.self call) ("#" ++ name)
@@ -232,7 +234,8 @@ private def driverSession (call : Json) (sandbox : Json) : Prog Json := do
      ("description", jsStr ("Broods Workdir sandbox " ++ str (field sandbox "id"))),
      ("defaultWorkingDirectory", if nullish dir then jsStr "/workspace" else dir),
      ("env", env), ("ports", if nullish ports then .arr #[] else ports),
-     ("previewKey", previewKey), ("customHost", toJson (!undef customUrl)), ("shared", toJson (field opts "shared" == toJson true))]]
+     ("previewKey", previewKey), ("customHost", toJson (!undef customUrl)),
+     ("bridge", toJson (field opts "bridge" == toJson true)), ("shared", toJson (field opts "shared" == toJson true))]]
 
 private def optionalSignal (options : Json) : List (String × Json) :=
   if truthy (field options "abortSignal") then [("abortSignal", field options "abortSignal")] else []

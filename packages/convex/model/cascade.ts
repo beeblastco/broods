@@ -5,6 +5,7 @@ import type { MutationCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { deleteStageContents } from "../stage";
 import { deleteRunWaits, unregisterSchedule } from "./cronSchedules";
+import { openLastCharges } from "./extraUsageCharges";
 import { takeHarnessEntryBatch } from "./harnessSessionEntries";
 import { dropInvitations } from "./orgBilling";
 import { isManagedService } from "./planLimits";
@@ -193,6 +194,18 @@ const accountScopedReads: ReadonlyArray<
     ctx.db
       .query("sandboxReservations")
       .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
+      .query("dreamFiles")
+      .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
+      .query("dreams")
+      .withIndex("by_accountId_and_agentId_and_startedAt", (q) =>
+        q.eq("accountId", accountId),
+      )
       .take(ACCOUNT_DELETE_BATCH_SIZE),
   (ctx, accountId) =>
     ctx.db
@@ -438,6 +451,10 @@ export async function purgeUser(
     .withIndex("by_ownerAuthId", (q) => q.eq("ownerAuthId", user.authId))
     .collect();
   if (isManagedService()) {
+    // A Hobby owner's meter can pass what Pro includes, and Hobby is never charged.
+    if (user.plan === "pro") {
+      await openLastCharges(ctx, user.authId, Date.now());
+    }
     await ctx.scheduler.runAfter(
       0,
       internal.stripe.cancelUserSubscriptionsInternal,

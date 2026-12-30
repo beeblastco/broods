@@ -10,6 +10,7 @@ import {
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import {
   admitRun,
+  assertSandboxBudget,
   BudgetExhaustedError,
   flushUsage,
   planRefusalResponse,
@@ -53,6 +54,7 @@ let warningClaims: number;
 beforeEach(() => {
   budget = {
     enforced: true,
+    extraUsage: "off",
     plan: "free",
     month: "2026-09",
     usedPercent: 20,
@@ -172,8 +174,66 @@ describe("admitRun", () => {
     const { refusal } = await admitRun(ACCOUNT_ID);
 
     expect(refusal?.message).toBe(
-      "This account has reached its storage limit of 50 GB of workspaces and files and one of its monthly resource caps for 2026-09 on the pro plan. Delete files, then wait for next month, to keep running agents; storage is measured once a day.",
+      "This account has reached its storage limit of 250 GB of workspaces and files and one of its monthly resource caps for 2026-09 on the pro plan. Delete files, then wait for next month, to keep running agents; storage is measured once a day.",
     );
+  });
+
+  it("keeps admitting a pro account past its included amounts", async () => {
+    budget.plan = "pro";
+    budget.extraUsage = "on";
+    budget.usedPercent = 340;
+    budget.shares = { ...budget.shares, sandboxHours: 340, storageGb: 120 };
+
+    const admission = await admitRun(ACCOUNT_ID);
+
+    expect(admission.refusal).toBeNull();
+    expect(admission.countedIn).toBeDefined();
+  });
+
+  it("still holds a pro account past its included amounts to its runs per minute", async () => {
+    budget.plan = "pro";
+    budget.extraUsage = "on";
+    budget.usedPercent = 340;
+    await admitMany(budget.runsPerMinute);
+
+    const { refusal } = await admitRun(ACCOUNT_ID);
+
+    expect(refusal?.kind).toBe("rate");
+  });
+
+  it("stops a pro account past its included amounts while a charge for extra usage is unpaid", async () => {
+    budget.plan = "pro";
+    budget.extraUsage = "paused";
+    budget.usedPercent = 120;
+    budget.shares = { ...budget.shares, egressGb: 120 };
+
+    const { refusal } = await admitRun(ACCOUNT_ID);
+
+    expect(refusal?.kind).toBe("budget");
+    expect(refusal?.message).toBe(
+      "A payment for this account's extra usage failed, and it has reached one of its monthly resource caps for 2026-09 on the pro plan. Pay the open invoice in Billing to keep running agents.",
+    );
+  });
+
+  it("names the storage limit to a pro account with an unpaid charge", async () => {
+    budget.plan = "pro";
+    budget.extraUsage = "paused";
+    budget.usedPercent = 120;
+    budget.shares = { ...budget.shares, egressGb: 120, storageGb: 100 };
+
+    const { refusal } = await admitRun(ACCOUNT_ID);
+
+    expect(refusal?.message).toBe(
+      "A payment for this account's extra usage failed, and it has reached its storage limit of 250 GB of workspaces and files and one of its monthly resource caps for 2026-09 on the pro plan. Pay the open invoice in Billing to keep running agents.",
+    );
+  });
+
+  it("runs a pro account with an unpaid charge inside its included amounts", async () => {
+    budget.plan = "pro";
+    budget.extraUsage = "paused";
+    budget.usedPercent = 99;
+
+    expect((await admitRun(ACCOUNT_ID)).refusal).toBeNull();
   });
 
   it("refuses a burst past the plan's runs per minute", async () => {
@@ -248,6 +308,18 @@ describe("admitRun", () => {
     expect(first.warning).toContain("80% of one of its monthly resource caps");
     expect(second.warning).toBeNull();
     expect(warningClaims).toBe(1);
+  });
+
+  it("tells a pro account at 80% that agents keep running past it", async () => {
+    budget.plan = "pro";
+    budget.extraUsage = "on";
+    budget.usedPercent = 80;
+
+    const { warning } = await admitRun(ACCOUNT_ID, { claimWarning: true });
+
+    expect(warning).toBe(
+      "This account has used 80% of one of its monthly resource caps on the pro plan. Agents keep running past it, and Billing shows what extra usage costs.",
+    );
   });
 
   it("names the storage limit when storage passes 80%", async () => {
@@ -478,6 +550,24 @@ describe("refusal over HTTP", () => {
 });
 
 describe("sandbox start", () => {
+  it("lets a pro account launch compute past its included amounts", async () => {
+    budget.plan = "pro";
+    budget.extraUsage = "on";
+    budget.usedPercent = 150;
+
+    expect(await assertSandboxBudget(ACCOUNT_ID)).toBeUndefined();
+  });
+
+  it("refuses a pro account's compute while a charge for extra usage is unpaid", async () => {
+    budget.plan = "pro";
+    budget.extraUsage = "paused";
+    budget.usedPercent = 150;
+
+    await expect(assertSandboxBudget(ACCOUNT_ID)).rejects.toBeInstanceOf(
+      BudgetExhaustedError,
+    );
+  });
+
   it("refuses to launch compute once the budget is used", async () => {
     budget.usedPercent = 100;
     const executor = createSandboxExecutor({

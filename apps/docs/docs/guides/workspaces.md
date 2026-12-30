@@ -1,3 +1,9 @@
+---
+title: Persistent workspaces and shared agent files
+description: Mount persistent object-storage workspaces into AI agent sandboxes, partition files per user, share folders across agents or bring your own S3 bucket.
+sidebar_label: Workspaces
+---
+
 # Workspaces
 
 A workspace is a persistent folder of files. It lives in object storage, and each run mounts it into a sandbox. Everything the agent writes there survives the sandbox, including notes, generated files, `memory/` and staged skills. Agents that attach the same workspace share the same files.
@@ -149,10 +155,10 @@ export const scratch = defineWorkspace({
 
 ### When a child folder is deleted
 
-| Channel                                                                                                     | End of conversation       | Folder deleted |
-| ----------------------------------------------------------------------------------------------------------- | ------------------------- | -------------- |
-| GitHub issue or pull request                                                                                | closed                    | yes            |
-| Slack, Discord, Telegram, Pancake, Zalo, Linear, WhatsApp, Teams, Google Chat, Twilio, Messenger, Instagram | never, threads do not end | no             |
+| Channel                                                                                                             | End of conversation       | Folder deleted |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------- | -------------- |
+| GitHub issue or pull request                                                                                        | closed                    | yes            |
+| Slack, Discord, Telegram, Pancake, Zalo, Linear, Notion, WhatsApp, Teams, Google Chat, Twilio, Messenger, Instagram | never, threads do not end | no             |
 
 Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, so prune them from the dashboard Files view or the files API, or use `shared` there.
 
@@ -282,7 +288,7 @@ These rules are checked when you save and again whenever the storage is used, so
 
 ## Files and sharing
 
-The dashboard Files tab lists, previews, uploads, renames and deletes the same files the agent mounts. Selecting a file previews it below the tree, and Enter keeps it open as a tab so several files can be reviewed side by side. Uploads and previews are capped at 512 KiB per file; agents can write larger files through the mount, and those offer Download instead of a preview.
+The dashboard Files tab lists, previews, uploads, renames and deletes the same files the agent mounts. Selecting a file previews it below the tree, and Enter keeps it open as a tab so several files can be reviewed side by side. Uploads and previews are capped at 512 KiB per file; agents can write larger files through the mount, and those offer Download instead of a preview. A rename is refused when the new name is taken, and the message names what is in the way. If the file there is an exact copy (same content, type, encoding and mode), the rename keeps that one and deletes the original, unless the storage sends no ETags.
 
 To hand a file to a person, mint a download link:
 

@@ -206,6 +206,42 @@ export declare const api: {
   };
   account: {
     budget: {
+      extraUsageForActiveOrg: FunctionReference<
+        "query",
+        "public",
+        { month?: string },
+        {
+          cents: {
+            egressGb: number;
+            hostedMcpHours: number;
+            sandboxHours: number;
+            storageGb: number;
+          };
+          charged: boolean;
+          charges: Array<{
+            cents: number;
+            day: string;
+            status: "pending" | "invoiced" | "paid" | "failed" | "void";
+          }>;
+          closesOn: string;
+          earlyChargeCents: number;
+          firstMonth: string | null;
+          quantities: {
+            egressGb: number;
+            hostedMcpHours: number;
+            sandboxHours: number;
+            storageGb: number;
+          };
+          ratesEur: {
+            egressGb: number;
+            hostedMcpHours: number;
+            sandboxHours: number;
+            storageGb: number;
+          };
+          state: "off" | "on" | "paused";
+          unpaid: Array<{ cents: number; month: string }>;
+        } | null
+      >;
       getForActiveOrg: FunctionReference<
         "query",
         "public",
@@ -217,6 +253,13 @@ export declare const api: {
             sandboxHours: number;
             storageGb: number;
           } | null;
+          counted: {
+            egressGb: number;
+            hostedMcpHours: number;
+            ingressGb: number;
+            sandboxHours: number;
+            storageGb: number | null;
+          };
           days: Array<{
             day: string;
             egressGb: number;
@@ -581,6 +624,7 @@ export declare const api: {
             browser?: Record<string, any> | null;
             channels?: Record<string, any> | null;
             denyTools?: Array<string>;
+            dreaming?: boolean;
             harness?: {
               activeTools?: Array<string>;
               debug?: {
@@ -686,6 +730,7 @@ export declare const api: {
             browser?: Record<string, any> | null;
             channels?: Record<string, any> | null;
             denyTools?: Array<string>;
+            dreaming?: boolean;
             harness?: {
               activeTools?: Array<string>;
               debug?: {
@@ -1012,6 +1057,38 @@ export declare const api: {
         "public",
         { projectId: Id<"projects">; stageId: Id<"stages"> },
         { createdAt?: number; hint: string } | null
+      >;
+    };
+    dreams: {
+      recent: FunctionReference<
+        "query",
+        "public",
+        { configId: Id<"agentConfigs"> },
+        Array<{
+          agentId: Id<"agents">;
+          canUndo: boolean;
+          changes: Array<{
+            kind: "learned" | "fixed" | "merged" | "removed";
+            note: string;
+            title: string;
+          }>;
+          chatsRead: number;
+          costUsd?: number;
+          dreamId: Id<"dreams">;
+          error?: string;
+          finishedAt?: string;
+          startedAt: string;
+          status: "running" | "completed" | "failed";
+          subject?: string;
+          traceId?: string;
+          undoneAt?: string;
+        }>
+      >;
+      undo: FunctionReference<
+        "action",
+        "public",
+        { configId: Id<"agentConfigs">; dreamId: Id<"dreams"> },
+        null
       >;
     };
     policies: {
@@ -2490,6 +2567,12 @@ export declare const api: {
       { returnUrl: string },
       { url: string }
     >;
+    extraUsageInvoiceUrl: FunctionReference<
+      "action",
+      "public",
+      {},
+      { url: string }
+    >;
     getBillingInfo: FunctionReference<
       "query",
       "public",
@@ -2953,8 +3036,15 @@ export declare const internal: {
         { accountId: Id<"accounts">; project: string; stage: string },
         {
           enforced: boolean;
+          extraUsage: {
+            billedEur: number;
+            soFarEur: number;
+            state: "off" | "on" | "paused";
+          };
           limits: Array<{
             cap: number | null;
+            extraEur: number;
+            extraRateEur: number | null;
             forecast: number | null;
             resource:
               "sandboxHours" | "hostedMcpHours" | "storageGb" | "egressGb";
@@ -2985,6 +3075,7 @@ export declare const internal: {
         { accountId: string },
         {
           enforced: boolean;
+          extraUsage: "off" | "on" | "paused";
           month: string;
           plan: "free" | "pro";
           runsPerMinute: number;
@@ -4696,6 +4787,7 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4716,6 +4808,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4737,6 +4830,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4787,6 +4881,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4808,6 +4903,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4833,6 +4929,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4867,6 +4964,7 @@ export declare const internal: {
             accountId: Id<"accounts">;
             createdAt: number;
             description?: string;
+            dreaming?: boolean;
             encryptedConfig?: string;
             encryptedSourceConfig?: string;
             encryptionIv?: string;
@@ -4905,6 +5003,7 @@ export declare const internal: {
           agentId: string;
           clearSourceConfig?: boolean;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -5268,6 +5367,182 @@ export declare const internal: {
         "mutation",
         "internal",
         { apiKeyHash: string; usedAt: number },
+        null
+      >;
+    };
+    dreams: {
+      authorizeUndo: FunctionReference<
+        "query",
+        "internal",
+        { configId: Id<"agentConfigs">; dreamId: Id<"dreams"> },
+        {
+          accountId: Id<"accounts">;
+          actor: {
+            agentId?: string;
+            chain?: Array<
+              | { channel?: string; id: string; kind: "user"; name?: string }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
+              | { agentId: string; kind: "agent" }
+            >;
+            email?: string;
+            id?: string;
+            kind:
+              | "dashboardUser"
+              | "apiAccountSecret"
+              | "accountApiKey"
+              | "admin"
+              | "service"
+              | "cli"
+              | "deployKey"
+              | "role"
+              | "agent";
+            name?: string;
+          };
+        }
+      >;
+      begin: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; agentId: Id<"agents"> },
+        {
+          conversationKeys: Array<string>;
+          dreamId: Id<"dreams">;
+          since: number;
+        } | null
+      >;
+      dispatch: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          agentId: Id<"agents">;
+          retryUntil?: number;
+        },
+        { refusal?: { message: string; status: number }; started: boolean }
+      >;
+      filesToUndo: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; dreamId: string },
+        Array<{
+          after?: string;
+          before?: string;
+          beforeLine?: string;
+          file: string;
+          namespace: string;
+          workspaceId: Id<"workspaceConfigs">;
+        }> | null
+      >;
+      finish: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          cacheWriteTokens: number;
+          cachedInputTokens: number;
+          changes: Array<{
+            kind: "learned" | "fixed" | "merged" | "removed";
+            note: string;
+            title: string;
+          }>;
+          chatsRead: number;
+          dreamId: Id<"dreams">;
+          error?: string;
+          inputTokens: number;
+          modelId?: string;
+          modelProvider?: string;
+          outputTokens: number;
+          status: "running" | "completed" | "failed";
+          subject?: string;
+          traceId?: string;
+        },
+        null
+      >;
+      isDue: FunctionReference<
+        "query",
+        "internal",
+        { agentId: Id<"agents"> },
+        boolean
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; agentId: string },
+        Array<{
+          agentId: Id<"agents">;
+          canUndo: boolean;
+          changes: Array<{
+            kind: "learned" | "fixed" | "merged" | "removed";
+            note: string;
+            title: string;
+          }>;
+          chatsRead: number;
+          costUsd?: number;
+          dreamId: Id<"dreams">;
+          error?: string;
+          finishedAt?: string;
+          startedAt: string;
+          status: "running" | "completed" | "failed";
+          subject?: string;
+          traceId?: string;
+          undoneAt?: string;
+        }>
+      >;
+      markUndone: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          actor: {
+            agentId?: string;
+            chain?: Array<
+              | { channel?: string; id: string; kind: "user"; name?: string }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
+              | { agentId: string; kind: "agent" }
+            >;
+            email?: string;
+            id?: string;
+            kind:
+              | "dashboardUser"
+              | "apiAccountSecret"
+              | "accountApiKey"
+              | "admin"
+              | "service"
+              | "cli"
+              | "deployKey"
+              | "role"
+              | "agent";
+            name?: string;
+          };
+          dreamId: Id<"dreams">;
+        },
+        null
+      >;
+      pruneExpired: FunctionReference<"mutation", "internal", {}, null>;
+      saveFiles: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          dreamId: Id<"dreams">;
+          files: Array<{
+            after?: string;
+            before?: string;
+            beforeLine?: string;
+            file: string;
+            namespace: string;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
+        },
+        null
+      >;
+      sweep: FunctionReference<
+        "mutation",
+        "internal",
+        { cursor?: string },
         null
       >;
     };
@@ -6126,6 +6401,39 @@ export declare const internal: {
         "mutation",
         "internal",
         { accountId: Id<"accounts"> },
+        null
+      >;
+    };
+    gmail: {
+      renewAll: FunctionReference<"action", "internal", {}, null>;
+      target: FunctionReference<
+        "query",
+        "internal",
+        { rowId: Id<"channelEndpoints"> },
+        {
+          clientId: string;
+          clientSecret: string;
+          mailbox: string;
+          refreshToken: string;
+          topicName: string;
+        } | null
+      >;
+      targets: FunctionReference<
+        "query",
+        "internal",
+        {},
+        Array<{
+          clientId: string;
+          clientSecret: string;
+          mailbox: string;
+          refreshToken: string;
+          topicName: string;
+        }>
+      >;
+      watch: FunctionReference<
+        "action",
+        "internal",
+        { attempt?: number; rowId: Id<"channelEndpoints"> },
         null
       >;
     };
@@ -7100,6 +7408,78 @@ export declare const internal: {
       { keyId: Id<"deployKeys">; usedAt: number },
       null
     >;
+  };
+  extraUsageBilling: {
+    applyInvoice: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        chargeId: string;
+        outcome: "paid" | "failed" | "void";
+        stripeInvoiceId: string;
+      },
+      null
+    >;
+    claimCharge: FunctionReference<
+      "mutation",
+      "internal",
+      { chargeId: Id<"extraUsageCharges"> },
+      null | {
+        cents: {
+          egressGb: number;
+          hostedMcpHours: number;
+          sandboxHours: number;
+          storageGb: number;
+        };
+        createdAt: number;
+        month: string;
+        stripeCustomerId: string | null;
+        stripeSubscriptionId: string | null;
+      }
+    >;
+    dueOwners: FunctionReference<
+      "query",
+      "internal",
+      { cursor: string | null; minimumCents: number; month: string },
+      { cursor: string; done: boolean; owners: Array<string> }
+    >;
+    markInvoiced: FunctionReference<
+      "mutation",
+      "internal",
+      { chargeId: Id<"extraUsageCharges">; stripeInvoiceId: string },
+      null
+    >;
+    markVoid: FunctionReference<
+      "mutation",
+      "internal",
+      { chargeId: Id<"extraUsageCharges"> },
+      null
+    >;
+    oldestUnpaid: FunctionReference<
+      "query",
+      "internal",
+      { ownerAuthId: string },
+      null | string
+    >;
+    open: FunctionReference<
+      "mutation",
+      "internal",
+      { minimumCents: number; month: string; ownerAuthId: string },
+      null | Id<"extraUsageCharges">
+    >;
+    send: FunctionReference<
+      "action",
+      "internal",
+      { chargeId: Id<"extraUsageCharges"> },
+      null
+    >;
+    stalePending: FunctionReference<
+      "query",
+      "internal",
+      { before: number },
+      Array<Id<"extraUsageCharges">>
+    >;
+    sweep: FunctionReference<"action", "internal", {}, null>;
   };
   github: {
     beginFor: FunctionReference<
@@ -9660,6 +10040,7 @@ export declare const internal: {
         accountId: Id<"accounts">;
         createdAt: number;
         description?: string;
+        dreaming?: boolean;
         encryptedConfig?: string;
         encryptedSourceConfig?: string;
         encryptionIv?: string;
@@ -9789,6 +10170,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -9820,6 +10202,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -10226,6 +10609,61 @@ export declare const internal: {
         "query",
         "internal",
         { accountId: Id<"accounts"> },
+        Array<{
+          _creationTime: number;
+          _id: Id<"sandboxInstances">;
+          accountId: Id<"accounts">;
+          agentId?: string;
+          burstBilled?: { gbSeconds: number; vcpuSeconds: number };
+          conversationKey?: string;
+          createdAt: number;
+          createdByTaskId?: string;
+          createdByTraceId?: string;
+          egress?: "allow-all" | "deny-all" | "restricted";
+          ephemeral?: boolean;
+          errorMessage?: string;
+          externalId: string;
+          idleTimeoutSeconds?: number;
+          lastUsedAt: number;
+          lastUsedTaskId?: string;
+          lastUsedTraceId?: string;
+          logStream?: string;
+          meteredUntil?: number;
+          name: string;
+          ownCredentials?: boolean;
+          permissionMode?: "edit" | "ask" | "bypass";
+          projectId?: Id<"projects">;
+          provider:
+            | "sandbox"
+            | "lambda"
+            | "e2b"
+            | "daytona"
+            | "vercel"
+            | "cloudflare"
+            | "worker"
+            | "machine"
+            | "custom";
+          reservationKey: string;
+          sandboxConfigId?: Id<"sandboxConfigs">;
+          snapshotId?: string;
+          specs: { memoryMb: number; storageGb?: number; vcpu: number };
+          specsVerified?: boolean;
+          stageId?: Id<"stages">;
+          status:
+            "running" | "suspending" | "suspended" | "terminating" | "error";
+          suspendedAt?: number;
+          workspaceId?: string;
+          workspaceName?: string;
+        }>
+      >;
+      listForStage: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          projectId: Id<"projects">;
+          stageId: Id<"stages">;
+        },
         Array<{
           _creationTime: number;
           _id: Id<"sandboxInstances">;
