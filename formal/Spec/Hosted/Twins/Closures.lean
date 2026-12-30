@@ -36,13 +36,14 @@ private def enter (label : String) : Prog Unit :=
 /-- The caller `createTaskServer` was made for. -/
 private def caller (call : Json) : Json := Twin.moduleValue call "caller"
 
-/-- `tools/list`: `list_agents` and `ask_agent`, plus `get_run` and `continue_run` without tasks. -/
+/-- `tools/list`: `list_agents` and `ask_agent`, plus `get_run`, `continue_run` and `stop_run` without tasks. -/
 def toolsList (call : Json) : Prog Json := do
   enter "arg1"
   let declares ← Prog.effect "declaresTasks" [Twin.callArg call 1]
   let tools := [Twin.moduleValue call "LIST_TOOL_DEFINITION", Twin.moduleValue call "ASK_TOOL_DEFINITION"] ++
     (if declares == toJson true then []
-     else [Twin.moduleValue call "GET_RUN_TOOL_DEFINITION", Twin.moduleValue call "CONTINUE_TOOL_DEFINITION"])
+     else [Twin.moduleValue call "GET_RUN_TOOL_DEFINITION", Twin.moduleValue call "CONTINUE_TOOL_DEFINITION",
+       Twin.moduleValue call "STOP_TOOL_DEFINITION"])
   return Json.mkObj [("tools", toJson tools)]
 
 /-- The word `received ...` in zod's type issue. -/
@@ -74,7 +75,7 @@ private def askArgsError (arguments : Json) : Option String :=
     stringIssue "conversationId" false (field arguments "conversationId")].filterMap id
   if issues.isEmpty then none else some ("\n".intercalate issues)
 
-/-- `tools/call`: the four tools; `ask_agent` starts a run, as a task for a client with tasks. -/
+/-- `tools/call`: the five tools; `ask_agent` starts a run, as a task for a client with tasks. -/
 def toolsCall (call : Json) : Prog Json := do
   enter "arg2"
   let params := Twin.callArg call 0
@@ -89,6 +90,8 @@ def toolsCall (call : Json) : Prog Json := do
     return ← Prog.effect "continueRun" [caller call, field params "arguments", signal]
   if direct && name == toJson "get_run" then
     return ← Prog.effect "getRun" [caller call, field params "arguments"]
+  if direct && name == toJson "stop_run" then
+    return ← Prog.effect "stopRun" [caller call, field params "arguments"]
   if name != toJson "ask_agent" then
     let error ← Prog.effect "new ProtocolError"
       [toJson (-32602), toJson s!"No tool named {text name}. Call list_agents to see the agents, then ask_agent to run one."]
@@ -132,6 +135,26 @@ def getRun (call : Json) : Prog Json := do
   | .threw error _ => Prog.effect "protocolErrorResult" [error]
   | .pending => Prog.unsupported "the task never resolved"
 
+/-- `stopRun`: the stop route's own answer, or its refusal as a tool error. -/
+def stopRun (call : Json) : Prog Json := do
+  let parsed ← Prog.effect "RUN_ARGS.safeParse" [Twin.callArg call 1]
+  if field parsed "success" != toJson true then
+    match stringIssue "runId" true (field (Twin.callArg call 1) "runId") false with
+    | some message => return ← Prog.effect "toolResult" [toJson message, toJson true]
+    | none => return ← Prog.unsupported "a zod issue the model does not print"
+  let request ← Prog.effect "runRequest" [Twin.callArg call 0, toJson "POST", toJson "/v1/runs/stop",
+    Json.mkObj [("runId", field (field parsed "data") "runId")]]
+  let response ← Prog.effect "caller.replay" [request]
+  match (field (field response "$response") "status").getNat?.toOption with
+  | some status =>
+    if status ≥ 200 && status < 300 then
+      let body ← Prog.effect "response.text"
+      Prog.effect "toolResult" [body, toJson false]
+    else
+      let message ← Prog.effect "errorText" [response]
+      Prog.effect "toolResult" [message, toJson true]
+  | none => Prog.unsupported "a response with no status"
+
 /-- `findAgent`: the agent an id or name picks, else what to tell the caller. -/
 def findAgent (call : Json) : Prog Json := do
   let agents := match Twin.callArg call 0 with | .arr items => items.toList | _ => []
@@ -143,6 +166,7 @@ def findAgent (call : Json) : Prog Json := do
   let picked := byId.orElse fun _ => match named with | [only] => some only | _ => none
   if let some agent := picked then return agent
   if named.isEmpty then
+    if agents.isEmpty then return toJson "This credential may run no agents here."
     return toJson s!"No agent named {wanted}. Call list_agents to see the agents you can ask."
   let _ ← Prog.effect "getStorage" []
   let scopes ← Prog.effect "getStorage().agents.scopes" [toJson named]
@@ -288,6 +312,7 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#createTaskServer/arg2" toolsCall,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#findAgent" findAgent,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#getRun" getRun,
+   Twin.traced "apps/core/src/harness/mcp-tasks.ts#stopRun" stopRun,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#protocolErrorResult" protocolErrorResult,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#createTaskServer/arg2~2" tasksGet,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#createTaskServer/arg2~3" tasksUpdate,

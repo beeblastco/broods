@@ -7,6 +7,7 @@ import {
 } from "@ai-sdk/harness/agent";
 import type { HarnessV1NetworkSandboxSession } from "@ai-sdk/harness";
 import type {
+  JSONValue,
   ModelMessage,
   StepResult,
   ToolApprovalResponse,
@@ -51,7 +52,7 @@ const APPROVAL_FIRST_TEXT =
 const APPROVAL_SUPERSEDED_REASON =
   "The user did not approve this and sent a new message instead.";
 const HARNESS_CANCEL_RETRY_MS = 100;
-// A stopped turn gets this long to record its end; past it the run ends without a checkpoint.
+// A stopped turn gets this long to record its end. Past it neither harness saves a checkpoint.
 const HARNESS_CANCEL_TIMEOUT_MS = 10_000;
 const HARNESS_LEASE_RENEWAL_FAILURE_LIMIT = 3;
 const NOTHING_WAITS_TEXT =
@@ -61,7 +62,7 @@ const TOOL_MISSING = /cannot continue turn because tool .* is no longer/;
 const TOOL_MISSING_TEXT =
   "A tool this conversation was using is not available. Send a message to start over. If the tool comes back, you can also send your answer again.";
 const TURN_LOST_TEXT =
-  "The last turn was ended and cannot go on. Your files are still there, but the agent starts over and knows at most a summary of this conversation. Send any message to continue; your last one is included.";
+  "The last turn was ended and cannot go on. Your files are still there, but the agent may not remember that turn. Send any message to continue; your last one is included.";
 const WRONG_ANSWER_TEXT =
   "Your answer does not match the approval that is waiting. Approve or deny that one.";
 export const MID_TURN_STEERING_UNSUPPORTED = new Set<AiSdkHarnessType>();
@@ -106,15 +107,13 @@ export interface StreamHarnessTurnOptions {
 export interface HarnessTurnStream {
   stream: Awaited<ReturnType<HarnessAgent["stream"]>>;
   openApprovals: () => string[];
-  /** Waits for a stopped turn to end. False when it is left in a state that must not be saved. */
+  /** Waits for a stopped turn to end; false when it did not end in time or must not be saved. */
   settled: () => Promise<boolean>;
 }
 
 export interface HarnessTurn extends OpenedHarnessSession {
   dispose: () => Promise<void>;
   environment: string;
-  /** The conversation has a stored session, so its files are on the machine. */
-  isStored: boolean;
   /** Provider and reservation: another adapter version, sandbox config or provider is another. */
   machine: string;
   reservationKey: string;
@@ -145,11 +144,9 @@ export interface PrepareHarnessTurnOptions {
 export interface ParkAiSdkHarnessSessionOptions extends OpenedHarnessSession {
   agent: HarnessAgent;
   broodsSession: Session;
-  isStored: boolean;
   machine: string;
   reservationKey: string;
   settled: boolean;
-  successful: boolean;
   type: AiSdkHarnessType;
 }
 
@@ -256,20 +253,21 @@ export async function parkAiSdkHarnessSession(
 
     return;
   }
-  // A detached or stopped session ignores destroy(), so only a failed detach tears down.
-  const resumeState =
-    options.successful && harnessSessionParking(options.type) === "detach"
-      ? await nativeSession
-          .detach()
-          .catch(async (error: unknown): Promise<never> => {
-            await destroyHarnessSession(options, options.isStored);
-            throw error;
-          })
-      : await nativeSession
-          .stop()
-          .finally(() =>
-            Promise.resolve(sandboxSession.stop()).catch(() => {}),
-          );
+  if (!options.settled) {
+    await forgetEndedTurn(options.broodsSession, bound).catch(() => {});
+    await Promise.resolve(sandboxSession.stop()).catch(() => {});
+    throw new Error("The stopped harness turn did not end in time");
+  }
+  const unfinished = nativeSession.hasUnfinishedTurn();
+  const resumeState = await nativeSession
+    .stop()
+    .catch(async (error: unknown): Promise<never> => {
+      if (!unfinished) {
+        await forgetEndedTurn(options.broodsSession, bound).catch(() => {});
+      }
+      throw error;
+    })
+    .finally(() => Promise.resolve(sandboxSession.stop()).catch(() => {}));
   // The save is owner-fenced: a stale run's write is refused there.
   await options.broodsSession.saveHarnessSession({
     ...bound,
@@ -392,9 +390,7 @@ export async function prepareHarnessTurn(
   if (lostDuringOpen) {
     options.abortController.abort(lostDuringOpen.reason);
   }
-  // Untouched: this turn sent the bridge nothing, so a Deep Agents bridge, which alone holds the
-  // chat, stays up.
-  const dispose = async (untouched = false): Promise<void> => {
+  const dispose = async (): Promise<void> => {
     stopLeaseMonitor();
     // The row of another machine stays: a turn can still wait there.
     if (!stored || stored.machine !== machine) {
@@ -411,11 +407,9 @@ export async function prepareHarnessTurn(
           ...harnessSession,
           agent: runtime.agent,
           broodsSession: session,
-          isStored: true,
           machine: machine,
           reservationKey: reservationKey,
-          settled: false,
-          successful: untouched,
+          settled: true,
           type: harnessType,
         });
     } catch (error) {
@@ -433,15 +427,11 @@ export async function prepareHarnessTurn(
     nativeSession.hasUnfinishedTurn()
   ) {
     stopLeaseMonitor();
-    // Saved first: a run that lost the conversation is refused here and must touch nothing.
-    await session
-      .saveHarnessSession({ ...stored, resumeState: null })
-      .catch(async (error: unknown): Promise<never> => {
-        await nativeSession.detach().catch(() => {});
-        throw error;
-      });
-    // A stopped session would leave the turn and its bridge on the machine.
-    await destroyHarnessSession(harnessSession, true);
+    // The turn and its bridge stay behind, and the next launch on the machine ends them.
+    await nativeSession.detach().catch(() => {});
+    // A run that lost the conversation is refused here, before it stops the machine.
+    await session.saveHarnessSession(withoutTurn(stored));
+    await Promise.resolve(harnessSession.sandboxSession.stop()).catch(() => {});
     throw new Error(TURN_LOST_TEXT);
   }
   if (
@@ -458,9 +448,10 @@ export async function prepareHarnessTurn(
     if (
       !unfinished ||
       answered.length === 0 ||
+      new Set(answered).size !== answered.length ||
       answered.some((id) => !waiting.includes(id) || !asked.includes(id))
     ) {
-      await dispose(true);
+      await dispose();
       throw new Error(
         unfinished &&
           waiting.some(
@@ -469,6 +460,13 @@ export async function prepareHarnessTurn(
           )
           ? WRONG_ANSWER_TEXT
           : NOTHING_WAITS_TEXT,
+      );
+    }
+    const missing = waiting.filter((id) => !answered.includes(id));
+    if (missing.length > 0) {
+      await dispose();
+      throw new Error(
+        `Answer all pending approvals together. Missing IDs: ${missing.join(", ")}`,
       );
     }
   }
@@ -486,7 +484,7 @@ export async function prepareHarnessTurn(
       }),
     );
   } catch (error) {
-    await dispose(true);
+    await dispose();
     throw error;
   }
 
@@ -494,7 +492,6 @@ export async function prepareHarnessTurn(
     ...harnessSession,
     dispose: dispose,
     environment: environment,
-    isStored: stored !== null,
     machine: machine,
     reservationKey: reservationKey,
     runtime: runtime,
@@ -548,20 +545,38 @@ export async function streamHarnessTurn(
 ): Promise<HarnessTurnStream> {
   const { abortSignal, agent, messages, nativeSession } = options;
   if (!("runId" in nativeSession)) {
+    const stream = await agent
+      .stream({
+        messages: messages,
+        session: nativeSession,
+        abortSignal: abortSignal,
+      })
+      .catch((error: unknown): never => {
+        throw TOOL_MISSING.test(toErrorMessage(error))
+          ? new Error(TOOL_MISSING_TEXT, { cause: error })
+          : error;
+      });
+
+    let ended = false;
+    const end = Promise.resolve(stream.steps).then(
+      (): void => {
+        ended = true;
+      },
+      (): void => {
+        ended = true;
+      },
+    );
+
     return {
-      stream: await agent
-        .stream({
-          messages: messages,
-          session: nativeSession,
-          abortSignal: abortSignal,
-        })
-        .catch((error: unknown): never => {
-          throw TOOL_MISSING.test(toErrorMessage(error))
-            ? new Error(TOOL_MISSING_TEXT, { cause: error })
-            : error;
-        }),
+      stream: stream,
       openApprovals: (): string[] => [],
-      settled: async (): Promise<boolean> => true,
+      // Until its steps are in, `stop()` would wait forever for a stuck host tool.
+      settled: async (): Promise<boolean> => {
+        if (!ended)
+          await Promise.race([end, Bun.sleep(HARNESS_CANCEL_TIMEOUT_MS)]);
+
+        return ended;
+      },
     };
   }
   const prompt = await shrinkPromptImages(messages);
@@ -775,6 +790,21 @@ function startHarnessLeaseMonitor(
   return stop;
 }
 
+// The stored turn has ended, though its end was not saved: left in, it refuses every new message.
+async function forgetEndedTurn(
+  session: Session,
+  ended: { machine: string; sessionId: string },
+): Promise<void> {
+  const stored = await session.loadHarnessSession();
+  if (
+    stored?.resumeState?.continueFrom &&
+    stored.sessionId === ended.sessionId &&
+    stored.machine === ended.machine
+  ) {
+    await session.saveHarnessSession(withoutTurn(stored));
+  }
+}
+
 // The requests the SDK did not answer itself.
 function waitingApprovals(steps: StepResult<ToolSet>[]): string[] {
   return steps.flatMap((step) =>
@@ -784,4 +814,13 @@ function waitingApprovals(steps: StepResult<ToolSet>[]): string[] {
         : [],
     ),
   );
+}
+
+// Without the bridge's address too, the next launch reads the chat from the machine's files.
+function withoutTurn(stored: StoredHarnessSession): StoredHarnessSession {
+  if (!stored.resumeState) return stored;
+  const { continueFrom: _turn, data, ...resumeState } = stored.resumeState;
+  const { bridge: _bridge, ...files } = data as Record<string, JSONValue>;
+
+  return { ...stored, resumeState: { ...resumeState, data: files } };
 }

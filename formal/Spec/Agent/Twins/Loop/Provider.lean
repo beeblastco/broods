@@ -35,8 +35,12 @@ def withEnvironment (messages : List Json) (environment : String) (breakpoint : 
   match messages.getLast? with
   | none => withLastBreakpoint messages breakpoint ++ [userEnvironment]
   | some last =>
-    if get last "role" == .str "tool" && breakpoint != .null then
-      let parts := items (get last "content")
+    let parts := items (get last "content")
+    if get last "role" == .str "tool" && !parts.isEmpty &&
+        parts.all (fun part => get part "type" == .str "tool-approval-response") then
+      let split := ((lastIndexWhere (fun m => get m "role" == .str "user") messages).map (· + 1)).getD 0
+      withLastBreakpoint (messages.take split) breakpoint ++ [userEnvironment] ++ messages.drop split
+    else if get last "role" == .str "tool" && breakpoint != .null then
       let index := lastIndexWhere (fun part => get part "type" == .str "tool-result") parts
       let marked := parts.zipIdx.map fun pair =>
         if some pair.snd == index then markedForCache pair.fst breakpoint else pair.fst

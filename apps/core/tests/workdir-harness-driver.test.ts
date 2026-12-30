@@ -194,6 +194,26 @@ describe("WorkdirHarnessDriver", () => {
     expect(fake.execCalls).toBe(execCalls);
   });
 
+  test("looks at a bridge no more once its session stops", async () => {
+    const fake = fakeWorkdir({ processRunsUntilKilled: true });
+    const driver = new WorkdirHarnessDriver(
+      { ...driverOptions(), bridge: true },
+      fakeExecutor(fake.sandbox, true).value as never,
+    );
+    const { session } = await driver.createSession({
+      identity: "bootstrap-v1",
+    });
+    const bridge = await session.spawnCommand({ command: "node bridge.mjs" });
+    const ended = bridge.wait().then(null, (error: Error) => error.message);
+    await session.stop();
+
+    expect(await ended).toBe("The harness session is stopped");
+    const execCalls = fake.execCalls;
+    await Bun.sleep(200);
+    expect(fake.execCalls).toBe(execCalls);
+    expect(fake.runningProcesses).toBe(1);
+  });
+
   test("leaves a shared machine running when one session ends", async () => {
     const fake = fakeWorkdir();
     const executor = fakeExecutor(fake.sandbox, false);

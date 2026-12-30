@@ -44,6 +44,20 @@ export interface AnswersAccepted {
   alreadyAnswered?: string[];
 }
 
+/** `eventId` names any run, one from a channel or a cron too: `listRuns` gives both ids. */
+export type StopRunTarget =
+  | { runId: string }
+  | { agentId: string; eventId: string };
+
+export interface StopRunResult {
+  runId: string;
+  stopping: boolean;
+  /** Where the run stood when the stop arrived. */
+  status: Exclude<AsyncStatus["status"], "not_found">;
+  /** The busy run this one's message was handed to: stop that one instead. */
+  joinedRunId?: string;
+}
+
 export interface AsyncStatus {
   status:
     | "accepted"
@@ -68,6 +82,7 @@ export interface AsyncStatus {
   response?: unknown;
   error?: string;
   stoppedByUser?: boolean;
+  /** For Deep Agents and OpenCode, answer every pending ID once in one tool message. */
   approvals?: ToolApprovalSummary[];
   questions?: PendingQuestion[];
   /** ISO 8601 time the run was accepted. */
@@ -150,6 +165,8 @@ export interface Skill {
 }
 
 export interface ToolApprovalSummary {
+  /** Without a harness, group decisions in one tool message per request.
+   * A saved result or a newer user message expires this ID. */
   approvalId: string;
   toolCallId: string;
   toolName: string;

@@ -254,6 +254,8 @@ export const researcher = defineAgent({
 
 ## Approvals
 
+For agents without a harness, you can answer pending approvals in separate requests. Within each request, put all decisions in one tool message. A tool result, including a denial, closes that request. A newer user message closes all earlier requests. Reuse the same `eventId` when retrying after a dropped connection. A crash before a result is saved can otherwise leave a command eligible to run again.
+
 `needsApproval: true` on a provider tool or an MCP entry pauses the run before the tool executes. Sandbox tools follow the sandbox `permissionMode` instead.
 
 | Where the run came from | What happens                                                                      |
@@ -261,6 +263,8 @@ export const researcher = defineAgent({
 | SSE or `broods run`     | The stream sends an approval request. Resume with a `tool-approval-response`.     |
 | Background run          | Status becomes `awaiting_approval` with an `approvals` list.                      |
 | Channel                 | The tool is denied with "Tool approval is only supported through the direct API." |
+
+For Deep Agents and OpenCode, send one tool message with one decision per pending approval ID. You can approve some calls and deny others. A partial answer runs no tools and lists the missing IDs. Retry with the full set before sending another message. Duplicate and unknown IDs are refused.
 
 Keep approval off for agents that only live in channels. Approval also breaks subagents that inherit it. See [Subagents](subagents.md).
 

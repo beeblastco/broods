@@ -142,7 +142,10 @@ import {
   withCacheBreakpoint,
 } from "./provider.ts";
 import { createDeadlinePolicy } from "./deadline-policy.ts";
-import { stripReasoningFromMessages } from "./pruning.ts";
+import {
+  hasPendingToolApprovalResponse,
+  stripReasoningFromMessages,
+} from "./pruning.ts";
 import { createRunFinalizer } from "./run-finalizer.ts";
 import {
   createRunSpanTracker,
@@ -1047,7 +1050,7 @@ export async function runAgentLoop(
     model: attemptTrackedModel,
     experimental_download: downloadPromptMedia,
     instructions: turnContext.system,
-    // The live environment goes last so everything before it stays a cached prefix.
+    // Keep the cached prefix up to the live environment or the pending tool exchange.
     messages: withEnvironment(
       stripEnvelopeFieldsFromMessages(turnContext.messages),
       environment,
@@ -1804,27 +1807,25 @@ export async function runAgentLoop(
         broodsSession: session,
         nativeSession: activeHarnessSession,
         sandboxSession: harnessTurn.sandboxSession,
-        isStored: harnessTurn.isStored,
         machine: harnessTurn.machine,
         reservationKey: harnessTurn.reservationKey,
         openApprovals: harnessStream?.openApprovals() ?? [],
         settled: settled,
-        successful: finalizationError === undefined,
         type: agentConfig.harness!.type,
       });
     } catch (error) {
       const message = errorMessage(error);
       finalizationError ??= error instanceof Error ? error : new Error(message);
-      if (finishObserved) {
-        logError(
-          "Harness checkpoint not saved; the next turn resumes from the last saved one",
-          {
-            eventId: session.eventId,
-            conversationKey: session.conversationKey,
-            error: recordedError(error, message),
-          },
-        );
-      }
+      // Expected for a stopped turn: one that waits for an approval is never saved on harness-v2.
+      const logUnsaved = runAbort.signal.aborted ? logWarn : logError;
+      logUnsaved(
+        "Harness checkpoint not saved; the next turn resumes from the last saved one",
+        {
+          eventId: session.eventId,
+          conversationKey: session.conversationKey,
+          error: recordedError(error, message),
+        },
+      );
     } finally {
       activeHarnessSession = undefined;
     }
@@ -2176,6 +2177,17 @@ function withEnvironment(
   breakpoint?: ProviderOptions,
 ): ModelMessage[] {
   const last = messages.at(-1);
+  // The SDK reads approvals only from the last message. Keep the tool exchange together.
+  if (hasPendingToolApprovalResponse(messages)) {
+    const split =
+      messages.findLastIndex((message) => message.role === "user") + 1;
+
+    return [
+      ...withCacheBreakpoint(messages.slice(0, split), breakpoint),
+      { role: "user", content: environment },
+      ...messages.slice(split),
+    ];
+  }
   if (last?.role === "tool" && breakpoint !== undefined) {
     // OpenAI reads a tool result's breakpoint off the part, never the message;
     // Anthropic takes the last part's mark as the message's.

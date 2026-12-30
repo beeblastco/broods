@@ -37,21 +37,13 @@ import {
   resolveBearerAuth,
   type AuthContext,
 } from "../shared/auth.ts";
-import { runtime } from "../shared/convex/runtime.ts";
 import type { AgentRecord } from "../shared/domain/agents.ts";
 import { errorResponse, type CoreRequest } from "../shared/http.ts";
 import { getStorage } from "../shared/storage.ts";
-import {
-  scopedDirectConversationKey,
-  scopedDirectEventId,
-} from "../shared/runtime-keys.ts";
+import { scopedDirectEventId } from "../shared/runtime-keys.ts";
 import { asyncToolContinuationEventId } from "./async-tool-result.ts";
 import { getIngressStatusByEventId } from "./ingress.ts";
-import {
-  listRunnableAgents,
-  READ_ONLY_SESSION_MESSAGE,
-  roleMayRun,
-} from "./integrations.ts";
+import { listRunnableAgents } from "./integrations.ts";
 import {
   MCP_PATH,
   mcpUnauthorized,
@@ -163,6 +155,20 @@ const SERVER_INFO = { name: "broods", version: "1.0.0" };
 // Under the 60 second default request timeout most MCP clients apply.
 const SYNC_WAIT_MS = 50_000;
 const SYNC_FIRST_POLL_MS = 250;
+const STOP_PATH = `${RUN_PATH}/stop`;
+const STOP_TOOL = "stop_run";
+const STOP_TOOL_DEFINITION: ToolV2 = {
+  name: STOP_TOOL,
+  description:
+    "Stop a run at its next model step. stopping false means nothing was stopped, and status says why.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      runId: { type: "string", description: "The runId you were given." },
+    },
+    required: ["runId"],
+  },
+};
 const TASK_CAPABILITY = { extensions: { [TASKS_EXTENSION_ID_V2]: {} } };
 const TASK_PARAMS = GetTaskRequestV2Schema.shape.params;
 const TOOL_CALL_PARAMS = z.object({
@@ -306,7 +312,11 @@ function createTaskServer(caller: McpCaller): Server {
         // A client with tasks reads and answers a run through `tasks/*` instead.
         ...(declaresTasks(ctx)
           ? []
-          : [GET_RUN_TOOL_DEFINITION, CONTINUE_TOOL_DEFINITION]),
+          : [
+              GET_RUN_TOOL_DEFINITION,
+              CONTINUE_TOOL_DEFINITION,
+              STOP_TOOL_DEFINITION,
+            ]),
       ],
     }),
   );
@@ -324,6 +334,9 @@ function createTaskServer(caller: McpCaller): Server {
       }
       if (direct && params.name === GET_RUN_TOOL) {
         return await getRun(caller, params.arguments);
+      }
+      if (direct && params.name === STOP_TOOL) {
+        return await stopRun(caller, params.arguments);
       }
       if (params.name !== ASK_TOOL) {
         throw new ProtocolError(
@@ -516,6 +529,21 @@ async function nextRun(
   return null;
 }
 
+async function stopRun(
+  caller: McpCaller,
+  args: Record<string, unknown>,
+): Promise<CallToolResultV2> {
+  const input = RUN_ARGS.safeParse(args);
+  if (!input.success) return toolResult(z.prettifyError(input.error), true);
+  const response = await caller.replay(
+    runRequest(caller, "POST", STOP_PATH, { runId: input.data.runId }),
+  );
+
+  return response.ok
+    ? toolResult(await response.text(), false)
+    : toolResult(await errorText(response), true);
+}
+
 /** Every tool call waiting on approval as one checkbox of a single form. */
 function approvalRequest(approvals: ToolApprovalSummary[]): ElicitRequestV2 {
   return {
@@ -541,49 +569,19 @@ function approvalRequest(approvals: ToolApprovalSummary[]): ElicitRequestV2 {
   };
 }
 
-/**
- * Stops the task's run at its next model step, like `/stop`. Only a key that
- * may start runs may stop one. A task waiting on input or queued behind
- * another run owns no live turn, so it stays where it is: the fence on its
- * event id keeps the stop off whichever run owns the conversation.
- */
+/** Stops the task's run at its next model step. One that waits on input or is queued stays. */
 async function cancelTask(caller: McpCaller, taskId: string): Promise<void> {
-  const { auth } = caller;
-  if (
-    auth.kind !== "account" &&
-    auth.kind !== "deployment" &&
-    auth.kind !== "role"
-  ) {
-    throw unknownTask(taskId);
-  }
-  const { root, current } = await resolveTask(caller, taskId);
-  if (auth.kind === "deployment" && auth.stageTicket?.readOnly) {
+  const { current } = await resolveTask(caller, taskId);
+  if (FINISHED_STATUSES.has(current.status)) return;
+  const response = await caller.replay(
+    runRequest(caller, "POST", STOP_PATH, { runId: current.runId }),
+  );
+  if (!response.ok) {
     throw new ProtocolError(
       ProtocolErrorCode.InvalidParams,
-      READ_ONLY_SESSION_MESSAGE,
+      await errorText(response),
     );
   }
-  if (
-    auth.kind === "role" &&
-    !(await roleMayRun(auth.role, root.agentId, ["runs:write"]))
-  ) {
-    throw unknownTask(taskId);
-  }
-  if (FINISHED_STATUSES.has(current.status)) return;
-  await runtime.mutate("stopIngressOwner", {
-    accountId: auth.account.accountId,
-    agentId: root.agentId,
-    conversationKey: scopedDirectConversationKey(
-      auth.account.accountId,
-      root.agentId,
-      root.conversationKey,
-    ),
-    expectedOwnerEventId: scopedDirectEventId(
-      auth.account.accountId,
-      current.agentId,
-      current.eventId,
-    ),
-  });
 }
 
 async function continueRun(
@@ -707,7 +705,9 @@ async function findAgent(
     (named.length === 1 ? named[0] : undefined);
   if (agent) return agent;
   if (named.length === 0) {
-    return `No agent named ${wanted}. Call ${LIST_TOOL} to see the agents you can ask.`;
+    return agents.length === 0
+      ? "This credential may run no agents here."
+      : `No agent named ${wanted}. Call ${LIST_TOOL} to see the agents you can ask.`;
   }
   const scopes = await getStorage().agents.scopes(named);
   const choices = named.map(({ agentId }) => {
