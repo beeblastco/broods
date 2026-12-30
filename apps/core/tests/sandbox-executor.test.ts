@@ -15,8 +15,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ConflictError,
+  ImageBuildTimeoutError,
+  LimitExceededError,
   OverloadedError,
+  QueueTimeoutError,
+  RequestTimeoutError,
   SandboxTerminalStateError,
+  ServiceUnavailableError,
 } from "@daytona/sdk/v2";
 import { parseLogStream } from "../../lambda/sandbox-log-forwarder.mjs";
 import * as planLimits from "../src/harness/plan-limits.ts";
@@ -91,9 +96,19 @@ const daytonaDeleteMock = mock(async (_id?: string) => {});
 const daytonaCaptureImageMock = mock(
   async (_id: string, _options?: { name?: string }) => ({ id: "img_1" }),
 );
-const daytonaStartMock = mock(async () => {});
+const daytonaStartMock = mock(async (_options?: Record<string, unknown>) => {});
+const daytonaResumeMock = mock(
+  async (_options?: Record<string, unknown>) => {},
+);
 const daytonaPullMock = mock(
-  async (_ref: string, _options: { name: string }) => ({ id: "img_pulled" }),
+  async (
+    _ref: string,
+    _options: {
+      name: string;
+      createTimeoutSeconds?: number;
+      timeoutSeconds?: number;
+    },
+  ) => ({ id: "img_pulled" }),
 );
 const daytonaImageDeleteMock = mock(async (_id: string) => {});
 let daytonaWaitError: Error | undefined;
@@ -396,6 +411,7 @@ await mock.module("@daytona/sdk", () => ({
           state: daytonaState,
           ...DAYTONA_SIZE,
           start: daytonaStartMock,
+          resume: daytonaResumeMock,
           lifecyclePolicy: {
             timeoutAt: daytonaTimeoutAt,
             idleExpirySeconds: daytonaIdleExpiry,
@@ -521,6 +537,7 @@ beforeEach(() => {
   daytonaDeleteMock.mockClear();
   daytonaCaptureImageMock.mockClear();
   daytonaStartMock.mockClear();
+  daytonaResumeMock.mockClear();
   daytonaState = "started";
   daytonaImageStatus = "ready";
   daytonaTimeoutAt = undefined;
@@ -4309,6 +4326,10 @@ describe("createSandboxExecutor", () => {
 
     const [ref, pulled] = daytonaPullMock.mock.calls[0]!;
     expect(ref).toBe("ubuntu");
+    expect(pulled).toMatchObject({
+      createTimeoutSeconds: 60,
+      timeoutSeconds: 600,
+    });
     expect(daytonaCreateMock.mock.calls[0]?.[0]).toBe(pulled.name);
   });
 
@@ -4324,8 +4345,281 @@ describe("createSandboxExecutor", () => {
       persistent: true,
     }).snapshot({ reservationKey: "reservation-1" });
 
-    expect(daytonaStartMock).toHaveBeenCalledTimes(1);
+    expect(daytonaStartMock).toHaveBeenCalledWith({
+      queueTimeoutSeconds: 30,
+      timeoutSeconds: 60,
+    });
     expect(daytonaCaptureImageMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds Daytona create and wake queue timeouts", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    const waitOptions: unknown[] = [];
+
+    daytonaCreateMock.mockImplementationOnce(async () => ({
+      id: "daytona-booting",
+      state: "starting",
+      ...DAYTONA_SIZE,
+      process: { run: daytonaRunMock },
+      updateLifecyclePolicy: daytonaUpdateLifecycleMock,
+      delete: daytonaDeleteMock,
+      wait: async (options?: unknown) => {
+        waitOptions.push(options);
+      },
+    }));
+    await createSandboxExecutor({ provider: "daytona" }).run({
+      code: "echo ok",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect(daytonaCreateMock.mock.calls[0]?.[1]).toMatchObject({
+      createTimeoutSeconds: 45,
+      waitSeconds: 60,
+    });
+    expect(waitOptions).toEqual([{ timeoutSeconds: 15 }]);
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      fallbackProvider: "lambda",
+    }).run({
+      code: "echo ok",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect(daytonaCreateMock.mock.calls[1]?.[1]).toMatchObject({
+      createTimeoutSeconds: 25,
+      waitSeconds: 30,
+    });
+
+    storedSandboxExternalId = "daytona-paused";
+    daytonaState = "paused";
+    await createSandboxExecutor({ provider: "daytona", persistent: true }).run({
+      code: "echo ok",
+      reservationKey: "reservation-1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect(daytonaResumeMock).toHaveBeenCalledWith({
+      queueTimeoutSeconds: 30,
+      timeoutSeconds: 60,
+    });
+  });
+
+  it("maps Daytona queue timeouts and queue-backlog refusals on create to SandboxCapacityError and deletes failed creates", async () => {
+    const { runSandbox } =
+      await import("../src/harness/tools/filesystem-utils.ts");
+
+    daytonaCreateMock.mockImplementationOnce(async () => {
+      throw new QueueTimeoutError("daytona-queued-out", "error", {
+        rawState: "failed",
+        reason: "queue_timed_out",
+        operation: "create",
+      });
+    });
+    const fallbackResult = await runSandbox(
+      {
+        provider: "daytona",
+        fallbackProvider: "lambda",
+        options: { apiKey: "daytona-key" },
+      },
+      undefined,
+      "echo ok",
+    );
+    expect(fallbackResult.provider).toBe("lambda");
+    expect(daytonaDeleteMock).toHaveBeenCalledWith("daytona-queued-out");
+
+    daytonaCreateMock.mockImplementationOnce(async () => ({
+      id: "daytona-wait-queued-out",
+      state: "queued",
+      ...DAYTONA_SIZE,
+      process: { run: daytonaRunMock },
+      updateLifecyclePolicy: daytonaUpdateLifecycleMock,
+      delete: daytonaDeleteMock,
+      wait: async () => {
+        throw new SandboxTerminalStateError(
+          "daytona-wait-queued-out",
+          "error",
+          {
+            rawState: "failed",
+            reason: "queue_timed_out",
+          },
+        );
+      },
+    }));
+    const waitQueueResult = await runSandbox(
+      {
+        provider: "daytona",
+        fallbackProvider: "lambda",
+        options: { apiKey: "daytona-key" },
+      },
+      undefined,
+      "echo ok",
+    );
+    expect(waitQueueResult.provider).toBe("lambda");
+
+    daytonaDeleteMock.mockClear();
+    daytonaCreateMock.mockImplementationOnce(async () => {
+      const box = {
+        id: "daytona-late-queued",
+        state: "queued",
+        ...DAYTONA_SIZE,
+        process: { run: daytonaRunMock },
+        updateLifecyclePolicy: daytonaUpdateLifecycleMock,
+        delete: mock(async (_id?: string) => {
+          box.state = "destroyed";
+          await daytonaDeleteMock(box.id);
+        }),
+        wait: async () => {
+          throw new RequestTimeoutError("wait timed out");
+        },
+      };
+
+      return box;
+    });
+    const lateQueuedResult = await runSandbox(
+      {
+        provider: "daytona",
+        fallbackProvider: "lambda",
+        options: { apiKey: "daytona-key" },
+      },
+      undefined,
+      "echo ok",
+    );
+    expect(lateQueuedResult.provider).toBe("lambda");
+    expect(daytonaDeleteMock).toHaveBeenCalledWith("daytona-late-queued");
+
+    daytonaCreateMock.mockImplementationOnce(async () => ({
+      id: "daytona-slow-boot",
+      state: "starting",
+      ...DAYTONA_SIZE,
+      process: { run: daytonaRunMock },
+      updateLifecyclePolicy: daytonaUpdateLifecycleMock,
+      delete: daytonaDeleteMock,
+      wait: async () => {
+        throw new RequestTimeoutError("boot timed out");
+      },
+    }));
+    await expect(
+      runSandbox(
+        {
+          provider: "daytona",
+          fallbackProvider: "lambda",
+          options: { apiKey: "daytona-key" },
+        },
+        undefined,
+        "echo ok",
+      ),
+    ).rejects.toBeInstanceOf(RequestTimeoutError);
+
+    daytonaPullMock.mockImplementationOnce(async () => {
+      throw new ImageBuildTimeoutError("builder queue timed out", {
+        reason: "queue_timed_out",
+        imageId: "img_1",
+      });
+    });
+    const pullQueueResult = await runSandbox(
+      {
+        provider: "daytona",
+        fallbackProvider: "lambda",
+        options: { apiKey: "daytona-key", image: "ubuntu" },
+      },
+      undefined,
+      "echo ok",
+    );
+    expect(pullQueueResult.provider).toBe("lambda");
+
+    daytonaCreateMock.mockImplementationOnce(async () => {
+      throw new LimitExceededError("queued backlog full", {
+        code: "LIMIT_EXCEEDED",
+        limit: "max_queued_vms",
+      });
+    });
+    const limitResult = await runSandbox(
+      {
+        provider: "daytona",
+        fallbackProvider: "lambda",
+        options: { apiKey: "daytona-key" },
+      },
+      undefined,
+      "echo ok",
+    );
+    expect(limitResult.provider).toBe("lambda");
+
+    daytonaCreateMock.mockImplementationOnce(async () => {
+      throw new LimitExceededError("disk quota reached", {
+        code: "LIMIT_EXCEEDED",
+        limit: "max_disk",
+      });
+    });
+    await expect(
+      runSandbox(
+        {
+          provider: "daytona",
+          fallbackProvider: "lambda",
+          options: { apiKey: "daytona-key" },
+        },
+        undefined,
+        "echo ok",
+      ),
+    ).rejects.toBeInstanceOf(LimitExceededError);
+
+    daytonaCreateMock.mockImplementationOnce(async () => {
+      throw new ServiceUnavailableError("unavailable", {
+        code: "SERVICE_UNAVAILABLE",
+      });
+    });
+    const unavailableResult = await runSandbox(
+      {
+        provider: "daytona",
+        fallbackProvider: "lambda",
+        options: { apiKey: "daytona-key" },
+      },
+      undefined,
+      "echo ok",
+    );
+    expect(unavailableResult.provider).toBe("lambda");
+  });
+
+  it("keeps the Daytona reservation intact when start or resume hits a queue timeout", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-stopped";
+    daytonaState = "stopped";
+    daytonaStartMock.mockImplementationOnce(async () => {
+      throw new QueueTimeoutError("daytona-stopped", "stopped", {
+        operation: "start",
+      });
+    });
+
+    await expect(
+      createSandboxExecutor({ provider: "daytona", persistent: true }).run({
+        code: "echo ok",
+        reservationKey: "reservation-1",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toBeInstanceOf(QueueTimeoutError);
+    expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+
+    daytonaState = "paused";
+    daytonaResumeMock.mockImplementationOnce(async () => {
+      throw new QueueTimeoutError("daytona-stopped", "paused", {
+        operation: "resume",
+      });
+    });
+
+    await expect(
+      createSandboxExecutor({ provider: "daytona", persistent: true }).run({
+        code: "echo ok",
+        reservationKey: "reservation-1",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toBeInstanceOf(QueueTimeoutError);
+    expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
   });
 
   it("lists exactly the providers whose executor can capture a snapshot", async () => {

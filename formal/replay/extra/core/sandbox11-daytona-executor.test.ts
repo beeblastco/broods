@@ -100,17 +100,51 @@ function box(id: string, state = "started"): FakeDaytona {
 class DaytonaError extends Error {
   constructor(
     message: string,
-    readonly code: string,
+    readonly code?: string,
   ) {
     super(message);
   }
 }
 
-class SandboxTerminalStateError extends Error {}
+class RequestTimeoutError extends DaytonaError {
+  constructor(message: string) {
+    super(message, "REQUEST_TIMEOUT");
+  }
+}
+
+class ImageBuildTimeoutError extends RequestTimeoutError {
+  readonly reason?: string;
+  constructor(message: string, options?: { reason?: string }) {
+    super(message);
+    this.reason = options?.reason;
+  }
+}
+
+class LimitExceededError extends DaytonaError {
+  readonly limit?: string;
+  constructor(message: string, options?: { code?: string; limit?: string }) {
+    super(message, options?.code ?? "LIMIT_EXCEEDED");
+    this.limit = options?.limit;
+  }
+}
+
+class SandboxTerminalStateError extends DaytonaError {
+  readonly reason?: string;
+  constructor(message: string, options?: { reason?: string }) {
+    super(message, "CONFLICT");
+    this.reason = options?.reason;
+  }
+}
+
+class QueueTimeoutError extends SandboxTerminalStateError {}
 
 await mock.module("@daytona/sdk/v2", () => ({
   DaytonaError: DaytonaError,
   DISABLED: -1,
+  ImageBuildTimeoutError: ImageBuildTimeoutError,
+  LimitExceededError: LimitExceededError,
+  QueueTimeoutError: QueueTimeoutError,
+  RequestTimeoutError: RequestTimeoutError,
   SandboxTerminalStateError: SandboxTerminalStateError,
 }));
 
