@@ -687,6 +687,77 @@ async function hasStageContents(
 }
 
 // Under a key no run or job watch renews, so core's next sweep ends each machine.
+async function leaveInstanceToSweeper(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+  stageId: Id<"stages">,
+  instance: Doc<"sandboxInstances">,
+): Promise<void> {
+  if (instance.ephemeral) return;
+  const { provider, reservationKey, externalId } = instance;
+  if (
+    provider === "worker" &&
+    (instance.workspaceId !== undefined || instance.agentId === undefined)
+  ) {
+    const workspaceId = instance.workspaceId
+      ? ctx.db.normalizeId("workspaceConfigs", instance.workspaceId)
+      : null;
+    const workspace = workspaceId ? await ctx.db.get(workspaceId) : null;
+    if (workspace?.stageId !== stageId) return;
+  }
+  const teardownKey = `teardown:${externalId}`;
+  const reservation = await ctx.db
+    .query("sandboxReservations")
+    .withIndex("by_provider_and_reservationKey", (q) =>
+      q.eq("provider", provider).eq("reservationKey", reservationKey),
+    )
+    .unique();
+  const existing =
+    reservationKey === teardownKey
+      ? []
+      : await ctx.db
+          .query("sandboxReservations")
+          .withIndex("by_provider_and_reservationKey", (q) =>
+            q.eq("provider", provider).eq("reservationKey", teardownKey),
+          )
+          .collect();
+  const ownsReservation =
+    reservation?.accountId === accountId &&
+    reservation.externalId === externalId;
+  const matchingExisting = existing.filter(
+    (row) => row.accountId === accountId && row.externalId === externalId,
+  );
+  if (instance.ownCredentials === true) {
+    if (ownsReservation) await ctx.db.delete(reservation._id);
+    for (const row of matchingExisting) await ctx.db.delete(row._id);
+    await ctx.db.delete(instance._id);
+    return;
+  }
+  const sameTarget = matchingExisting[0];
+  if (!ownsReservation) {
+    if (sameTarget) {
+      await ctx.db.patch(sameTarget._id, {
+        expiresAt: 0,
+        ttlSeconds: TEARDOWN_RETRY_SECONDS,
+      });
+    }
+    return;
+  }
+  if (sameTarget) {
+    await ctx.db.delete(reservation._id);
+    await ctx.db.patch(sameTarget._id, {
+      expiresAt: 0,
+      ttlSeconds: TEARDOWN_RETRY_SECONDS,
+    });
+    return;
+  }
+  await ctx.db.patch(reservation._id, {
+    ...(existing.length === 0 ? { reservationKey: teardownKey } : {}),
+    expiresAt: 0,
+    ttlSeconds: TEARDOWN_RETRY_SECONDS,
+  });
+}
+
 async function leaveMachinesToSweeper(
   ctx: MutationCtx,
   accountId: Id<"accounts">,
@@ -702,72 +773,7 @@ async function leaveMachinesToSweeper(
     )
     .collect();
   for (const instance of instances) {
-    if (instance.ephemeral) continue;
-    const { provider, reservationKey, externalId } = instance;
-    if (
-      provider === "worker" &&
-      (instance.workspaceId !== undefined || instance.agentId === undefined)
-    ) {
-      const workspaceId = instance.workspaceId
-        ? ctx.db.normalizeId("workspaceConfigs", instance.workspaceId)
-        : null;
-      const workspace = workspaceId ? await ctx.db.get(workspaceId) : null;
-      if (workspace?.stageId !== stage._id) continue;
-    }
-    const teardownKey = `teardown:${externalId}`;
-    const reservation = await ctx.db
-      .query("sandboxReservations")
-      .withIndex("by_provider_and_reservationKey", (q) =>
-        q.eq("provider", provider).eq("reservationKey", reservationKey),
-      )
-      .unique();
-    const existing =
-      reservationKey === teardownKey
-        ? []
-        : await ctx.db
-            .query("sandboxReservations")
-            .withIndex("by_provider_and_reservationKey", (q) =>
-              q.eq("provider", provider).eq("reservationKey", teardownKey),
-            )
-            .collect();
-    const ownsReservation =
-      reservation?.accountId === accountId &&
-      reservation.externalId === externalId;
-    if (instance.ownCredentials === true) {
-      if (ownsReservation) await ctx.db.delete(reservation._id);
-      for (const row of existing) {
-        if (row.accountId === accountId && row.externalId === externalId) {
-          await ctx.db.delete(row._id);
-        }
-      }
-      await ctx.db.delete(instance._id);
-      continue;
-    }
-    const sameTarget = existing.find(
-      (row) => row.accountId === accountId && row.externalId === externalId,
-    );
-    if (!ownsReservation) {
-      if (sameTarget) {
-        await ctx.db.patch(sameTarget._id, {
-          expiresAt: 0,
-          ttlSeconds: TEARDOWN_RETRY_SECONDS,
-        });
-      }
-      continue;
-    }
-    if (sameTarget) {
-      await ctx.db.delete(reservation._id);
-      await ctx.db.patch(sameTarget._id, {
-        expiresAt: 0,
-        ttlSeconds: TEARDOWN_RETRY_SECONDS,
-      });
-      continue;
-    }
-    await ctx.db.patch(reservation._id, {
-      ...(existing.length === 0 ? { reservationKey: teardownKey } : {}),
-      expiresAt: 0,
-      ttlSeconds: TEARDOWN_RETRY_SECONDS,
-    });
+    await leaveInstanceToSweeper(ctx, accountId, stage._id, instance);
   }
 }
 
