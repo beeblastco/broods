@@ -21,4 +21,6 @@ test("a sandbox that has never run shows once, as not started", async ({
   await trigger.focus();
   await page.keyboard.press("Shift+F10");
   await expect(page.getByRole("menuitem", { name: "Copy name" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
 });

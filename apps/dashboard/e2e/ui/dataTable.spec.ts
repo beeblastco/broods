@@ -114,7 +114,17 @@ test("right-clicking a row opens its menu without toggling row selection", async
     });
   });
   await page.getByRole("menuitem", { name: "Copy name" }).click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: "The browser refused the copy" }),
-  ).toBeVisible();
+  const alert = page
+    .getByRole("alert")
+    .filter({ hasText: "The browser refused the copy" });
+  await expect(alert).toBeVisible();
+  const [rowBox, alertBox] = await Promise.all([
+    firstRow.boundingBox(),
+    alert.boundingBox(),
+  ]);
+  expect(
+    Math.abs(
+      alertBox!.y + alertBox!.height / 2 - (rowBox!.y + rowBox!.height / 2),
+    ),
+  ).toBeLessThanOrEqual(8);
 });

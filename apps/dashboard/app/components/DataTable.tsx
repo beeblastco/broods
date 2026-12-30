@@ -29,6 +29,7 @@ import {
   isValidElement,
   useContext,
   useId,
+  useRef,
   useState,
   type ComponentProps,
   type KeyboardEvent,
@@ -324,18 +325,55 @@ export function RowContextMenu({
   row: ReactElement;
   menu: ReactNode;
 }): React.JSX.Element {
+  const rowRef = useRef<HTMLTableRowElement | null>(null);
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const [noticeWrite, setNoticeWrite] = useState<{
     outcome: CopyOutcome;
+    top: number;
+    right: number;
   } | null>(null);
   const notice = useTimeoutFlag(noticeWrite, COPY_NOTICE_MS);
-  const reportCopy = (outcome: CopyOutcome): void =>
-    setNoticeWrite({ outcome: outcome });
+  const reportCopy = (outcome: CopyOutcome): void => {
+    const rect = rowRef.current?.getBoundingClientRect();
+    const top = rect
+      ? Math.max(
+          8,
+          Math.min(window.innerHeight - 40, rect.top + rect.height / 2),
+        )
+      : window.innerHeight - 32;
+    const right = rect ? Math.max(12, window.innerWidth - rect.right + 12) : 16;
+    setNoticeWrite({ outcome: outcome, top: top, right: right });
+  };
 
   return (
     <CopyNoticeContext.Provider value={reportCopy}>
-      <ContextMenu>
-        <ContextMenuTrigger render={row} />
-        <ContextMenuContent className="min-w-44" finalFocus={false}>
+      <ContextMenu
+        onOpenChange={(open) => {
+          if (open) {
+            const active = document.activeElement;
+            openerRef.current =
+              active instanceof HTMLElement && active !== document.body
+                ? active
+                : null;
+          }
+        }}
+      >
+        <ContextMenuTrigger ref={rowRef} render={row} />
+        <ContextMenuContent
+          ref={popupRef}
+          className="min-w-44"
+          finalFocus={() => {
+            const active = document.activeElement;
+            const stayedInMenu =
+              !active ||
+              active === document.body ||
+              popupRef.current?.contains(active);
+            if (!stayedInMenu) return false;
+
+            return openerRef.current?.isConnected ? openerRef.current : false;
+          }}
+        >
           {menu}
         </ContextMenuContent>
       </ContextMenu>
@@ -348,7 +386,11 @@ export function RowContextMenu({
         createPortal(
           <p
             role="alert"
-            className="fixed right-4 bottom-4 z-50 rounded-md border border-border bg-popover px-3 py-2 text-sm text-destructive shadow-md"
+            style={{
+              "--notice-top": `${notice.top}px`,
+              "--notice-right": `${notice.right}px`,
+            }}
+            className="fixed top-(--notice-top) right-(--notice-right) z-50 -translate-y-1/2 rounded-md border border-border bg-popover px-3 py-1.5 text-sm text-destructive shadow-md"
           >
             {COPY_REFUSED}
           </p>,
