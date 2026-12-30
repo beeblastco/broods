@@ -33,6 +33,7 @@
     "deps:audit": "bun scripts/audit-gate.ts",
     "deps:check": "bun scripts/dependency-watch.ts",
     "scripts:check": "tsc -p scripts/tsconfig.json",
+    "stripe:check": "bun scripts/check-stripe-env.ts",
     "test": "bun test scripts/ bench/ oxlint-rules/; status=$?; bun run --sequential --no-exit-on-error --filter '*' test && exit $status",
     "deploy": "bun run --filter @broods/core deploy",
     "local:up": "bun scripts/local-stack.ts up",

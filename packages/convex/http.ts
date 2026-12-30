@@ -24,6 +24,7 @@ import { cli as githubCli, webhook as githubWebhook } from "./github";
 import { methodNotAllowed } from "./model/httpJson";
 import { resolveRequestId, withRequestId } from "./model/requestId";
 import { authProvider } from "./model/selfHostAuth";
+import { STRIPE_WEBHOOK_PATH } from "./model/stripeWebhookEvents";
 import { reconcileSubscription } from "./stripe";
 
 const http = httpRouter();
@@ -32,7 +33,7 @@ const http = httpRouter();
 if (authProvider() === "workos") authKit.registerRoutes(http);
 
 http.route({
-  path: "/stripe/webhook",
+  path: STRIPE_WEBHOOK_PATH,
   method: "POST",
   handler: httpAction(handleStripeWebhook),
 });
