@@ -328,9 +328,13 @@ describe("deleteStageContents", () => {
       internal.runtime.listExpiredSandboxReservations,
       { limit: 10 },
     );
-    expect(expired.map((row) => [row.reservationKey, row.externalId])).toEqual([
-      ["teardown:vm-doomed", "vm-doomed"],
-    ]);
+    expect(
+      expired.map((row) => [
+        row.reservationKey,
+        row.externalId,
+        row.ttlSeconds,
+      ]),
+    ).toEqual([["teardown:vm-doomed", "vm-doomed", 60]]);
     // Core still finds whose credentials started it, although its config is gone.
     const target = await t.query(internal.runtime.getSandboxReleaseTarget, {
       accountId: accountId,
@@ -339,6 +343,195 @@ describe("deleteStageContents", () => {
       externalId: "vm-doomed",
     });
     expect(target.instance?.ownCredentials).toBe(false);
+  });
+
+  test("drops own-credential machines without queueing them for the sweeper", async () => {
+    const t = cascadeTest();
+    const { accountId, projectId, stageId } = await seedFullStage(t);
+    const expiresAt = Math.floor(Date.now() / 1000) + 3_600;
+    await t.run(async (ctx) => {
+      const now = Date.now();
+      const machine = {
+        accountId: accountId,
+        provider: "daytona" as const,
+        reservationKey: "fs-byo",
+        externalId: "vm-byo",
+      };
+      await ctx.db.insert("sandboxReservations", {
+        ...machine,
+        expiresAt: expiresAt,
+      });
+      await ctx.db.insert("sandboxInstances", {
+        ...machine,
+        projectId: projectId,
+        stageId: stageId,
+        name: "byo",
+        status: "running" as const,
+        ownCredentials: true,
+        specs: { vcpu: 1, memoryMb: 2_048, storageGb: 8 },
+        createdAt: now,
+        lastUsedAt: now,
+      });
+      await ctx.db.insert("sandboxReservations", {
+        accountId: accountId,
+        provider: "daytona",
+        reservationKey: "teardown:vm-byo-kept",
+        externalId: "vm-byo-kept",
+        expiresAt: expiresAt,
+      });
+      await ctx.db.insert("sandboxInstances", {
+        accountId: accountId,
+        provider: "daytona",
+        reservationKey: "fs-byo-kept",
+        externalId: "vm-byo-kept",
+        projectId: projectId,
+        stageId: stageId,
+        name: "byo-kept",
+        status: "running" as const,
+        ownCredentials: true,
+        specs: { vcpu: 1, memoryMb: 2_048, storageGb: 8 },
+        createdAt: now,
+        lastUsedAt: now,
+      });
+      await deleteStageContents(ctx, (await ctx.db.get(stageId))!);
+    });
+
+    const [reservations, instances] = await t.run(async (ctx) => [
+      await ctx.db.query("sandboxReservations").collect(),
+      await ctx.db.query("sandboxInstances").collect(),
+    ]);
+    expect(reservations).toEqual([]);
+    expect(instances).toEqual([]);
+  });
+
+  test("deduplicates when a teardown reservation already exists for the machine", async () => {
+    const t = cascadeTest();
+    const { accountId, projectId, stageId } = await seedFullStage(t);
+    const expiresAt = Math.floor(Date.now() / 1000) + 3_600;
+    await t.run(async (ctx) => {
+      const now = Date.now();
+      await ctx.db.insert("sandboxReservations", {
+        accountId: accountId,
+        provider: "lambda",
+        reservationKey: "fs-dup",
+        externalId: "vm-dup",
+        expiresAt: expiresAt,
+      });
+      await ctx.db.insert("sandboxReservations", {
+        accountId: accountId,
+        provider: "lambda",
+        reservationKey: "teardown:vm-dup",
+        externalId: "vm-dup",
+        expiresAt: expiresAt,
+      });
+      await ctx.db.insert("sandboxInstances", {
+        accountId: accountId,
+        provider: "lambda",
+        reservationKey: "fs-dup",
+        externalId: "vm-dup",
+        projectId: projectId,
+        stageId: stageId,
+        name: "dup",
+        status: "running" as const,
+        specs: { vcpu: 1, memoryMb: 2_048, storageGb: 8 },
+        createdAt: now,
+        lastUsedAt: now,
+      });
+      await deleteStageContents(ctx, (await ctx.db.get(stageId))!);
+    });
+
+    const expired = await t.query(
+      internal.runtime.listExpiredSandboxReservations,
+      { limit: 10 },
+    );
+    expect(
+      expired.map((row) => [
+        row.reservationKey,
+        row.externalId,
+        row.ttlSeconds,
+      ]),
+    ).toEqual([["teardown:vm-dup", "vm-dup", 60]]);
+    const deleted = await t.mutation(
+      internal.runtime.deleteSandboxReservation,
+      {
+        accountId: accountId,
+        provider: "lambda",
+        reservationKey: "teardown:vm-dup",
+        expectedExternalId: "vm-dup",
+        onlyExpired: true,
+      },
+    );
+    expect(deleted).toBe(true);
+  });
+
+  test("leaves account-scoped worker workspaces alone while sweeping stage-scoped ones", async () => {
+    const t = cascadeTest();
+    const { accountId, projectId, stageId } = await seedFullStage(t);
+    const expiresAt = Math.floor(Date.now() / 1000) + 3_600;
+    await t.run(async (ctx) => {
+      const now = Date.now();
+      const stageWorkspaceId = await ctx.db.insert("workspaceConfigs", {
+        accountId: accountId,
+        projectId: projectId,
+        stageId: stageId,
+        name: "stage-disk",
+        config: {},
+        createdAt: now,
+        updatedAt: now,
+      });
+      const sharedWorkspaceId = await ctx.db.insert("workspaceConfigs", {
+        accountId: accountId,
+        name: "shared-disk",
+        config: {},
+        createdAt: now,
+        updatedAt: now,
+      });
+      for (const [name, workspaceId] of [
+        ["stage", stageWorkspaceId],
+        ["shared", sharedWorkspaceId],
+      ] as const) {
+        const machine = {
+          accountId: accountId,
+          provider: "worker" as const,
+          reservationKey: `fs-${name}`,
+          externalId: `wk-${name}`,
+        };
+        await ctx.db.insert("sandboxReservations", {
+          ...machine,
+          expiresAt: expiresAt,
+        });
+        await ctx.db.insert("sandboxInstances", {
+          ...machine,
+          projectId: projectId,
+          stageId: stageId,
+          workspaceId: workspaceId,
+          name: name,
+          status: "running" as const,
+          specs: { vcpu: 1, memoryMb: 2_048, storageGb: 8 },
+          createdAt: now,
+          lastUsedAt: now,
+        });
+      }
+      await deleteStageContents(ctx, (await ctx.db.get(stageId))!);
+    });
+
+    const expired = await t.query(
+      internal.runtime.listExpiredSandboxReservations,
+      { limit: 10 },
+    );
+    expect(
+      expired.map((row) => [
+        row.reservationKey,
+        row.externalId,
+        row.ttlSeconds,
+      ]),
+    ).toEqual([["teardown:wk-stage", "wk-stage", 60]]);
+    const shared = await t.query(internal.runtime.getSandboxReservationRecord, {
+      provider: "worker",
+      reservationKey: "fs-shared",
+    });
+    expect(shared?.externalId).toBe("wk-shared");
+    expect(shared?.expiresAt).toBe(expiresAt);
   });
 
   test("a copied stage's server starts signed out", async () => {

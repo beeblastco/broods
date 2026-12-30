@@ -36,6 +36,8 @@ const STAGE_NOT_FOUND = "Stage not found.";
 // Copies agents, secrets and runtime wiring, so admin-only like deleting a stage.
 const STAGE_ADMIN_REQUIRED =
   "Stages can only be created or promoted by an org admin.";
+// Convex's floor, under the sweep interval: a failed teardown retries on the next sweep.
+const TEARDOWN_RETRY_SECONDS = 60;
 
 export const create = mutation({
   args: {
@@ -699,17 +701,72 @@ async function leaveMachinesToSweeper(
         .eq("stageId", stage._id),
     )
     .collect();
-  for (const { provider, reservationKey, externalId } of instances) {
+  for (const instance of instances) {
+    if (instance.ephemeral) continue;
+    const { provider, reservationKey, externalId } = instance;
+    if (
+      provider === "worker" &&
+      (instance.workspaceId !== undefined || instance.agentId === undefined)
+    ) {
+      const workspaceId = instance.workspaceId
+        ? ctx.db.normalizeId("workspaceConfigs", instance.workspaceId)
+        : null;
+      const workspace = workspaceId ? await ctx.db.get(workspaceId) : null;
+      if (workspace?.stageId !== stage._id) continue;
+    }
+    const teardownKey = `teardown:${externalId}`;
     const reservation = await ctx.db
       .query("sandboxReservations")
       .withIndex("by_provider_and_reservationKey", (q) =>
         q.eq("provider", provider).eq("reservationKey", reservationKey),
       )
       .unique();
-    if (reservation?.externalId !== externalId) continue;
+    const existing =
+      reservationKey === teardownKey
+        ? []
+        : await ctx.db
+            .query("sandboxReservations")
+            .withIndex("by_provider_and_reservationKey", (q) =>
+              q.eq("provider", provider).eq("reservationKey", teardownKey),
+            )
+            .collect();
+    const ownsReservation =
+      reservation?.accountId === accountId &&
+      reservation.externalId === externalId;
+    if (instance.ownCredentials === true) {
+      if (ownsReservation) await ctx.db.delete(reservation._id);
+      for (const row of existing) {
+        if (row.accountId === accountId && row.externalId === externalId) {
+          await ctx.db.delete(row._id);
+        }
+      }
+      await ctx.db.delete(instance._id);
+      continue;
+    }
+    const sameTarget = existing.find(
+      (row) => row.accountId === accountId && row.externalId === externalId,
+    );
+    if (!ownsReservation) {
+      if (sameTarget) {
+        await ctx.db.patch(sameTarget._id, {
+          expiresAt: 0,
+          ttlSeconds: TEARDOWN_RETRY_SECONDS,
+        });
+      }
+      continue;
+    }
+    if (sameTarget) {
+      await ctx.db.delete(reservation._id);
+      await ctx.db.patch(sameTarget._id, {
+        expiresAt: 0,
+        ttlSeconds: TEARDOWN_RETRY_SECONDS,
+      });
+      continue;
+    }
     await ctx.db.patch(reservation._id, {
-      reservationKey: `teardown:${externalId}`,
+      ...(existing.length === 0 ? { reservationKey: teardownKey } : {}),
       expiresAt: 0,
+      ttlSeconds: TEARDOWN_RETRY_SECONDS,
     });
   }
 }
