@@ -945,29 +945,6 @@ def resumeHarnessReservation (call : Json) : Prog Json :=
     abortCheck request
     return reservationJson id endpoint none root (field row "mountSub"))
 
-/-- `runHarnessCommand`. -/
-def runHarnessCommand (call : Json) : Prog Json :=
-  execute call (do
-    let cfg := cfgOf call
-    let request := Twin.callArg call 0
-    abortCheck request
-    let merged ← sandboxEnv cfg (envLayer "requestEnv" (field request "env"))
-    let homeVars ← effect "homeEnv" [toJson (← workDirOf cfg request undef)]
-    let seconds := intOf (orElse (field request "timeoutSeconds")
-      (orElse (field cfg "timeout") (toJson (120 : Nat))))
-    let payload := ordered
-      [("runtime", toJson "bash"), ("code", field request "code"), ("timeout_ms", toJson (seconds * 1000)),
-       ("env", ordered (spreadAll [merged, homeVars]))]
-    let response ← exec cfg (field request "microvmId") (field request "endpoint") payload warmupBudgetMs
-      (orElse (field request "sendSignal") (field request "abortSignal"))
-    abortCheck request
-    if field response "truncated" == toJson true then
-      return ← fail "MicroVM harness command output passed the exec cap"
-    let code := field response "exit_code"
-    return Json.mkObj
-      [("stdout", field response "stdout"), ("stderr", field response "stderr"),
-       ("exitCode", if nullish code then toJson (if field response "ok" == toJson true then 0 else 1 : Nat) else code)])
-
 /-! ## Guest routes -/
 
 /-- `#ready`: one health probe of the VM. -/

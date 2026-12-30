@@ -8,6 +8,7 @@ import {
   it,
   mock,
   setSystemTime,
+  spyOn,
 } from "bun:test";
 import * as actualAi from "ai";
 import type {

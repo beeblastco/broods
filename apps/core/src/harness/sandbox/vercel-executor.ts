@@ -65,7 +65,6 @@ import {
   assertSnapshotBootable,
   configString,
   isSandboxGoneError,
-  isWorkspaceKey,
   mergeSandboxEnv,
   meterEphemeralSandbox,
   sandboxNamePrefix,

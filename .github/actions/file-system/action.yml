@@ -9,8 +9,8 @@ runs:
     - name: Install the pinned file system release and FUSE
       shell: bash
       env:
-        VERSION: v0.2.0
-        SHA256: 6d975c2420f506c9b6c884c77cfbad662295bcf3dabb8d2602dee94dfaccc5b7
+        VERSION: v0.2.1
+        SHA256: e5c7c1cf6425e06e4c105937bd5a908ae2fc51f052a701b81b312e20b7901f32
       run: |
         sudo apt-get update -q && sudo apt-get install -y -q fuse3
         curl -fsSL -o "$RUNNER_TEMP/file-system" "https://github.com/beeblastco/file-system/releases/download/$VERSION/file-system-x86_64-unknown-linux-gnu"

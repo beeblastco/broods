@@ -384,18 +384,18 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         request.microvmId,
         request.endpoint,
         {
-        runtime: "bash",
-        code: request.code,
-        timeout_ms:
-          (request.timeoutSeconds ?? this.#config.timeout ?? 120) * 1000,
-        env: {
-          ...this.#sandboxEnvVars({ requestEnv: request.env }),
-          ...homeEnv(this.#workDir(request, undefined)),
+          runtime: "bash",
+          code: request.code,
+          timeout_ms:
+            (request.timeoutSeconds ?? this.#config.timeout ?? 120) * 1000,
+          env: {
+            ...this.#sandboxEnvVars({ requestEnv: request.env }),
+            ...homeEnv(this.#workDir(request, undefined)),
+          },
         },
-      },
-      WARMUP_BUDGET_MS,
-      request.sendSignal ?? request.abortSignal,
-    ),
+        WARMUP_BUDGET_MS,
+        request.sendSignal ?? request.abortSignal,
+      ),
     );
     request.abortSignal?.throwIfAborted();
     // Cut output ends in the server's truncation marker, which callers would read as data.
