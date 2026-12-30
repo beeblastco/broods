@@ -10,6 +10,10 @@ Use the raw API from any language. TypeScript users get the same calls through t
 
 The base URL is `https://gateway.broods.app`, or your own gateway when self-hosting.
 
+## Sandbox instances
+
+`GET /v1/sandboxes?view=instances&project=my-app&stage=development` returns the dashboard’s last recorded status for up to 100 instances. The caller needs permission to list sandboxes. Only persistent instances with a sandbox configuration include a `sandboxId` and `reservationKey` for lifecycle requests. The provider may have changed since the last update. Omit `view` to list configurations.
+
 ## Credentials
 
 Every request sends `Authorization: Bearer <credential>`.

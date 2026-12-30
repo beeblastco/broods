@@ -76,6 +76,8 @@ to `gateway.broods.app`), so this swaps only the base URL. See
 - `mcp-connect`: connect an external MCP server and call its tools from an agent.
 - `policy-enforcement-lambda`: compare OPA policy `audit` vs `enforce` behavior against the AWS Lambda MicroVM sandbox using Bedrock MiniMax.
 
+After running a persistent sandbox demo, use `broods sandbox instances --project <project> --stage development` to find its status and reservation key.
+
 Sandbox examples (one `defineSandbox` per provider/mode):
 
 - `sandbox`: stateless, bash-only self-hosted `sandbox` (workdir). Code exec, config env var, internet egress.

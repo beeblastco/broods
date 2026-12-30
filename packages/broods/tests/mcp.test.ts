@@ -45,6 +45,73 @@ afterEach(async (): Promise<void> => {
   }
 });
 
+test("sandbox discovery uses stage defaults but controls need an exact reservation", async (): Promise<void> => {
+  const calls: string[] = [];
+  openPlane = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req): Response => {
+      const url = new URL(req.url);
+      calls.push(url.pathname + url.search);
+
+      return Response.json(
+        req.method === "GET" ? { instances: [] } : { status: "ok" },
+      );
+    },
+  });
+  const login = new BroodsAccountClient({
+    baseUrl: openPlane.url.origin,
+    sessionToken: "bcli_test",
+  });
+  const client = await connect({
+    login: login,
+    scope: { project: "demo", stage: "dev" },
+  });
+  const call = async (args: Record<string, unknown>): Promise<boolean> =>
+    (await client.callTool({ name: "sandbox-action", arguments: args }))
+      .isError === true;
+  expect(await call({ action: "list" })).toBe(false);
+  expect(await call({ action: "list", stage: "qa" })).toBe(false);
+  expect(calls.splice(0)).toEqual([
+    "/v1/sandboxes?project=demo&stage=dev&view=instances",
+    "/v1/sandboxes?project=demo&stage=qa&view=instances",
+  ]);
+  for (const action of [
+    "suspend",
+    "resume",
+    "terminate",
+    "open-terminal",
+    "snapshot",
+  ]) {
+    const target = {
+      action: action,
+      sandboxId: "box",
+      reservationKey: "key",
+      name: "image",
+    };
+    expect(await call({ action: action, sandboxId: "box" })).toBe(true);
+    expect(await call({ action: action, reservationKey: "key" })).toBe(true);
+    expect(await call({ ...target, stage: "qa" })).toBe(true);
+    expect(await call({ ...target, project: "other" })).toBe(true);
+    expect(calls).toEqual([]);
+    expect(await call(target)).toBe(false);
+    expect(calls.splice(0)).toEqual([
+      "/v1/sandboxes/box/" + (action === "open-terminal" ? "terminal" : action),
+    ]);
+  }
+  await client.close();
+  const bare = await connect({ login: login });
+  expect(
+    (
+      await bare.callTool({
+        name: "sandbox-action",
+        arguments: { action: "list" },
+      })
+    ).isError,
+  ).toBe(true);
+  expect(calls).toEqual([]);
+});
+
 test("a stored login alone serves the config plane and the log, trace and usage reads", async (): Promise<void> => {
   const client = await connect({
     login: new BroodsAccountClient({
@@ -382,6 +449,158 @@ test("audit answers to the shell's credential, so a role's policy still bounds i
   expect(new Set(seen)).toEqual(new Set(["Bearer bsts_role"]));
 });
 
+test("workspace files keep credentials private and require confirmation before changes or sharing", async (): Promise<void> => {
+  const calls: string[] = [];
+  openPlane = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (req): Promise<Response> => {
+      const url = new URL(req.url);
+      if (url.pathname === "/content") {
+        expect(req.headers.has("authorization")).toBe(false);
+
+        switch (url.searchParams.get("path")) {
+          case "bad":
+            return new Response(new Uint8Array([255]));
+          case "limit":
+            return new Response("a".repeat(512 * 1024));
+          case "redirect":
+            return Response.redirect(url.origin + "/content");
+          case "large":
+            return new Response(new Uint8Array(512 * 1024 + 1));
+          case "failed":
+            return new Response(null, { status: 500 });
+          default:
+            return new Response("\uFEFFhello");
+        }
+      }
+      calls.push(req.method);
+      expect(req.headers.get("authorization")).toBe("Bearer bcli_test");
+      if (url.searchParams.get("path") === "unsupported")
+        return Response.json({ url: "data:text/plain,unexpected" });
+      if (url.searchParams.get("path") === "missing")
+        return new Response(null, { status: 404 });
+      if (url.pathname.endsWith("/download-links")) {
+        if ((await req.json()).path === "missing")
+          return new Response(null, { status: 404 });
+
+        return Response.json({
+          downloadPath: "/share",
+          path: "dir/file",
+          expiresInSeconds: 60,
+        });
+      }
+      expect(url.pathname).toBe("/v1/workspaces/ws/files");
+      if (req.method === "GET")
+        return Response.json(
+          url.searchParams.has("path")
+            ? { url: url.origin + "/content" + url.search }
+            : { files: [{ path: "dir/file" }, { path: "dir2/file" }] },
+        );
+      if (req.method === "POST") {
+        expect(await req.json()).toEqual({
+          path: "dir/file",
+          contentBase64: "aGVsbG8=",
+        });
+
+        return Response.json({ file: { path: "dir/file" } });
+      }
+
+      return Response.json({ renamed: 1, deleted: 1 });
+    },
+  });
+  const client = await connect({
+    login: new BroodsAccountClient({
+      baseUrl: openPlane.url.origin,
+      sessionToken: "bcli_test",
+    }),
+  });
+  const call = async (
+    action: string,
+    args: Record<string, unknown> = {},
+  ): Promise<string> =>
+    resultText(
+      await client.callTool({
+        name: "workspace-file",
+        arguments: {
+          workspaceId: "ws",
+          path: "dir/file",
+          action: action,
+          ...args,
+        },
+      }),
+    );
+  for (const action of ["upload", "move", "delete", "link"])
+    expect(await call(action)).toContain("confirm:true");
+  expect(
+    await call("upload", {
+      content: "a".repeat(512 * 1024 + 1),
+      confirm: true,
+    }),
+  ).toContain("512 KiB");
+  expect(
+    await call("upload", { content: "!!", encoding: "base64", confirm: true }),
+  ).toContain("Invalid base64");
+  expect(calls).toEqual([]);
+  expect(await call("list", { path: " dir " })).toBe('[{"path":"dir/file"}]');
+  expect(JSON.parse(await call("read"))).toEqual({
+    content: "\uFEFFhello",
+    encoding: "text",
+  });
+  expect(JSON.parse(await call("read", { encoding: "base64" }))).toEqual({
+    content: "77u/aGVsbG8=",
+    encoding: "base64",
+  });
+  expect(await call("upload", { content: "hello", confirm: true })).toContain(
+    "dir/file",
+  );
+  expect(await call("move", { newPath: "new", confirm: true })).toBe(
+    '{"renamed":1}',
+  );
+  expect(await call("link", { expiresInSeconds: 60, confirm: true })).toContain(
+    "/share",
+  );
+  expect(await call("delete", { confirm: true })).toBe('{"deleted":1}');
+  expect(calls).toEqual([
+    "GET",
+    "GET",
+    "GET",
+    "POST",
+    "PATCH",
+    "POST",
+    "DELETE",
+  ]);
+  expect(
+    await call("upload", {
+      content: "aGVsbG8=",
+      encoding: "base64",
+      confirm: true,
+    }),
+  ).toContain("dir/file");
+  expect(await call("read", { path: "unsupported" })).toContain(
+    "Invalid file download URL",
+  );
+  expect(await call("read", { path: "missing" })).toContain("File not found");
+  expect(await call("link", { path: "missing", confirm: true })).toContain(
+    "File not found",
+  );
+  expect(await call("list", { path: undefined })).toContain("dir2/file");
+  expect(await call("upload", { confirm: true })).toContain("needs content");
+  expect(await call("move", { confirm: true })).toContain("needs newPath");
+  expect(await call("read", { path: undefined })).toContain("needs path");
+  const atLimit = await call("read", { path: "limit" });
+  expect(atLimit).toContain("a".repeat(512 * 1024));
+  for (const path of ["bad", "large", "failed", "redirect"]) {
+    const invalid = await client.callTool({
+      name: "workspace-file",
+      arguments: { workspaceId: "ws", path: path, action: "read" },
+    });
+    expect(invalid.isError).toBe(true);
+    if (path === "large") expect(resultText(invalid)).toContain("512 KiB");
+    if (path === "failed") expect(resultText(invalid)).toContain("HTTP 500");
+  }
+});
+
 test("an account credential registers the config plane, without the destructive or CLI tools", async (): Promise<void> => {
   const client = await connectWithSecret({});
 
@@ -391,7 +610,8 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).toContain("set-machine-agents");
   expect(names).toContain("create-resource");
   expect(names).toContain("sandbox-action");
-  expect(names.length).toBeLessThanOrEqual(25);
+  expect(names).toContain("workspace-file");
+  expect(names.length).toBeLessThanOrEqual(26);
   expect(names).toContain("upload-skill");
   expect(names).toContain("assume-role");
   expect(names).toContain("get-account");

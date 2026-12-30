@@ -185,6 +185,111 @@ describe("POST /v1/account/assume-role", () => {
   });
 });
 
+describe("sandbox instance discovery", () => {
+  const path =
+    "/v1/sandboxes?view=instances&project=demo-app&stage=development";
+
+  test.each(["account", "stage", "resource", "unrelated"])(
+    "checks collection access for a %s role",
+    async (kind): Promise<void> => {
+      const t = roleTest();
+      const seeded = await seed(t);
+      const roleId = await createRole(t, seeded, {
+        scoped: kind === "stage",
+        policy:
+          kind === "unrelated"
+            ? AGENTS_READ_POLICY
+            : {
+                version: 1,
+                rules: [
+                  {
+                    id: "read",
+                    effect: "allow",
+                    actions: ["sandboxes:read"],
+                    ...(kind === "resource"
+                      ? { resources: { resourceIds: ["box"] } }
+                      : {}),
+                  },
+                ],
+              },
+      });
+      const minted = await assumeRole(t, ACCOUNT_SECRET, { roleId: roleId });
+      expect(minted.status).toBe(200);
+      const { token } = await minted.json();
+      const response = await t.fetch(path, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(response.status).toBe(kind === "account" ? 200 : 403);
+    },
+  );
+
+  test("requires a stage and hides internal instances and unusable keys", async (): Promise<void> => {
+    const t = roleTest();
+    const { accountId, projectId, stageId } = await seed(t);
+    const headers = { Authorization: `Bearer ${ACCOUNT_SECRET}` };
+    for (const query of ["project=demo-app", "stage=development"])
+      expect(
+        (
+          await t.fetch("/v1/sandboxes?view=instances&" + query, {
+            headers: headers,
+          })
+        ).status,
+      ).toBe(400);
+    await t.run(async (ctx): Promise<void> => {
+      for (const name of ["apply", "standalone"])
+        await ctx.db.insert("sandboxInstances", {
+          accountId: accountId,
+          projectId: projectId,
+          stageId: stageId,
+          name: name,
+          provider: "lambda",
+          status: "running",
+          externalId: name,
+          reservationKey: name,
+          specs: { vcpu: 1, memoryMb: 1024 },
+          createdAt: 1,
+          lastUsedAt: 1,
+        });
+    });
+    const listed = await t.fetch(path, { headers: headers });
+    expect(await listed.json()).toEqual({
+      instances: [
+        {
+          instanceId: expect.any(String),
+          name: "standalone",
+          provider: "lambda",
+          status: "running",
+          ephemeral: false,
+          createdAt: 1,
+          lastUsedAt: 1,
+        },
+      ],
+    });
+    const foreign = "bask_foreign-account";
+    await t.run(async (ctx): Promise<void> => {
+      const orgId = await ctx.db.insert("orgs", {
+        name: "other",
+        slug: "other",
+        ownerAuthId: "other",
+        plan: "free",
+        createdAt: 1,
+      });
+      await ctx.db.insert("accounts", {
+        orgId: orgId,
+        username: "other",
+        secretHash: await sha256Hex(foreign),
+        status: "active",
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    });
+    const outside = await t.fetch(path, {
+      headers: { Authorization: `Bearer ${foreign}` },
+    });
+    expect(outside.status).toBe(404);
+  });
+});
+
 describe("role sessions on config-plane routes", () => {
   test("expired sessions are unauthorized", async () => {
     const t = roleTest();
