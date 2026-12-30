@@ -1,5 +1,5 @@
 diff --git a/dist/index.js b/dist/index.js
-index 48e3048f65aef92153303114fe66c591adcf57fe..ef4346fc3d8c0c25ab3619bacda394bcac6b7487 100644
+index a08762aadbb9b97aeffb4dffa7ad49dfbeb8d4be..c41a11790940b19a65df5c003f7f11d1b323e15b 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1819,6 +1819,10 @@ var SandboxSpawnedProcess = class extends EventEmitter {
