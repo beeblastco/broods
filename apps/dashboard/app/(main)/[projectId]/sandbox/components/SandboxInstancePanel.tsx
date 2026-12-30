@@ -116,7 +116,7 @@ export function SandboxInstancePanel({
           {traceId && (
             <Button
               variant="outline"
-              size="sm"
+              size="xs"
               tone="muted"
               className="cursor-pointer"
               nativeButton={false}
@@ -130,13 +130,13 @@ export function SandboxInstancePanel({
               }
             >
               View trace
-              <ArrowRight className="size-3.5" />
+              <ArrowRight />
             </Button>
           )}
           {sandboxLogId(instance.logStream) !== undefined && (
             <Button
               variant="outline"
-              size="sm"
+              size="xs"
               tone="muted"
               className="cursor-pointer"
               onClick={() => onOpenDock("logs")}
@@ -147,7 +147,7 @@ export function SandboxInstancePanel({
           {actionable && (
             <Button
               variant="outline"
-              size="sm"
+              size="xs"
               tone="muted"
               className="cursor-pointer"
               onClick={() => onOpenDock("shell")}

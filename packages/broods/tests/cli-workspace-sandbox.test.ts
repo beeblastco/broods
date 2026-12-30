@@ -117,6 +117,32 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
         );
       if (route === "DELETE /v1/workspaces/ws_docs")
         return Response.json({ deleted: true });
+      if (
+        route === "GET /v1/sandboxes" &&
+        url.searchParams.get("view") === "instances"
+      )
+        return Response.json({
+          instances:
+            url.searchParams.get("stage") === "empty"
+              ? []
+              : [
+                  {
+                    instanceId: "one",
+                    name: "box",
+                    provider: "lambda",
+                    status: "running",
+                    sandboxId: "sb_1",
+                    reservationKey: "key1",
+                  },
+                  {
+                    instanceId: "two",
+                    name: "temp",
+                    provider: "lambda",
+                    status: "running",
+                    ephemeral: true,
+                  },
+                ],
+        });
       if (route === "GET /v1/sandboxes")
         return Response.json({
           sandboxes: [
@@ -243,6 +269,25 @@ test("a missing file is an error, not empty output", async (): Promise<void> => 
 
   expect(cat.exitCode).not.toBe(0);
   expect(cat.stderr).toContain("No file nope.txt: not found");
+});
+
+test("instance text labels keys and read-only rows", async (): Promise<void> => {
+  const { baseUrl } = serveBackend();
+  const args = [
+    "sandbox",
+    "instances",
+    "--output",
+    "text",
+    "--project",
+    "demo",
+    "--stage",
+  ];
+  const live = await runCli(baseUrl, [...args, "dev"]);
+  expect(live.stdout).toContain("instance=one  sandbox=sb_1  key=key1");
+  expect(live.stdout).toContain("instance=two  read-only");
+  expect((await runCli(baseUrl, [...args, "empty"])).stdout).toContain(
+    "No sandbox instances in this stage.",
+  );
 });
 
 test("sandbox verbs print JSON when piped and text on request", async (): Promise<void> => {

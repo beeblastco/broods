@@ -4,11 +4,13 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
 } from "@/app/components/DataTable";
 import { DeleteZone } from "@/app/components/DangerZone";
+import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { DetailRows, type DetailRow } from "@/app/components/DetailSections";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState } from "@/app/components/EmptyState";
@@ -17,6 +19,11 @@ import { useShortcut } from "@/app/components/ShortcutProvider";
 import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
 import {
   Dialog,
   DialogContent,
@@ -45,7 +52,7 @@ import { parseAsName } from "@/app/lib/urlState";
 import { api } from "@broods/convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
 import { useMutation, useQuery } from "convex/react";
-import { Plus } from "lucide-react";
+import { PanelRight, Plus, Trash2 } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { useState } from "react";
 
@@ -73,8 +80,14 @@ export function PermissionsPanel(): React.JSX.Element {
   const { can } = usePermissions();
   const canChange = can("access:write");
   const permissions = useQuery(api.access.listPermissions, {});
+  const removePermission = useMutation(api.access.removePermission);
   const [selectedName, setSelectedName] = useQueryState("sel", parseAsName);
   const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState<Extract<
+    Permission,
+    { kind: "custom" }
+  > | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const list = useListState({
     rows: permissions ?? NO_ROWS,
     fields: QUERY_FIELDS,
@@ -161,30 +174,68 @@ export function PermissionsPanel(): React.JSX.Element {
             </tr>
           </DataTableHeader>
           <DataTableBody>
-            {list.shown.map((row) => (
-              <DataTableRow
-                key={row.name}
-                selected={selectedName === row.name}
-                onClick={() =>
-                  setSelectedName(selectedName === row.name ? null : row.name)
-                }
-              >
-                <DataTableCell className="font-mono">{row.name}</DataTableCell>
-                <DataTableCell muted className="max-w-72 truncate">
-                  {row.description}
-                </DataTableCell>
-                <DataTableCell>{row.resource}</DataTableCell>
-                <DataTableCell muted>{row.kind}</DataTableCell>
-                <DataTableCell muted>
-                  {row.kind === "custom" ? formatDate(row.createdAt) : "—"}
-                </DataTableCell>
-                <DataTableCell>
-                  <Who
-                    actor={(row.kind === "custom" && row.createdBy) || PLATFORM}
-                  />
-                </DataTableCell>
-              </DataTableRow>
-            ))}
+            {list.shown.map((row) => {
+              const custom = row.kind === "custom" ? row : null;
+              const isSelected = selectedName === row.name;
+
+              return (
+                <DataTableRow
+                  key={row.name}
+                  selected={isSelected}
+                  onClick={() => setSelectedName(isSelected ? null : row.name)}
+                  menu={
+                    <>
+                      <ContextMenuGroup>
+                        <ContextMenuItem
+                          className="cursor-pointer"
+                          onClick={() =>
+                            setSelectedName(isSelected ? null : row.name)
+                          }
+                        >
+                          <PanelRight />
+                          {isSelected ? "Close details" : "Open details"}
+                        </ContextMenuItem>
+                        <DataTableCopyItem value={row.name} label="Copy name" />
+                      </ContextMenuGroup>
+                      {canChange && custom && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuGroup>
+                            <ContextMenuItem
+                              variant="destructive"
+                              className="cursor-pointer"
+                              onClick={() => setDeleting(custom)}
+                            >
+                              <Trash2 />
+                              Delete
+                            </ContextMenuItem>
+                          </ContextMenuGroup>
+                        </>
+                      )}
+                    </>
+                  }
+                >
+                  <DataTableCell className="font-mono">
+                    {row.name}
+                  </DataTableCell>
+                  <DataTableCell muted className="max-w-72 truncate">
+                    {row.description}
+                  </DataTableCell>
+                  <DataTableCell>{row.resource}</DataTableCell>
+                  <DataTableCell muted>{row.kind}</DataTableCell>
+                  <DataTableCell muted>
+                    {row.kind === "custom" ? formatDate(row.createdAt) : "—"}
+                  </DataTableCell>
+                  <DataTableCell>
+                    <Who
+                      actor={
+                        (row.kind === "custom" && row.createdBy) || PLATFORM
+                      }
+                    />
+                  </DataTableCell>
+                </DataTableRow>
+              );
+            })}
           </DataTableBody>
         </DataTable>
         {list.shown.length === 0 && (
@@ -192,6 +243,26 @@ export function PermissionsPanel(): React.JSX.Element {
         )}
       </DetailSplit>
       {creating && <NewPermissionDialog onClose={() => setCreating(false)} />}
+      {deleting && (
+        <DeleteConfirmDialog
+          open
+          onOpenChange={(open) => !open && setDeleting(null)}
+          resourceName={deleting.name}
+          resourceType="permission"
+          critical={false}
+          isDeleting={isDeleting}
+          onConfirm={async (): Promise<void> => {
+            setIsDeleting(true);
+            try {
+              await removePermission({ permissionId: deleting._id });
+              if (selectedName === deleting.name) void setSelectedName(null);
+              setDeleting(null);
+            } finally {
+              setIsDeleting(false);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

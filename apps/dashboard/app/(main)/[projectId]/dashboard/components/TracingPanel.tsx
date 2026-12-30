@@ -35,7 +35,7 @@ import {
 } from "@/app/hooks/useObservabilityStream";
 import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { agentEndpointPath, resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
-import { describeSchedule } from "@/app/lib/cronSchedule";
+import { describeSchedule } from "@/app/lib/describeSchedule";
 import { formatNumber } from "@/app/lib/formatNumber";
 import {
   formatAge,

@@ -1523,6 +1523,9 @@ private def daytonaCreateOptions (call : Json) : Prog Json := do
     else pure customRegion
   let registryImage ← Prog.effect "configString" [get options "image"]
   let network ← Prog.effect "daytonaNetworkPolicy" [config, toJson (truthy (get request "namespace"))]
+  let hasFallback := !truthy (Twin.callArg call 2) && truthy (get config "fallbackProvider")
+  let createTimeout := if hasFallback then (25 : Nat) else 45
+  let waitSeconds := if hasFallback then (30 : Nat) else 60
   let policy ←
     if truthy (Twin.callArg call 2) then do
       let idle ← Prog.effect "idleExpirySeconds" [config]
@@ -1539,7 +1542,9 @@ private def daytonaCreateOptions (call : Json) : Prog Json := do
   return Json.mkObj (whenTruthy "snapshot" (get config "snapshot") ++
     whenTruthy "registryImage" registryImage ++ [("options", Json.mkObj (whenTruthy "region" region ++
       (if (Tools.entries envVars).isEmpty then [] else [("env", envVars)]) ++
-      [("networkPolicy", network)] ++ policy))])
+      [("createTimeoutSeconds", toJson createTimeout),
+       ("waitSeconds", toJson waitSeconds),
+       ("networkPolicy", network)] ++ policy))])
 
 /-- `idleExpirySeconds`: the config's idle timeout, raised to Daytona's 60 s floor. -/
 private def idleExpirySeconds (call : Json) : Prog Json := do
@@ -1569,7 +1574,8 @@ private def pulledImageName (call : Json) : Prog Json := do
   let digest ← Prog.effect "createHash(\"sha256\").update(image).digest" [toJson "hex"]
   let name := toJson s!"broods-{String.ofList ((text digest).toList.take 24)}"
   let _ ← Prog.effect "client.images.pull"
-    [image, Json.mkObj [("name", name), ("timeoutSeconds", toJson (600 : Nat))]]
+    [image, Json.mkObj [("name", name), ("createTimeoutSeconds", toJson (60 : Nat)),
+      ("timeoutSeconds", toJson (600 : Nat))]]
   return name
 
 /-- `workdirClient`: for a custom host the SDK's request is replaced, which no effect shows. -/

@@ -662,7 +662,7 @@ export function ChannelsSection({
                   onClick={() => setDeletingChannel(channel)}
                   title={`Remove ${channel.label}`}
                 >
-                  <Trash2 className="size-3" />
+                  <Trash2 className="size-3.5" />
                   Remove
                 </button>
               )}

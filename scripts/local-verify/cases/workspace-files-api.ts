@@ -284,7 +284,7 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
   const tools = await broodsMcpTools(context);
   try {
     const call = async (args: Record<string, unknown>): Promise<unknown> => {
-      const result = await tools.call("workspace-files", {
+      const result = await tools.call("workspace-file", {
         workspaceId: workspaceId,
         ...args,
       });
@@ -308,6 +308,7 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
       action: "link",
       path: "mcp/note.txt",
       inline: true,
+      confirm: true,
     })) as { url: string };
     const removed = (await call({
       action: "delete",
@@ -315,7 +316,7 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
       confirm: true,
     })) as { deleted: boolean }[];
     assertStep(
-      "broods mcp's workspace-files tool writes, appends, reads a range, lists, links and deletes",
+      "broods mcp's workspace-file tool writes, appends, reads a range, lists, links and deletes",
       read.text === "world" &&
         listed.files.map((file) => file.path).join() === "mcp/note.txt" &&
         shared.url.includes("/v1/downloads/") &&

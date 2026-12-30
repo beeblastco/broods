@@ -1,3 +1,9 @@
+---
+title: Run an AI agent sandbox on your own computer
+description: Connect your local computer to a cloud Broods agent over WebSocket to run bash commands, local MCP servers and computer use without opening ports.
+sidebar_label: Your computer
+---
+
 # Your computer as a sandbox
 
 The `machine` provider runs the agent's `bash` tool on your own computer. The agent stays in the cloud. Commands run as you, with your `PATH`, environment and installed tools. It can also give the agent your screen, mouse and keyboard, and run local MCP servers.

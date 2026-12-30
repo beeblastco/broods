@@ -1,3 +1,9 @@
+---
+title: "Sandbox providers: Lambda, E2B, Daytona, Vercel"
+description: "Compare and configure Broods sandbox providers: Firecracker VMs, AWS Lambda MicroVMs, Daytona, E2B, Vercel, Cloudflare Containers and V8 Workers."
+sidebar_label: Providers
+---
+
 # Sandbox providers
 
 Every provider runs the same tools, but setup, storage and network support differ. Pick one from the comparison on [Sandboxes](index.md), then configure it here.

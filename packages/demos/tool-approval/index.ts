@@ -8,7 +8,7 @@ const client = new BroodsClient({
 
 const conversationKey = `approval-${Date.now()}`;
 
-let approvalRequest: { approvalId: string; toolName: string } | null = null;
+const approvalRequests: { approvalId: string; toolName: string }[] = [];
 
 for await (const chunk of client.stream(api.agents.approvalAgent, {
   input:
@@ -45,37 +45,35 @@ for await (const chunk of client.stream(api.agents.approvalAgent, {
       );
       break;
     case "tool-approval-request":
-      approvalRequest = {
+      approvalRequests.push({
         approvalId: chunk.approvalId,
         toolName: chunk.toolCall.toolName,
-      };
+      });
       break;
   }
 }
 
-if (!approvalRequest) {
+if (approvalRequests.length === 0) {
   throw new Error(
     "Expected sync stream to include a tool-approval-request chunk",
   );
 }
 
 console.log(
-  "\n\nApproving tool call:",
-  JSON.stringify(approvalRequest, null, 2),
+  "\n\nApproving tool calls:",
+  JSON.stringify(approvalRequests, null, 2),
 );
 
 for await (const chunk of client.stream(api.agents.approvalAgent, {
   events: [
     {
       role: "tool",
-      content: [
-        {
-          type: "tool-approval-response",
-          approvalId: approvalRequest.approvalId,
-          approved: true,
-          reason: "Approved by example script",
-        },
-      ],
+      content: approvalRequests.map(({ approvalId }) => ({
+        type: "tool-approval-response" as const,
+        approvalId: approvalId,
+        approved: true,
+        reason: "Approved by example script",
+      })),
     },
   ],
   conversationKey: conversationKey,

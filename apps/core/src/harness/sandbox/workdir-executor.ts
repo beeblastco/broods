@@ -695,7 +695,6 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       );
     if (expired || !reserved) assertNamesWorkspace(request, ns);
     if (expired) {
-      assertNamesWorkspace(request, ns);
       // Not caught: a failed delete would leak the old sandbox once the new one claims the key.
       await this.release({
         namespace: request.namespace,
@@ -735,8 +734,6 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         assertNamesWorkspace(request, ns);
         await this.#retireGone(ns, externalId, error, request.namespace);
       }
-    } else {
-      assertNamesWorkspace(request, ns);
     }
     const created = await this.#create(this.#createOptions(request, true));
     const mirrorCreated = (): void => {

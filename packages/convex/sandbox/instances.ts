@@ -1,12 +1,13 @@
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { pruneReleasedDashboardSandbox } from "../canvas";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import {
   internalMutation,
   internalQuery,
   query,
   type MutationCtx,
+  type QueryCtx,
 } from "../_generated/server";
 import {
   addUsage,
@@ -94,19 +95,41 @@ export const listForActiveOrg = query({
   handler: async (ctx, args): Promise<Doc<"sandboxInstances">[]> => {
     const account = await getActiveAccountForUser(ctx);
     if (!account) return [];
-    const rows = await ctx.db
-      .query("sandboxInstances")
-      .withIndex("by_accountId_projectId_and_stageId", (q) =>
-        q
-          .eq("accountId", account._id)
-          .eq("projectId", args.projectId)
-          .eq("stageId", args.stageId),
-      )
-      .take(100);
 
-    return rows.filter(isProjectSandboxInstance);
+    return await stageInstances(ctx, { accountId: account._id, ...args });
   },
 });
+
+export const listForStage = internalQuery({
+  args: {
+    accountId: v.id("accounts"),
+    projectId: v.id("projects"),
+    stageId: v.id("stages"),
+  },
+  returns: v.array(sandboxInstanceDoc),
+  handler: stageInstances,
+});
+
+async function stageInstances(
+  ctx: QueryCtx,
+  args: {
+    accountId: Id<"accounts">;
+    projectId: Id<"projects">;
+    stageId: Id<"stages">;
+  },
+): Promise<Doc<"sandboxInstances">[]> {
+  const rows = await ctx.db
+    .query("sandboxInstances")
+    .withIndex("by_accountId_projectId_and_stageId", (q) =>
+      q
+        .eq("accountId", args.accountId)
+        .eq("projectId", args.projectId)
+        .eq("stageId", args.stageId),
+    )
+    .take(100);
+
+  return rows.filter(isProjectSandboxInstance);
+}
 
 // Not a machine on the account's own provider key, nor a one-call sandbox, which core counts.
 export const listRunningKeys = internalQuery({

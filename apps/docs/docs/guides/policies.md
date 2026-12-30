@@ -1,3 +1,9 @@
+---
+title: Agent security policies and fail-closed rules
+description: Enforce allow and deny policies on AI agent tools, workspace files, subagents and skills per agent or channel record with fail-closed evaluation.
+sidebar_label: Policies
+---
+
 # Policies
 
 A policy is a list of allow and deny rules for what an agent may do. It covers which tools the agent calls, which files it reads or writes, and which subagents and skills it uses. Attach policies to an agent or to a [channel record](../channels/channel-records.md). Unlike [hooks](hooks.md), an enforced policy fails closed. If the check fails, the action is refused.

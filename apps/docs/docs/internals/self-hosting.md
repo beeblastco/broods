@@ -1,3 +1,9 @@
+---
+title: Self-host Broods AI agents on AWS and Kubernetes
+description: Self-host the full Broods stack on your own AWS account and container cluster with SST, Convex, Traefik, NATS, OPA, optional OTel and local Docker.
+sidebar_label: Self-hosting
+---
+
 # Self-hosting
 
 Run Broods on your own AWS account and cluster. Most users should use the managed service at `gateway.broods.app` instead, see the [quickstart](../quickstart.md); the CLI and SDK work the same against either. To try the stack on one machine first, skip to [Run it locally](#run-it-locally). Day-two work is in [operations](operations.md).
@@ -169,7 +175,7 @@ From `packages/convex`, set each with `bunx convex env set NAME value`:
 | `WORKOS_API_KEY`, `WORKOS_CLIENT_ID`, `WORKOS_WEBHOOK_SECRET`                   | no        | The managed service's login. Leave unset                                                                                                                  |
 | `CHATGPT_PLAN_ENABLED`                                                          | no        | `true` lets the managed service offer `chatgpt` connections. Self-hosted offers them always                                                               |
 | `DASHBOARD_ORIGIN`                                                              | billing   | Allowed origin for Stripe return URLs                                                                                                                     |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`                                    | no        | Billing. Checkout asks for company details; put your tax wording in Stripe's default invoice footer                                                       |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`                                    | no        | Billing, see [Stripe billing](#stripe-billing). Checkout asks for company details; put your tax wording in Stripe's default invoice footer                |
 | `STRIPE_PRO_PRICE_ID`                                                           | no        | Monthly Pro price, with 2 developer seats; Upgrade bills it                                                                                               |
 | `STRIPE_SEAT_PRICE_ID`                                                          | no        | Monthly price of one seat past Pro's 2; Upgrade and Add seat bill it                                                                                      |
 | `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`                    | GitHub    | Your GitHub App, see [GitHub App](#github-app). All six or none                                                                                           |
@@ -212,6 +218,17 @@ Repo links ([GitHub](../guides/github.md)) need a GitHub App of your own. Withou
 | Subscribe to events                                    | Workflow run, Repository                                                                                           |
 
 The App receives installation events without a subscription. Generate a private key and a client secret, then set the six `GITHUB_APP_*` variables. `GITHUB_APP_PRIVATE_KEY` takes the PEM as GitHub hands it, newlines escaped as `\n` or not. `GITHUB_API_URL` and `GITHUB_WEB_URL` point at GitHub Enterprise Server instead of github.com. The code is in `packages/convex/github.ts`.
+
+### Stripe billing
+
+Leave all four `STRIPE_*` variables unset when you do not bill through Stripe. When you do, point one Stripe environment at each Convex deployment (for example, one Stripe Sandbox for dev and Live mode for production) so keys, prices and webhook signing secrets come from the same Stripe account.
+
+Register one HTTPS webhook endpoint in Stripe:
+
+| Setting      | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Endpoint URL | `{CONVEX_SITE_URL}/stripe/webhook`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Events       | `charge.refund.updated`, `charge.refunded`, `checkout.session.async_payment_failed`, `checkout.session.async_payment_succeeded`, `checkout.session.completed`, `customer.created`, `customer.deleted`, `customer.subscription.created`, `customer.subscription.deleted`, `customer.subscription.updated`, `customer.updated`, `invoice.created`, `invoice.finalized`, `invoice.paid`, `invoice.payment_failed`, `invoice.payment_succeeded`, `invoice.updated`, `invoice.voided`, `payment_intent.succeeded`, `refund.failed`, `refund.updated` |
 
 ## 3. Shared services
 

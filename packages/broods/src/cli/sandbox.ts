@@ -6,6 +6,7 @@ import {
   pickId,
   confirmed,
   printResult,
+  resolveProjectStage,
   positionalArgs,
   refuseExtraArgs,
   wantsJson,
@@ -15,6 +16,7 @@ import {
 export const SANDBOX_VERBS = [
   "add",
   "list",
+  "instances",
   "get",
   "delete",
   "suspend",
@@ -38,6 +40,7 @@ Sandboxes:
                                          declares one of the same name. --agent connects it to an
                                          agent built in the dashboard
   list                                   Sandboxes in the account
+  instances --project <p> --stage <s>    Recorded status and reservation keys for a stage
   get <sandbox>                          One sandbox with its config (secrets redacted)
   delete <sandbox>                       Delete the sandbox record
 
@@ -79,6 +82,7 @@ export async function sandboxCommand(args: string[]): Promise<void> {
     throw new Error(`Unknown sandbox verb: ${verb}\n\n${SANDBOX_HELP}`);
   const client = await accountClient(args);
   if (verb === "list") return await listSandboxes(args, client);
+  if (verb === "instances") return await listSandboxInstances(args, client);
   if (!needle) throw new Error(`Missing sandbox.\n\n${SANDBOX_HELP}`);
   const sandboxId = await findSandboxId(client, needle);
   if (verb === "get") return await getSandbox(args, client, sandboxId);
@@ -159,6 +163,32 @@ async function getSandbox(
       ...(sandbox.description ? [sandbox.description] : []),
       JSON.stringify(sandbox.config, null, 2),
     ].join("\n"),
+  );
+}
+
+async function listSandboxInstances(
+  args: string[],
+  client: BroodsAccountClient,
+): Promise<void> {
+  const instances = await client.listSandboxInstances(
+    resolveProjectStage(args),
+  );
+  printResult(
+    args,
+    { instances: instances },
+    instances
+      .map((row): string =>
+        [
+          row.name,
+          row.provider,
+          row.status,
+          `instance=${row.instanceId}`,
+          row.sandboxId && row.reservationKey
+            ? `sandbox=${row.sandboxId}  key=${row.reservationKey}`
+            : "read-only",
+        ].join("  "),
+      )
+      .join("\n") || "No sandbox instances in this stage.",
   );
 }
 

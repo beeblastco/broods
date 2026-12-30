@@ -1,5 +1,7 @@
 ---
-title: CLI
+title: "Broods CLI reference: dev, deploy, run and logs"
+description: "Reference for the broods CLI on Bun and Node: sync projects, deploy stages, manage env vars and orgs, chat in the terminal and stream agent logs."
+sidebar_label: CLI
 ---
 
 # CLI reference
@@ -417,7 +419,11 @@ Prints the stage's recent runs, newest first, with the trace id `broods trace` t
 
 ```bash
 broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
+broods runs stop <run-id> [--json]
+broods runs stop <event-id> --agent <id|name> [--json]
 ```
+
+`stop` ends a run at its next model step. It takes the `run_...` id a background run answered with, or the `eventId` that `broods runs --json` shows for any run, together with its agent. That second form also stops a run from a chat channel or a cron. A run that already finished, waits on input or is queued is not stopped, and the command says so.
 
 ## dreams
 
@@ -496,6 +502,7 @@ Adds a sandbox without code, reads and deletes the sandboxes your agent code dec
 ```bash
 broods sandbox add <name> [--agent <name>]
 broods sandbox list
+broods sandbox instances --project my-app --stage development
 broods sandbox get <sandbox>
 broods sandbox delete <sandbox> [--yes]
 broods sandbox suspend <sandbox> --key <reservation-key>
@@ -504,6 +511,7 @@ broods sandbox terminate <sandbox> --key <reservation-key> [--yes]
 broods sandbox snapshot <sandbox> <name> --key <reservation-key>
 ```
 
+- `instances` shows the last recorded status of up to 100 instances in one stage, including suspended ones. It does not poll the provider. Use the returned `sandboxId` and `reservationKey` for lifecycle commands. Temporary instances have no controls. In `broods mcp`, call `sandbox-action` with `action: "list"`, `project` and `stage`.
 - `--key` names the reservation, the key a persistent sandbox keeps one machine under, such as a conversation.
 - `get` shows the config with secrets redacted.
 - `snapshot` makes an image that this provider's sandboxes can pin. On `lambda` it builds for a few minutes.
@@ -693,11 +701,17 @@ broods machine agents [list | add <agentId>... | remove <agentId>...]
 
 Serves the account config plane to a coding agent over MCP on stdio. Start it from an MCP client, not a terminal. It speaks MCP 2026-07-28 only, so the client must too: a 2025-era `initialize` gets error -32022.
 
+To discover reservations, call `sandbox-action` with `action: "list"`, `project` and `stage`. Use the returned `sandboxId` and `reservationKey` for controls. Temporary instances are read-only.
+
 ```bash
 claude mcp add broods -- broods mcp
 ```
 
-Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `sandbox-action` suspends, resumes, terminates, snapshots or opens a terminal on a reservation. `workspace-files` lists, reads, writes, appends, deletes and links a workspace's files. The others are `list-machines`, `set-machine-agents`, `list-cron-runs`, `dreams`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
+Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `sandbox-action` suspends, resumes, terminates, snapshots or opens a terminal on a reservation. `agent-run` asks a deployed agent, continues or answers its run, and stops any run that `list-runs` shows. Asking is a real run and spends the agent's own model key. `workspace-checkpoint` manages checkpoints and forks, and `workspace-trash` lists or restores deleted workspaces. The others are `list-machines`, `set-machine-agents`, `list-cron-runs`, `dreams`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
+
+Use `workspace-file` with a `workspaceId` and an `action`. Use `list` with an optional folder `path` (or `prefix`/`delimiter`/`limit`/`cursor` for paged listing), `stat` for size and etag, or `read` with a file `path`. A read returns `content` and `encoding` (or `text`/`bytes`/`truncated` when passing a byte range with `start`/`end`). Reads and uploads support up to 512 KiB per file. Set `encoding` to `base64` for binary files. The default is UTF-8 text. `write` and `append` write text with optional `ifMatch`, `mount-token-create`/`mount-token-list`/`mount-token-revoke` manage external mount tokens, and `relist` refreshes an own bucket.
+
+The following actions require `confirm: true`. The agent can set this flag itself. `upload` writes `content` using the selected encoding and can replace a file. `move` takes a `newPath`. Both `move` and `delete` (taking `path` or `paths`) include everything under a folder. `link` creates a download URL (pass `inline: true` to view in a browser) and `upload-link` creates a PUT URL, valid for one day by default or `expiresInSeconds` up to 30 days.
 
 With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `create-project`, `list-stages`, `list-deploys`, `create-stage` and `add-sandbox`. `create-project` makes the project with its Development stage. A name already in use returns that project. `create-stage` needs the project to exist. `add-sandbox` does what `broods sandbox add` does.
 

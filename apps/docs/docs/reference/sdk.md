@@ -1,5 +1,7 @@
 ---
-title: TypeScript SDK
+title: TypeScript SDK reference for Broods AI agents
+description: Use BroodsClient, WebSocketClient, BroodsAccountClient and registerBroodsTools from the broods TypeScript SDK to run, steer and manage agents.
+sidebar_label: TypeScript SDK
 ---
 
 # TypeScript SDK reference
@@ -90,6 +92,7 @@ Never call `signUserToken` in a browser: the signing secret speaks for every use
 | `answer(agent, { conversationKey, answers })`  | `AnswersAccepted`                 | Answers an `awaiting_input` run's prompts; the run resumes in the background |
 | `getAsyncStatus(runOrUrl)`                     | `AsyncStatus`                     | One status snapshot. `{ status: "not_found" }` on 404                        |
 | `waitForAsyncStatus(runOrUrl, options)`        | `AsyncStatus`                     | Polls until a settled status or timeout                                      |
+| `stopRun({ runId })`                           | `{ runId, stopping, status }`     | Stops a run at its next model step. Also takes `{ agentId, eventId }`        |
 | `agent(ref)`                                   | `AgentHandle`                     | Binds `run`, `stream`, `runAsync`, `continue`, `answer` to one agent         |
 | `channelWebhookUrl(ref)`                       | `string`                          | Webhook URL for a generated channel reference                                |
 | `accountWebhookUrl(accountId, type)`           | `string`                          | Production webhook URL for a channel type                                    |
@@ -347,18 +350,20 @@ The entry point has no dependencies and uses plain `fetch`, so it runs in Convex
 | Files         | `listWorkspaceFiles`, `listWorkspaceFilesPage`, `readWorkspaceFile`, `statWorkspaceFile`, `writeWorkspaceFile`, `appendWorkspaceFile`, `getWorkspaceFileUrl`, `createWorkspaceDownloadLink`, `createWorkspaceUploadLink`, `uploadWorkspaceFile`, `renameWorkspaceFile`, `deleteWorkspaceFile`, `deleteWorkspaceFiles` |
 | Checkpoints   | `listWorkspaceCheckpoints`, `createWorkspaceCheckpoint`, `listWorkspaceChanges`, `restoreWorkspaceCheckpoint`, `forkWorkspaceCheckpoint`, `deleteWorkspaceCheckpoint`                                                                                                                                                 |
 | Mount         | `createWorkspaceMountToken`, `listWorkspaceMountTokens`, `revokeWorkspaceMountToken`: mount a workspace outside Broods with `file-system mount`                                                                                                                                                                       |
-| Sandboxes     | `listSandboxes`, `createSandbox`, `getSandbox`, `updateSandbox`, `deleteSandbox`, `suspendSandbox`, `resumeSandbox`, `terminateSandbox`, `snapshotSandbox`, `openSandboxTerminal`                                                                                                                                     |
+| Sandboxes     | `listSandboxes`, `listSandboxInstances`, `createSandbox`, `getSandbox`, `updateSandbox`, `deleteSandbox`, `suspendSandbox`, `resumeSandbox`, `terminateSandbox`, `snapshotSandbox`, `openSandboxTerminal`                                                                                                             |
 | MCP           | `listMcp(scope)`, `createMcp`, `uploadMcpBundle`, `getMcp`, `updateMcp`, `deleteMcp`                                                                                                                                                                                                                                  |
 | Policies      | `listPolicies`, `createPolicy`, `getPolicy`, `updatePolicy`, `deletePolicy`                                                                                                                                                                                                                                           |
 | Machines      | `listMachines`, `registerMachine`, `setMachineAgents`, `revokeMachine`                                                                                                                                                                                                                                                |
 | Roles         | `listRoles`, `createRole`, `getRole`, `updateRole`, `deleteRole`                                                                                                                                                                                                                                                      |
-| Logs and runs | `readLogPage`, `readLogs`, `listRuns`, `readTrace`, `openObservabilitySession`. See [Logs and runs](#logs-and-runs)                                                                                                                                                                                                   |
+| Logs and runs | `readLogPage`, `readLogs`, `listRuns`, `readTrace`, `openRunSession`, `openObservabilitySession`. See [Logs and runs](#logs-and-runs)                                                                                                                                                                                 |
 | Usage         | `readUsage`, `readResourceUsage`, `readBill`. See [Usage, cost and audit](#usage-cost-and-audit)                                                                                                                                                                                                                      |
 | Audit         | `readAudit`, `audit.list`, `audit.verify`, `audit.getSink`, `audit.setSink`, `audit.deleteSink`                                                                                                                                                                                                                       |
 | Channels      | `listChannels`, `createChannel`, `getChannel`, `updateChannel`, `deleteChannel`                                                                                                                                                                                                                                       |
 | Skills        | `listSkills`, `createSkill`, `getSkill`, `uploadSkill`, `deleteSkill`                                                                                                                                                                                                                                                 |
 
 Upgrading a deployment to workspaces on the file system: update the SDK with it. `GET /v1/workspaces/{id}/files?path=` answers `downloadPath` where it answered `url`, so an older `getWorkspaceFileUrl` returns null for every file.
+
+Use `listSandboxInstances({ project, stage })` for the dashboard’s last recorded status of up to 100 instances. Pass the returned `sandboxId` and `reservationKey` to lifecycle methods. Temporary instances omit both fields. The caller needs permission to list sandbox configurations across the account. A role pinned to one stage cannot list this collection.
 
 Behavior shared by every method:
 
@@ -401,6 +406,17 @@ These methods only accept a `broods login` token whose user may read the stage's
 | `listRuns(scope, options)`                 | `{ runs, nextTo?, incomplete? }`        | Runs, newest first, with status, duration, tokens and trace id. Takes `range`, `limit`, `agentId` and `status`                 |
 | `readTrace(scope, traceId, { reveal })`    | `TraceStep[]`                           | One run's model steps and tool calls in order                                                                                  |
 | `openObservabilitySession(project, stage)` | Base URL, credential and scope          | The short-lived read-only ticket the methods above open for themselves                                                         |
+
+`openRunSession(scope)` is the one to run agents with: it returns the options a `BroodsClient` takes for that stage. A login gets a short-lived ticket. An account key or role session is used as it is. Each run in `listRuns` has the `agentId` and `eventId` that stop it, whatever started it:
+
+```ts
+import { BroodsClient } from "broods";
+
+const client = new BroodsClient(await account.openRunSession(scope));
+const { stopping, status } = await client.stopRun({ agentId, eventId });
+```
+
+`stopping: false` means nothing was stopped: `status` says the run had finished, waits on input, or is still queued and will run. A `joinedRunId` names the busy run that took the message in: stop that one instead.
 
 `level` defaults to `INFO`. `limit` defaults to 50 log lines or 20 runs. `reveal: true` opens the content of [sensitive tools](../guides/observability.md#sensitive-tools) when the login may see it, and writes an audit row per step.
 
@@ -467,7 +483,7 @@ for (const row of resources?.rows ?? []) {
 
 ## MCP tools on your own server
 
-`registerBroodsTools(server, client, scope, login)` from `broods/mcp` adds the config, usage, log and run tools of [`broods mcp`](cli.md) to an MCP server you run. It needs `@modelcontextprotocol/server` in your project. The tools act with the client's credential, so give it a role session with only the rights they need.
+`registerBroodsTools(server, client, scope, login)` from `broods/mcp` adds the config, usage, log and run tools of [`broods mcp`](cli.md) to an MCP server you run. It needs `@modelcontextprotocol/server` in your project. The tools act with the client's credential, so give it a role session with only the rights they need. `agent-run` starts real runs, which spend the agent's own model key, for any credential with `runs:write`.
 
 ```ts
 import { McpServer } from "@modelcontextprotocol/server";

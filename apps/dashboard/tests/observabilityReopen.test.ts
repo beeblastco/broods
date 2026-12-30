@@ -352,10 +352,69 @@ test("a live step of a listed run is taken, also when it started before the rang
   openList({ rangeMs: HOUR });
   advance(1_000);
   const { traceId } = published[0].row;
-  const step = { ...spanRow("late", 2 * HOUR), traceId: traceId };
+  const step = {
+    ...spanRow("late", 2 * HOUR),
+    traceId: traceId,
+    kind: "model",
+  };
   sockets.at(-1)!.emit({ type: "span", entry: step, seq: "2" });
   advance(100);
   expect(held.map(({ spanId }) => spanId)).toContain(step.spanId);
+});
+
+test("a step from after a chosen range is taken together with its run", () => {
+  startStage(0);
+  publishRun(2);
+  const [{ row: root }, step] = published;
+  later(MINUTE);
+  const window = { from: NOW - MINUTE, to: Date.now() };
+  step.at = window.to + 1;
+  step.row.startTimeMs = window.to + 1;
+  later(MINUTE);
+  openList({ rangeMs: HOUR, window: window });
+  advance(1_000);
+  expect(held.map(({ spanId }) => spanId)).toContain(root.spanId);
+  expect(held.map(({ spanId }) => spanId)).toContain(step.row.spanId);
+  unmount();
+  openList({ rangeMs: HOUR, window: window });
+  advance(1_000);
+  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "2");
+});
+
+test.each([
+  ["lost a trace, with older pages", 120, true],
+  ["lost a trace and is the only one", 30, true],
+  ["failed as a whole", 120, false],
+])("Retry asks again for a newest page that %s", (_, rows, isPartial) => {
+  startStage(0);
+  publishApart(rows);
+  later(40 * MINUTE);
+  const [lost] = published.splice(-10, 1);
+  const view = { rangeMs: HOUR } as const;
+  openList(view);
+  const socket = sockets.at(-1)!;
+  const { onmessage } = socket;
+  socket.onmessage = ({ data }): void => {
+    const frame = JSON.parse(data) as { type: string; more?: boolean };
+    if (frame.type !== "backfill") return onmessage?.({ data: data });
+    if (frame.more && !isPartial) return;
+    if (!frame.more) socket.onmessage = onmessage;
+    const failure = isPartial
+      ? { ...frame, error: "1 trace could not be loaded from Tempo" }
+      : { type: "backfill", stream: "traces", entries: [], error: "Timeout" };
+    onmessage?.({ data: frame.more ? data : JSON.stringify(failure) });
+  };
+  advance(1_000);
+  expect(historyStatus).toBe("failed");
+  expect(held).toHaveLength(isPartial ? Math.min(rows - 1, 50) : 0);
+  expect(hasOlder).toBe(true);
+  published.splice(-9, 0, lost);
+  act(() => loadOlder());
+  advance(2 * PAGE_MS);
+  expect(historyStatus).toBe("loaded");
+  expect(held).toContainEqual(lost.row);
+  pageBack(view);
+  expectEveryRow();
 });
 
 test("visits to a busy stage ask only for new rows and do not grow the list", () => {
@@ -591,7 +650,9 @@ test("a trace lookup that never gets an answer does not let the list grow", () =
   openList({ rangeMs: HOUR });
   advance(1_000);
   sockets.at(-1)!.isMute = true;
-  act(() => expect(fetchTrace("trace-gone")).toBe(true));
+  act(() => {
+    expect(fetchTrace("trace-gone")).toBe(true);
+  });
   sockets.at(-1)!.isMute = false;
   publish(5_300);
   advance(6_000);
@@ -625,8 +686,11 @@ test("dropping looked-up runs from before the range leaves its older pages", () 
   openList({ rangeMs: HOUR });
   advance(1_000);
   expect(hasOlder).toBe(true);
-  for (const traceId of ["old-1", "old-2"])
-    act(() => expect(fetchTrace(traceId)).toBe(true));
+  for (const traceId of ["old-1", "old-2"]) {
+    act(() => {
+      expect(fetchTrace(traceId)).toBe(true);
+    });
+  }
   expect(held).toHaveLength(52);
   publish(5_001);
   advance(6_000);
@@ -638,7 +702,9 @@ test("dropping looked-up runs from before the range leaves its older pages", () 
   pageBack({ rangeMs: HOUR });
   switchTo({ rangeMs: HOUR });
   advance(2_000);
-  act(() => expect(fetchTrace("old-3")).toBe(true));
+  act(() => {
+    expect(fetchTrace("old-3")).toBe(true);
+  });
   publish(2);
   advance(2_000);
   expect(held.some(({ traceId }) => traceId === "trace-old-3")).toBe(false);

@@ -1,5 +1,7 @@
 ---
-title: Configuration
+title: "Configuration reference: defineAgent and helpers"
+description: "Reference for every TypeScript define* helper in broods/: defineBroods, env, defineAgent, defineSandbox, defineWorkspace, defineMcp, crons and more."
+sidebar_label: Configuration
 ---
 
 # Configuration reference

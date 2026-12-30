@@ -55,14 +55,55 @@ private def persistent (cfg request : Json) : Prog Bool := do
   return truthy key
 
 /-- `CAPACITY_ERROR_CODES`. -/
-private def capacityCodes : List String := ["OVERLOADED", "PLACEMENT_UNAVAILABLE", "REGION_UNAVAILABLE"]
+private def capacityCodes : List String :=
+  ["OVERLOADED", "PLACEMENT_UNAVAILABLE", "REGION_UNAVAILABLE", "SERVICE_UNAVAILABLE"]
 
 /-- The SDK 2.x classes that carry a code the executor reads, and their `DaytonaError` ancestors
 (`@daytona/sdk/v2` `errors/DaytonaError.js`: OVERLOADED, PLACEMENT_UNAVAILABLE, REGION_UNAVAILABLE,
-V0_SANDBOX_NOT_FOUND, V0_SANDBOX_NOT_IMPORTABLE). -/
+SERVICE_UNAVAILABLE, V0_SANDBOX_NOT_FOUND, V0_SANDBOX_NOT_IMPORTABLE). -/
 private def daytonaErrorClasses : List String :=
-  ["DaytonaError", "OverloadedError", "RateLimitError", "ServiceUnavailableError", "ConflictError",
-   "NotFoundError"]
+  ["DaytonaError", "OverloadedError", "RateLimitError", "LimitExceededError",
+   "ServiceUnavailableError", "ConflictError", "SandboxTerminalStateError", "QueueTimeoutError",
+   "RequestTimeoutError", "ImageBuildTimeoutError", "NotFoundError"]
+
+/-- `WAKE_OPTIONS` passed to `sandbox.start` and `sandbox.resume`. -/
+private def wakeOptions : Json :=
+  Json.mkObj [("queueTimeoutSeconds", toJson (30 : Nat)), ("timeoutSeconds", toJson (60 : Nat))]
+
+/-- `POST_CREATE_WAIT_SECONDS` passed to `sandbox.wait` after `client.create`. -/
+private def postCreateWaitOptions : Json :=
+  Json.mkObj [("timeoutSeconds", toJson (15 : Nat))]
+
+/-- `createCapacityErrorCode`: returns the code string for Daytona create-time capacity refusals
+and queue timeouts, or `none` when the error should pass through. -/
+private def createCapacityErrorCode (error : Json) : Prog (Option String) := do
+  let thrown := field error "$error"
+  let cls := str (field thrown "$class")
+  let fields := field thrown "fields"
+  if cls == "QueueTimeoutError" ||
+     ((cls == "SandboxTerminalStateError" || cls == "ImageBuildTimeoutError") &&
+       field fields "reason" == jsStr "queue_timed_out") then
+    return some "QUEUE_TIMEOUT"
+  if cls == "LimitExceededError" && field fields "limit" == jsStr "max_queued_vms" then
+    let code := str (field fields "code")
+    return some (if code.isEmpty then "LIMIT_EXCEEDED" else code)
+  let code := str (field fields "code")
+  if !capacityCodes.contains code then return none
+  if !daytonaErrorClasses.contains cls then
+    return ← Prog.unsupported "whether this error class extends DaytonaError"
+  return some code
+
+private def rethrowCapacity {α : Type} (queuedWaitTimeout : Bool) (error : Json) : Prog α := do
+  if queuedWaitTimeout then
+    let capacity ← Prog.effect "new SandboxCapacityError"
+      [jsStr "Daytona cannot place a sandbox in the selected region right now (QUEUE_TIMEOUT). Retry, or pick another region."]
+    return ← Prog.fail capacity
+  match ← Prog.effect "createCapacityErrorCode" [error] with
+  | .str code =>
+    let capacity ← Prog.effect "new SandboxCapacityError"
+      [jsStr s!"Daytona cannot place a sandbox in the selected region right now ({code}). Retry, or pick another region."]
+    Prog.fail capacity
+  | _ => Prog.fail error
 
 /-- `V0_GONE_CODES`. -/
 private def v0GoneCodes : List String := ["V0_SANDBOX_NOT_FOUND", "V0_SANDBOX_NOT_IMPORTABLE"]
@@ -79,38 +120,36 @@ private def isV0Gone (error : Json) : Prog Bool := do
 become a capacity error, anything else passes through. -/
 private def create (client createArg : Json) : Prog Json := do
   let registryImage := field createArg "registryImage"
-  catching
+  let sandbox ← catching
     (do
       let name ← if truthy registryImage then Prog.effect "pulledImageName" [client, registryImage]
         else pure (field createArg "snapshot")
-      let sandbox ← match ← Prog.attempt "client .create" [name, field createArg "options"] with
-        | .ok sandbox => pure sandbox
-        | .threw error _ =>
-          let thrown := field error "$error"
-          if field thrown "$class" == jsStr "SandboxTerminalStateError" then
-            Prog.spawn "client.delete" [field (field thrown "fields") "sandboxId"]
-            let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", jsStr "Promise")]]
-          return ← Prog.fail error
-        | .pending => return ← Prog.unsupported "client.create never settled"
-      if (sandbox.getObjVal? "$opaque").isOk then
-        return ← Prog.unsupported "an SDK Sandbox whose state is behind getters"
-      if field sandbox "state" != jsStr "started" then
-        match ← Prog.attempt "sandbox.wait" with
-        | .ok _ => pure ()
-        | .threw error _ =>
-          ignoring "sandbox.delete" []
-          return ← Prog.fail error
-        | .pending => return ← Prog.unsupported "sandbox.wait never settled"
-      pure sandbox)
-    fun error => do
+      match ← Prog.attempt "client .create" [name, field createArg "options"] with
+      | .ok sandbox => pure sandbox
+      | .threw error _ =>
+        let thrown := field error "$error"
+        let cls := field thrown "$class"
+        if cls == jsStr "SandboxTerminalStateError" || cls == jsStr "QueueTimeoutError" then
+          Prog.spawn "client.delete" [field (field thrown "fields") "sandboxId"]
+          let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", jsStr "Promise")]]
+        return ← Prog.fail error
+      | .pending => return ← Prog.unsupported "client.create never settled")
+    (rethrowCapacity false)
+  if (sandbox.getObjVal? "$opaque").isOk then
+    return ← Prog.unsupported "an SDK Sandbox whose state is behind getters"
+  if field sandbox "state" != jsStr "started" then
+    match ← Prog.attempt "sandbox .wait" [postCreateWaitOptions] with
+    | .ok _ => pure ()
+    | .threw error _ =>
       let thrown := field error "$error"
-      let code := field (field thrown "fields") "code"
-      if !capacityCodes.contains (str code) then return ← Prog.fail error
-      if !daytonaErrorClasses.contains (str (field thrown "$class")) then
-        return ← Prog.unsupported "whether this error class extends DaytonaError"
-      let capacity ← Prog.effect "new SandboxCapacityError"
-        [jsStr s!"Daytona cannot place a sandbox in the selected region right now ({str code}). Retry, or pick another region."]
-      Prog.fail capacity
+      let cls := str (field thrown "$class")
+      let queuedTimeout :=
+        field sandbox "state" == jsStr "queued" &&
+        (cls == "RequestTimeoutError" || cls == "ImageBuildTimeoutError")
+      ignoring "sandbox.delete" []
+      return ← rethrowCapacity queuedTimeout error
+    | .pending => return ← Prog.unsupported "sandbox.wait never settled"
+  return sandbox
 
 /-- `DISABLED` from `@daytona/sdk/v2`, which turns a lifecycle timer off. -/
 private def disabled : Int := -1
@@ -267,23 +306,24 @@ private def reconnect (cfg externalId : Json) (dir : String) : Prog Json := do
     | .ok _ => pure ()
     | .threw error _ =>
       let thrown := field error "$error"
-      if str (field thrown "$class") == "SandboxTerminalStateError" then
+      let cls := str (field thrown "$class")
+      if cls == "SandboxTerminalStateError" || cls == "QueueTimeoutError" then
         let gone ← Prog.effect "new SandboxGoneError" [field thrown "message"]
         return ← Prog.fail gone
       return ← Prog.fail error
     | .pending => return ← Prog.unsupported "sandbox.wait never settled"
   else if name == "pausing" then
     let _ ← Prog.effect "sandbox.wait" [Json.mkObj [("until", jsStr "paused")]]
-    let _ ← Prog.effect "sandbox.resume"
+    let _ ← Prog.effect "sandbox.resume" [wakeOptions]
   else if name == "paused" then
-    let _ ← Prog.effect "sandbox.resume"
+    let _ ← Prog.effect "sandbox.resume" [wakeOptions]
   else if ["destroying", "destroyed", "error"].contains name then
     let gone ← Prog.effect "new SandboxGoneError" [jsStr s!"daytona sandbox {str externalId} is {name}"]
     return ← Prog.fail gone
   else
     if name == "stopping" then
       let _ ← Prog.effect "sandbox.wait" [Json.mkObj [("until", jsStr "stopped")]]
-    let _ ← Prog.effect "sandbox.start"
+    let _ ← Prog.effect "sandbox.start" [wakeOptions]
   rearm sandbox
   idleAfterJobs cfg sandbox dir
   return sandbox
@@ -495,6 +535,11 @@ def twins : List Spec.Twin :=
    Twin.traced (source "release") release,
    Twin.traced "apps/core/src/harness/sandbox/daytona-executor.ts#isV0Gone"
      (fun call => do return toJson (← isV0Gone (Twin.callArg call 0))),
+   Twin.traced "apps/core/src/harness/sandbox/daytona-executor.ts#createCapacityErrorCode"
+     (fun call => do
+       match ← createCapacityErrorCode (Twin.callArg call 0) with
+       | some code => return toJson code
+       | none => return Twin.undefinedJson),
    Twin.traced (source "snapshot") snapshot,
    Twin.traced (wdSource "jobStatus") wdJobStatus,
    Twin.traced (wdSource "jobLogs") wdJobLogs,

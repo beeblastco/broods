@@ -1531,6 +1531,236 @@ describe("runtime ingress", () => {
     ).toMatchObject({ status: "failed", stoppedByUser: true });
   });
 
+  describe("a stop on a run that went on", () => {
+    // Each turn but the last settles with its result; the last one is live.
+    async function chat(
+      turns: {
+        eventId: string;
+        answers?: string;
+        asks?: string;
+        askedBy?: string;
+        elsewhere?: boolean;
+        joinedBy?: string;
+        reportedTo?: string;
+      }[],
+    ): Promise<(eventId: string) => Promise<boolean>> {
+      const t = runtimeTest();
+      const accountId = await createActiveAccount(t);
+      for (const [index, turn] of turns.entries()) {
+        const { answers, askedBy, asks, eventId, joinedBy, reportedTo } = turn;
+        const conversationKey = `${conversationKeyFor(accountId)}${turn.elsewhere ? "-other" : ""}`;
+        if (askedBy) {
+          await t.run(async (ctx) => {
+            await ctx.db.insert("runtimeAsyncToolResults", {
+              accountId: accountId,
+              resultId: `q${index}`,
+              parentEventId: `${askedBy}:async-question:q${index}`,
+              conversationKey: conversationKey,
+              toolName: "ask_questions",
+              toolCallId: "call-1",
+              input: {},
+              status: "completed",
+              createdAt: "2026-11-01T00:00:00.000Z",
+              updatedAt: "2026-11-01T00:00:00.000Z",
+              expiresAt: 4_000_000_000,
+            });
+          });
+        }
+        const { ownerGeneration } = await t.mutation(
+          internal.runtimeIngress.accept,
+          {
+            ...admission({
+              accountId: accountId,
+              conversationKey: conversationKey,
+              eventId: eventId,
+              mode: "reject",
+            }),
+            ...(askedBy ? { toolResultId: `q${index}` } : {}),
+            ...(reportedTo
+              ? {
+                  resultEventId: `acct:a:agent:child:subagent~${Buffer.from(reportedTo).toString("base64url")}~n${index}`,
+                }
+              : {}),
+            ...(answers
+              ? {
+                  events: [
+                    {
+                      role: "tool",
+                      content: [
+                        {
+                          type: "tool-approval-response",
+                          approvalId: answers,
+                          approved: true,
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : {}),
+          },
+        );
+        if (index === turns.length - 1) break;
+        const fence = {
+          conversationKey: conversationKey,
+          ownerEventId: eventId,
+          ownerGeneration: ownerGeneration!,
+        };
+        if (joinedBy) {
+          await t.mutation(
+            internal.runtimeIngress.accept,
+            admission({
+              accountId: accountId,
+              conversationKey: conversationKey,
+              eventId: joinedBy,
+              mode: "steer",
+            }),
+          );
+          await t.mutation(internal.runtimeIngress.stepBoundary, {
+            ...fence,
+            leaseTtlMs: 60_000,
+            claimSteering: true,
+          });
+        }
+        await t.mutation(internal.runtimeIngress.settle, {
+          ...fence,
+          status: "completed",
+          result: asks
+            ? { status: "awaiting_approval", approvals: [{ approvalId: asks }] }
+            : "done",
+        });
+        await t.mutation(internal.runtimeIngress.releaseOwner, fence);
+      }
+
+      return async (eventId): Promise<boolean> =>
+        (
+          await t.mutation(internal.runtimeIngress.stopOwner, {
+            accountId: accountId,
+            agentId: "test-agent",
+            conversationKey: conversationKeyFor(accountId),
+            expectedOwnerEventId: eventId,
+          })
+        ).stopped;
+    }
+
+    test("reaches the run its approval started, whatever that one is called", async () => {
+      const stop = await chat([
+        { eventId: "run", asks: "a1" },
+        { eventId: "other", asks: "a2" },
+        { eventId: "async-uuid", answers: "a1" },
+      ]);
+
+      expect(await stop("other")).toBe(false);
+      expect(await stop("run")).toBe(true);
+    });
+
+    test("reaches the run that an answer to its question started", async () => {
+      const stop = await chat([
+        { eventId: "run" },
+        { eventId: "next", askedBy: "run" },
+      ]);
+
+      expect(await stop("run")).toBe(true);
+    });
+
+    test("reaches a nested one, through each run in between", async () => {
+      const stop = await chat([
+        { eventId: "run", asks: "a1" },
+        { eventId: "second", answers: "a1", asks: "a2" },
+        { eventId: "third", answers: "a2" },
+        { eventId: "live", askedBy: "third" },
+      ]);
+
+      for (const eventId of ["live", "third", "second", "run"]) {
+        expect(await stop(eventId)).toBe(true);
+      }
+    });
+
+    test.each([
+      [50, true],
+      [51, false],
+    ])(
+      "after %i runs in a row, reaches the first: %s",
+      async (count, reached) => {
+        const stop = await chat(
+          Array.from({ length: count + 1 }, (_, index) => ({
+            eventId: `run-${index}`,
+            asks: `a${index + 1}`,
+            answers: index > 0 ? `a${index}` : undefined,
+          })),
+        );
+
+        expect(await stop("run-0")).toBe(reached);
+      },
+    );
+
+    test("does not take a message that joined the run for the run itself", async () => {
+      const stop = await chat([
+        { eventId: "run", asks: "a1", joinedBy: "joined" },
+        { eventId: "async-uuid", answers: "a1" },
+      ]);
+
+      expect(await stop("joined")).toBe(false);
+      expect(await stop("run")).toBe(true);
+    });
+
+    test.each([
+      "run:approval",
+      "run:async-bg",
+      "run:async-tools:q1",
+      "run:async-subagent:n",
+    ])("never reaches %s, which only looks like one", async (live) => {
+      const stop = await chat([
+        { eventId: "run", asks: "a1" },
+        { eventId: live },
+      ]);
+
+      expect(await stop("run")).toBe(false);
+    });
+
+    test("never reaches one that carries on another run", async () => {
+      const stop = await chat([
+        { eventId: "run", asks: "a1" },
+        { eventId: "other", asks: "a2" },
+        { eventId: "run:approval", answers: "a2" },
+      ]);
+
+      expect(await stop("run")).toBe(false);
+      expect(await stop("other")).toBe(true);
+    });
+
+    test("never reaches one that a subagent's result woke, whichever parent its id names", async () => {
+      const stop = await chat([
+        { eventId: "run" },
+        { eventId: "other" },
+        { eventId: "other:async-subagent:n", reportedTo: "run" },
+      ]);
+
+      expect(await stop("run")).toBe(false);
+      expect(await stop("other")).toBe(false);
+    });
+
+    test("never reaches a run by an id from another chat", async () => {
+      const stop = await chat([
+        { eventId: "run", elsewhere: true },
+        { eventId: "first" },
+        { eventId: "next", askedBy: "run" },
+      ]);
+
+      expect(await stop("run")).toBe(false);
+    });
+
+    test("never reaches a run by an id that a later message took", async () => {
+      const stop = await chat([
+        { eventId: "next", askedBy: "run" },
+        { eventId: "run", askedBy: "next" },
+        { eventId: "live", askedBy: "next" },
+      ]);
+
+      expect(await stop("run")).toBe(false);
+      expect(await stop("next")).toBe(true);
+    });
+  });
+
   test("a subagent its parent stopped is not flagged stoppedByUser", async () => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);

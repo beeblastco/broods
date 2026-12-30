@@ -1,3 +1,9 @@
+---
+title: Persistent workspaces and shared agent files
+description: Mount persistent object-storage workspaces into AI agent sandboxes, partition files per user, share folders across agents or bring your own S3 bucket.
+sidebar_label: Workspaces
+---
+
 # Workspaces
 
 A workspace is a persistent folder of files. It lives on your deployment's file server, and each run mounts it into a sandbox as a normal folder. Everything the agent writes there survives the sandbox, including notes, generated files, `memory/` and staged skills. Agents, people and the API that use the same workspace share the same files, live.
@@ -380,7 +386,7 @@ A file name that cannot be an object key (not UTF-8, a control character, a key 
 
 A mode that another tool stored with an object is ignored, so its script arrives without the executable bit. Start it with its interpreter (`sh run.sh`), or run `chmod +x run.sh` once: later sandboxes keep the bit, also when the other tool writes the script again. A sandbox whose user is not root may not change that file, so replace it there: `cp run.sh new.sh && chmod +x new.sh && mv new.sh run.sh`.
 
-Changes made in the bucket by other tools arrive within 5 minutes, at the next listing. `POST /v1/workspaces/{id}/relist` (`broods workspace relist`, the SDK's `relistWorkspace`, MCP `workspace-files` `relist`) lists the bucket now and answers the workspace with its status.
+Changes made in the bucket by other tools arrive within 5 minutes, at the next listing. `POST /v1/workspaces/{id}/relist` (`broods workspace relist`, the SDK's `relistWorkspace`, MCP `workspace-file` `relist`) lists the bucket now and answers the workspace with its status.
 
 These rules are checked when you save and again whenever the storage is used, so a workspace saved before a rule existed fails with the same error until you fix it.
 
@@ -428,7 +434,7 @@ A write, an append or an upload link's `PUT` that names an old version in `If-Ma
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | SDK       | `readWorkspaceFile`, `statWorkspaceFile`, `writeWorkspaceFile`, `appendWorkspaceFile`, `listWorkspaceFilesPage`, `deleteWorkspaceFiles`, `createWorkspaceDownloadLink`, `createWorkspaceUploadLink` |
 | CLI       | `broods workspace ls`, `put`, `append`, `cat`, `link`, `upload-link`, `rm`                                                                                                                          |
-| MCP       | the `workspace-files` tool of `broods mcp`                                                                                                                                                          |
+| MCP       | the `workspace-file` tool of `broods mcp`                                                                                                                                                           |
 
 ### Status
 
@@ -446,12 +452,12 @@ broods workspace token list notes
 broods workspace token revoke notes <token-id>
 ```
 
-| Interface | Mount tokens                                                                                |
-| --------- | ------------------------------------------------------------------------------------------- |
-| API       | `POST`, `GET /v1/workspaces/{id}/mount-tokens`, `DELETE …/mount-tokens/{tokenId}`           |
-| SDK       | `createWorkspaceMountToken`, `listWorkspaceMountTokens`, `revokeWorkspaceMountToken`        |
-| CLI       | `broods workspace token create`, `list`, `revoke`, and `broods workspace mount`             |
-| MCP       | the `workspace-files` tool's `mount-token-create`, `mount-token-list`, `mount-token-revoke` |
+| Interface | Mount tokens                                                                               |
+| --------- | ------------------------------------------------------------------------------------------ |
+| API       | `POST`, `GET /v1/workspaces/{id}/mount-tokens`, `DELETE …/mount-tokens/{tokenId}`          |
+| SDK       | `createWorkspaceMountToken`, `listWorkspaceMountTokens`, `revokeWorkspaceMountToken`       |
+| CLI       | `broods workspace token create`, `list`, `revoke`, and `broods workspace mount`            |
+| MCP       | the `workspace-file` tool's `mount-token-create`, `mount-token-list`, `mount-token-revoke` |
 
 - A token lives up to 24 hours, the default. It is shown once; Broods keeps only its session, so the list shows each token as active, expired or revoked.
 - A token outlives the login or role that made it: removing that person, role or key does not end it. It works until it expires, you revoke it, or the workspace is deleted.

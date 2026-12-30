@@ -9,9 +9,9 @@
     "deploy": "broods deploy"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.128",
-    "@ai-sdk/openai": "^4.0.144",
-    "ai": "^7.1.20",
+    "@ai-sdk/anthropic": "^4.0.129",
+    "@ai-sdk/openai": "^4.0.145",
+    "ai": "^7.1.23",
     "broods": "file:../../broods"
   },
   "devDependencies": {

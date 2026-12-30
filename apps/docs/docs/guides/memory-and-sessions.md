@@ -1,3 +1,9 @@
+---
+title: AI agent memory and conversation sessions
+description: Persist agent facts across conversations with workspace markdown memory files, share memory between agents and control per-conversation session history.
+sidebar_label: Memory and sessions
+---
+
 # Memory and sessions
 
 An agent remembers in two places. The session is the conversation history for one conversation. Memory is facts the agent saves to a workspace, which carry across conversations and across every agent that shares the workspace.

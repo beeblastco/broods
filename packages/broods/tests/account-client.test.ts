@@ -275,6 +275,32 @@ test("sandboxes: list/create unwrap, get returns null on 404", async (): Promise
   expect(calls[0]?.url).toBe("https://gateway.example.com/v1/sandboxes");
 });
 
+test("sandbox instances require a known stage and an instance response", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    {
+      status: 200,
+      body: {
+        instances: [
+          { name: "box", status: "suspended", reservationKey: "key" },
+        ],
+      },
+    },
+    { status: 404, body: {} },
+    { status: 200, body: { sandboxes: [] } },
+  ]);
+  const scope = { project: "my project", stage: "dev/test" };
+  expect((await client.listSandboxInstances(scope))[0]?.reservationKey).toBe(
+    "key",
+  );
+  expect(calls[0]?.url).toBe(
+    "https://gateway.example.com/v1/sandboxes?project=my+project&stage=dev%2Ftest&view=instances",
+  );
+  await expect(client.listSandboxInstances(scope)).rejects.toThrow("404");
+  await expect(client.listSandboxInstances(scope)).rejects.toThrow(
+    "does not support",
+  );
+});
+
 test("sandbox lifecycle: suspend posts the reservationKey and returns status", async (): Promise<void> => {
   const { client, calls } = mockClient([
     { status: 200, body: { status: "suspended" } },

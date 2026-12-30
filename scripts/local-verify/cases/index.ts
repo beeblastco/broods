@@ -35,6 +35,7 @@ import { applyTicket } from "./apply-ticket.ts";
 import { observabilityTicket } from "./observability-ticket.ts";
 import { mcpCommand } from "./mcp-command.ts";
 import { mcpHeaderEnv } from "./mcp-header-env.ts";
+import { mcpRuns } from "./mcp-runs.ts";
 import { mcpTasks } from "./mcp-tasks.ts";
 import { machineSandbox } from "./machine-sandbox.ts";
 import { machineKey } from "./machine-key.ts";
@@ -115,6 +116,7 @@ export const verifyCases: readonly VerifyCase[] = [
   subagentMessageAgents,
   subagentNoReplyWake,
   asyncToolHandback,
+  mcpRuns,
   mcpTasks,
   statusReadHandback,
   autoCompaction,

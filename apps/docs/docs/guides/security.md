@@ -1,3 +1,9 @@
+---
+title: Security, roles, API keys and data isolation
+description: Understand Broods dashboard roles, runtime and account keys, signed user tokens, scoped access roles, secret storage and outbound URL protections.
+sidebar_label: Security and access
+---
+
 # Security
 
 Who can see and change what, which credential to use where, and how your data is stored.

@@ -128,7 +128,9 @@ export function SandboxPage(): React.JSX.Element {
         ) : account && table ? (
           table
         ) : (
-          <p className="text-sm text-muted-foreground">Loading…</p>
+          <p data-loading="" className="text-sm text-muted-foreground">
+            Loading…
+          </p>
         )}
       </div>
     </div>
@@ -177,7 +179,10 @@ function useObservabilityScope(
 // Where the page's own loading line sits, so the text does not move when the panel takes over.
 function LogsLoading(): React.JSX.Element {
   return (
-    <p className="mx-auto w-full max-w-6xl px-6 pt-6 text-sm text-muted-foreground">
+    <p
+      data-loading=""
+      className="mx-auto w-full max-w-6xl px-6 pt-6 text-sm text-muted-foreground"
+    >
       Loading…
     </p>
   );

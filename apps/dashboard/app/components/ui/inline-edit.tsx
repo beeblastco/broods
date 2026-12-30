@@ -13,6 +13,7 @@ function InlineEdit({
   onCancel,
   returnFocusTo,
   commitUnchanged = false,
+  returnFocusEl,
   className,
 }: {
   value: string;
@@ -24,6 +25,8 @@ function InlineEdit({
   returnFocusTo?: string;
   /** For a new item whose suggested name is its value: Enter on it as it opened commits. */
   commitUnchanged?: boolean;
+  /** A live element ref to hand focus back to when the opener is not an ancestor. */
+  returnFocusEl?: React.RefObject<HTMLElement | null>;
   className?: string;
 }): React.JSX.Element {
   const [draft, setDraft] = React.useState(value);
@@ -38,15 +41,17 @@ function InlineEdit({
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- focuses the DOM input before paint
   React.useLayoutEffect(() => {
-    const active = returnFocusTo
-      ? inputRef.current?.closest(returnFocusTo)
-      : document.activeElement;
+    const active = returnFocusEl
+      ? returnFocusEl.current
+      : returnFocusTo
+        ? inputRef.current?.closest(returnFocusTo)
+        : document.activeElement;
     // Strict Mode runs this twice; the second pass finds the field focused.
     if (active instanceof HTMLElement && active !== inputRef.current) {
       returnFocusRef.current = active;
     }
     inputRef.current?.focus({ preventScroll: true });
-  }, [returnFocusTo]);
+  }, [returnFocusEl, returnFocusTo]);
 
   const close = (commit: string | null, returnFocus: boolean): void => {
     settledRef.current = true;

@@ -416,7 +416,7 @@ export function ResourceLabel({
   );
 }
 
-function SplitBar({
+export function SplitBar({
   share,
   forecastShare,
   total,

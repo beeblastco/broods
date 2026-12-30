@@ -118,7 +118,7 @@ export async function workspaceMountToken(
     const tools = await broodsMcpTools(context);
     let mcpCount = -1;
     try {
-      const listed = await tools.call("workspace-files", {
+      const listed = await tools.call("workspace-file", {
         action: "mount-token-list",
         workspaceId: workspaceId,
       });

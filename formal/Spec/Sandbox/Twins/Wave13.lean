@@ -538,9 +538,12 @@ private def reportBurst (cfg id burst : Json) : M Unit := do
 /-- `#exec`. -/
 private def exec (cfg id endpoint payload : Json) (budgetMs : Int := warmupBudgetMs)
     (sendSignal : Json := undef) : M Json := do
-  let timeoutMs := intOf (field payload "timeout_ms")
+  let hasNs := truthy (field payload "namespace")
+  let ack ← if hasNs then effect "toldNotice" [id] else pure undef
+  let body := if isUndef ack then payload else ordered (entriesOf payload ++ [("ack", ack)])
+  let timeoutMs := intOf (field payload "timeout_ms") + if hasNs then 30 * 1000 else 0
   let response ← whileWarming id budgetMs
-    (post cfg id endpoint "/exec" payload timeoutMs undef true (fun text _ =>
+    (post cfg id endpoint "/exec" body timeoutMs undef true (fun text _ =>
       effect "parseExecResponse" [text, toJson "MicroVM exec"]) sendSignal)
   reportBurst cfg id (field response "burst")
   return response
