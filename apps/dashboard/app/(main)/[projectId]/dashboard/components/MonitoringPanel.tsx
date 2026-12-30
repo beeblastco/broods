@@ -1,7 +1,7 @@
 "use client";
 
 import { CopyButton } from "@/app/components/CopyButton";
-import { DataTableRow } from "@/app/components/DataTable";
+import { DataTableCopyItem, DataTableRow } from "@/app/components/DataTable";
 import {
   DetailFields,
   DetailPayload,
@@ -10,6 +10,10 @@ import {
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { StatusDot, type StatusTone } from "@/app/components/StatusDot";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+} from "@/app/components/ui/context-menu";
 import {
   entryKey,
   historyEnd,
@@ -34,7 +38,7 @@ import {
   type Query,
 } from "@/app/lib/queryTokens";
 import { LOG_VIEW } from "@/app/lib/urlState";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, PanelRight } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
@@ -143,12 +147,12 @@ export function MonitoringPanel({
   const openRef = useRef<readonly string[]>([]);
   const now = useNow();
 
-  const viewTrace = (traceId: string): void =>
-    navigate(
-      tabHref(pathname, "tracing", searchParams.toString(), {
-        trace: traceId,
-      }),
-    );
+  const search = searchParams.toString();
+  const viewTrace = useCallback(
+    (traceId: string): void =>
+      navigate(tabHref(pathname, "tracing", search, { trace: traceId })),
+    [navigate, pathname, search],
+  );
 
   // The stream's level follows each keystroke; the filter over the lines trails it.
   const wantsDebug = useMemo(
@@ -291,7 +295,7 @@ export function MonitoringPanel({
               key={entryKey(selected)}
               title={selectedSummary}
               meta={
-                <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
                   <span>{sourceLabel(selected)}</span>
                   <StatusDot
                     tone={LEVEL_TONE[selected.level]}
@@ -319,7 +323,7 @@ export function MonitoringPanel({
           )
         }
       >
-        <table className="w-full table-fixed text-sm">
+        <table className="w-full table-fixed border-separate border-spacing-0 text-sm">
           <colgroup>
             <col className="w-24 md:w-46" />
             <col className="w-19" />
@@ -328,15 +332,15 @@ export function MonitoringPanel({
           </colgroup>
           <thead
             ref={fadeBelow}
-            className="sticky top-0 z-10 border-b border-border bg-card/95"
+            className="sticky top-0 z-10 bg-card/95 [&_th]:border-b [&_th]:border-border"
           >
             <tr className="text-left text-muted-foreground">
-              <th className="px-3 py-2 font-medium">Time</th>
-              <th className="px-3 py-2 font-medium">Level</th>
-              <th className="hidden px-3 py-2 font-medium md:table-cell">
+              <th className="h-9 px-3 font-medium">Time</th>
+              <th className="h-9 px-3 font-medium">Level</th>
+              <th className="hidden h-9 px-3 font-medium md:table-cell">
                 Service
               </th>
-              <th className="px-3 py-2 font-medium">Message</th>
+              <th className="h-9 px-3 font-medium">Message</th>
             </tr>
           </thead>
           <tbody>
@@ -349,6 +353,7 @@ export function MonitoringPanel({
                   entry={entry}
                   isSelected={key === selectedKey}
                   onSelect={setSelectedKey}
+                  onViewTrace={viewTrace}
                 />
               );
             })}
@@ -531,22 +536,47 @@ const LogRow = memo(function LogRow({
   entry,
   isSelected,
   onSelect,
+  onViewTrace,
 }: {
   entry: ObservabilityLogEntry;
   isSelected: boolean;
-  onSelect: (key: string) => void;
+  onSelect: (key: string | null) => void;
+  onViewTrace: (traceId: string) => void;
 }): React.JSX.Element {
   const parsed = useMemo(() => parseLogMessage(entry.message), [entry.message]);
   const eventType = parsed.eventType ?? entry.eventType;
   const meter =
     parsed.summary === "isolate.usage" ? isolateUsage(entry.data) : undefined;
+  const key = entryKey(entry);
+  const traceId = isTraceId(entry.traceId) ? entry.traceId : null;
 
   return (
     <DataTableRow
-      data-row-key={entryKey(entry)}
+      data-row-key={key}
       selected={isSelected}
-      onClick={() => onSelect(entryKey(entry))}
+      onClick={() => onSelect(key)}
       className="align-baseline"
+      menu={
+        <ContextMenuGroup>
+          <ContextMenuItem
+            className="cursor-pointer"
+            onClick={() => onSelect(isSelected ? null : key)}
+          >
+            <PanelRight />
+            {isSelected ? "Close details" : "Open details"}
+          </ContextMenuItem>
+          {traceId && (
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => onViewTrace(traceId)}
+            >
+              <ArrowRight />
+              View trace
+            </ContextMenuItem>
+          )}
+          <DataTableCopyItem value={entry.message} label="Copy message" />
+        </ContextMenuGroup>
+      }
     >
       <td className="px-3 py-1.5 font-mono whitespace-nowrap tabular-nums text-muted-foreground">
         <span className="md:hidden">{formatTime(entry.ts)}</span>

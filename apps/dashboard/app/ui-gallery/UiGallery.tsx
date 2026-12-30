@@ -760,8 +760,18 @@ export function UiGallery(): React.JSX.Element {
               detailOpen && (
                 <DetailPanel
                   title="stand-in row 3"
+                  actions={
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      tone="muted"
+                      className="cursor-pointer"
+                    >
+                      Edit
+                    </Button>
+                  }
                   meta={
-                    <div className="mt-0.5 text-xs text-muted-foreground">
+                    <div className="text-xs text-muted-foreground">
                       INFO · gateway
                     </div>
                   }
@@ -1284,18 +1294,18 @@ function LogTableStandIn(): React.JSX.Element {
 
 function StandInTable(): React.JSX.Element {
   return (
-    <table className="w-full table-fixed font-mono text-mono">
-      <thead className="sticky top-0 z-10 border-b border-border bg-card/95">
+    <table className="w-full table-fixed border-separate border-spacing-0 font-mono text-mono">
+      <thead className="sticky top-0 z-10 bg-card/95 [&_th]:border-b [&_th]:border-border">
         <tr className="text-left text-xs uppercase tracking-wide text-muted-foreground">
-          <th className="px-3 py-2 font-medium">Time</th>
-          <th className="px-3 py-2 font-medium">Level</th>
-          <th className="px-3 py-2 font-medium">Service</th>
-          <th className="px-3 py-2 font-medium">Message</th>
+          <th className="h-9 px-3 font-medium">Time</th>
+          <th className="h-9 px-3 font-medium">Level</th>
+          <th className="h-9 px-3 font-medium">Service</th>
+          <th className="h-9 px-3 font-medium">Message</th>
         </tr>
       </thead>
       <tbody>
         {STAND_IN_ROWS.map((row) => (
-          <tr key={row} className="border-b border-border/40">
+          <tr key={row} className="[&>td]:border-b [&>td]:border-border/40">
             <td className="px-3 py-1.5 text-muted-foreground">08:0{row}</td>
             <td className="px-3 py-1.5">
               <StatusDot tone="ok" />

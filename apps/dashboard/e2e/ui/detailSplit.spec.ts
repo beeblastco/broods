@@ -44,6 +44,23 @@ test("the detail column opens beside the table, follows the handle, and keeps th
   expectNear(detailBox.y, tableBox.y);
   expectNear(detailBox.x, tableBox.x + tableBox.width + handleWidth);
 
+  const tableHeadCell = table.locator("thead th").first();
+  const tableHeadBox = (await tableHeadCell.boundingBox())!;
+  const detailHead = detail.locator('[data-slot="detail-header"]');
+  const detailHeadBox = (await detailHead.boundingBox())!;
+  expect(tableHeadBox.y + tableHeadBox.height).toBe(
+    detailHeadBox.y + detailHeadBox.height,
+  );
+  const [tableBorder, detailBorder, borderCollapse] = await Promise.all([
+    tableHeadCell.evaluate((el) => getComputedStyle(el).borderBottomColor),
+    detailHead.evaluate((el) => getComputedStyle(el).borderBottomColor),
+    table
+      .locator("table")
+      .evaluate((el) => getComputedStyle(el).borderCollapse),
+  ]);
+  expect(borderCollapse).toBe("separate");
+  expect(detailBorder).toBe(tableBorder);
+
   await dragHandle(page, handle, -DRAG);
   expectNear(await width(detail), DETAIL_DEFAULT_WIDTH + DRAG);
   expectNear(await width(table), tableBox.width - DRAG);

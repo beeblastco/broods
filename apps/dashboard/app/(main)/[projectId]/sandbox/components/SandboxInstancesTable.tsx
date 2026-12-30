@@ -5,6 +5,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableCopyItem,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -23,12 +24,20 @@ import {
   ResizablePanelGroup,
 } from "@/app/components/ui/resizable";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+} from "@/app/components/ui/context-menu";
 import { Switch } from "@/app/components/ui/switch";
-import { SUSPEND_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
+import {
+  LIVE_TERMINAL_SANDBOX_PROVIDERS,
+  SUSPEND_SANDBOX_PROVIDERS,
+} from "@broods/convex/model/sandboxProviders";
 import { Who } from "@/app/components/Who";
 import { useListState } from "@/app/hooks/useListState";
 import { useNow } from "@/app/hooks/useNow";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { chunk } from "@/app/lib/chunk";
 import { toErrorMessage } from "@/app/lib/errors";
 import {
@@ -43,7 +52,15 @@ import { parseAsId } from "@/app/lib/urlState";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useAction } from "convex/react";
-import { Plus } from "lucide-react";
+import {
+  ArrowRight,
+  PanelRight,
+  Pause,
+  Play,
+  Plus,
+  ScrollText,
+  Terminal,
+} from "lucide-react";
 import { useQueryState } from "nuqs";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -510,6 +527,9 @@ export function SandboxInstancesTable({
                       selected={selectedId === row.id}
                       shells={shellCount(row.id)}
                       canToggle={canWrite && !pendingIds.has(row.id)}
+                      onOpenDock={(kind) =>
+                        showDock(openDockSession(dock, row.id, kind))
+                      }
                       onSelect={() => select(row.id)}
                       onToggle={(next) =>
                         next
@@ -593,6 +613,7 @@ function InstanceRow({
   selected,
   shells,
   canToggle,
+  onOpenDock,
   onSelect,
   onToggle,
 }: {
@@ -602,22 +623,83 @@ function InstanceRow({
   selected: boolean;
   shells: number;
   canToggle: boolean;
+  onOpenDock: (kind: "shell" | "logs") => void;
   onSelect: () => void;
   onToggle: (next: boolean) => void;
 }): React.JSX.Element {
+  const { navigate } = useRouteIntent();
   const searchParams = useSearchParams();
   const { instance, agent } = row;
   const running = instance.status === "running";
   const suspendable = SUSPEND_SANDBOX_PROVIDERS.has(instance.provider);
+  const actionable = controllable(instance);
   const toggleable =
     canToggle &&
     suspendable &&
-    controllable(instance) &&
+    actionable &&
     (instance.status === "running" || instance.status === "suspended");
+  const canShell =
+    actionable && LIVE_TERMINAL_SANDBOX_PROVIDERS.has(instance.provider);
+  const hasLogs = instance.logStream !== undefined;
   const traceId = instance.lastUsedTraceId ?? instance.createdByTraceId;
+  const traceHref = traceId
+    ? dashboardHref(projectId, searchParams.get("stage"), {
+        tab: "tracing",
+        trace: traceId,
+      })
+    : null;
 
   return (
-    <DataTableRow selected={selected} onClick={onSelect} className="group/row">
+    <DataTableRow
+      selected={selected}
+      onClick={onSelect}
+      className="group/row"
+      menu={
+        <ContextMenuGroup>
+          <ContextMenuItem className="cursor-pointer" onClick={onSelect}>
+            <PanelRight />
+            {selected ? "Close details" : "Open details"}
+          </ContextMenuItem>
+          {canShell && (
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => onOpenDock("shell")}
+            >
+              <Terminal />
+              Open terminal
+            </ContextMenuItem>
+          )}
+          {hasLogs && (
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => onOpenDock("logs")}
+            >
+              <ScrollText />
+              View logs
+            </ContextMenuItem>
+          )}
+          {traceHref && (
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => navigate(traceHref)}
+            >
+              <ArrowRight />
+              View trace
+            </ContextMenuItem>
+          )}
+          {toggleable && (
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => onToggle(!running)}
+            >
+              {running ? <Pause /> : <Play />}
+              {running ? "Suspend" : "Resume"}
+            </ContextMenuItem>
+          )}
+          <DataTableCopyItem value={instance.name} label="Copy name" />
+        </ContextMenuGroup>
+      }
+    >
       <DataTableCell className="max-w-56 truncate font-medium">
         {instance.name}
       </DataTableCell>
@@ -718,7 +800,19 @@ function MachineRow({
   const { machine, state } = row;
 
   return (
-    <DataTableRow selected={selected} onClick={onSelect}>
+    <DataTableRow
+      selected={selected}
+      onClick={onSelect}
+      menu={
+        <ContextMenuGroup>
+          <ContextMenuItem className="cursor-pointer" onClick={onSelect}>
+            <PanelRight />
+            {selected ? "Close details" : "Open details"}
+          </ContextMenuItem>
+          <DataTableCopyItem value={machine.name} label="Copy name" />
+        </ContextMenuGroup>
+      }
+    >
       <DataTableCell className="max-w-56 truncate font-medium">
         {machine.name}
       </DataTableCell>
@@ -752,7 +846,13 @@ function NotStartedRow({
   row: Extract<TableRow, { kind: "sandbox" }>;
 }): React.JSX.Element {
   return (
-    <DataTableRow>
+    <DataTableRow
+      menu={
+        <ContextMenuGroup>
+          <DataTableCopyItem value={row.sandbox.name} label="Copy name" />
+        </ContextMenuGroup>
+      }
+    >
       <DataTableCell className="max-w-56 truncate font-medium">
         {row.sandbox.name}
       </DataTableCell>

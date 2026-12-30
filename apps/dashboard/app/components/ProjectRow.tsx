@@ -1,16 +1,26 @@
 "use client";
 
-import { DataTableCell, DataTableSub } from "@/app/components/DataTable";
+import {
+  DataTableCell,
+  DataTableSub,
+  RowContextMenu,
+} from "@/app/components/DataTable";
 import { RunCount, RunStrip, type RunHour } from "@/app/components/RunStrip";
 import { StageDot } from "@/app/components/StageDot";
 import { Button } from "@/app/components/ui/button";
+import {
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+} from "@/app/components/ui/context-menu";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { toErrorMessage } from "@/app/lib/errors";
 import { cn } from "@/app/lib/utils";
 import type { Doc } from "@broods/convex/_generated/dataModel";
-import { Folder, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { Folder, FolderOpen, Pencil, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
 
 type RowStage = Pick<Doc<"stages">, "_id" | "name" | "kind">;
 
@@ -42,13 +52,14 @@ export function ProjectRow({
   /** Opens the caller's confirmation; the row never deletes on its own. */
   onDelete?: () => void;
 }): React.JSX.Element {
-  const { handlers } = useRouteIntent();
+  const { handlers, navigate } = useRouteIntent();
   const [renaming, setRenaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const renameButtonRef = useRef<HTMLButtonElement>(null);
 
   // The open button is a layer under the row's controls, not around them: buttons must not nest.
-  return (
-    <tr className="group render-lazy relative border-b border-border/40 transition-colors hover:bg-accent/20">
+  const row = (
+    <tr className="group render-lazy relative transition-colors hover:bg-accent/20 data-popup-open:bg-accent/20 [&>td]:border-b [&>td]:border-border/40">
       <DataTableCell>
         <button
           type="button"
@@ -62,6 +73,7 @@ export function ProjectRow({
           <span className="relative flex min-w-0 flex-1">
             {canWrite ? (
               <button
+                ref={renameButtonRef}
                 type="button"
                 aria-label={`Rename ${name}`}
                 tabIndex={renaming ? -1 : 0}
@@ -81,6 +93,7 @@ export function ProjectRow({
               <InlineEdit
                 value={name}
                 label={`Rename ${name}`}
+                returnFocusEl={renameButtonRef}
                 className="absolute inset-0"
                 onCommit={(next) => {
                   setRenaming(false);
@@ -153,5 +166,66 @@ export function ProjectRow({
         )}
       </DataTableCell>
     </tr>
+  );
+
+  return (
+    <RowContextMenu
+      row={row}
+      menu={
+        <>
+          <ContextMenuGroup>
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => navigate(href)}
+            >
+              <FolderOpen />
+              Open
+            </ContextMenuItem>
+            {canWrite && (
+              <ContextMenuItem
+                className="cursor-pointer"
+                onClick={() => setRenaming(true)}
+              >
+                <Pencil />
+                Rename
+              </ContextMenuItem>
+            )}
+          </ContextMenuGroup>
+          {stages.length > 0 && (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuGroup>
+                <ContextMenuLabel variant="muted">Stages</ContextMenuLabel>
+                {stages.map((stage) => (
+                  <ContextMenuItem
+                    key={stage._id}
+                    className="cursor-pointer"
+                    onClick={() => navigate(`${href}?stage=${stage._id}`)}
+                  >
+                    <StageDot kind={stage.kind} />
+                    {stage.name}
+                  </ContextMenuItem>
+                ))}
+              </ContextMenuGroup>
+            </>
+          )}
+          {canWrite && onDelete && (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuGroup>
+                <ContextMenuItem
+                  variant="destructive"
+                  className="cursor-pointer"
+                  onClick={onDelete}
+                >
+                  <Trash2 />
+                  Delete
+                </ContextMenuItem>
+              </ContextMenuGroup>
+            </>
+          )}
+        </>
+      }
+    />
   );
 }
