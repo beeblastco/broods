@@ -36,6 +36,8 @@ const STAGE_NOT_FOUND = "Stage not found.";
 // Copies agents, secrets and runtime wiring, so admin-only like deleting a stage.
 const STAGE_ADMIN_REQUIRED =
   "Stages can only be created or promoted by an org admin.";
+// Convex's floor, under the sweep interval: a failed teardown retries on the next sweep.
+const TEARDOWN_RETRY_SECONDS = 60;
 
 export const create = mutation({
   args: {
@@ -395,6 +397,8 @@ export async function deleteStageContents(
     .collect();
   for (const policy of policies) await ctx.db.delete(policy._id);
 
+  if (accountId) await leaveMachinesToSweeper(ctx, accountId, stage);
+
   const sandboxes = await ctx.db
     .query("sandboxConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
@@ -680,6 +684,97 @@ async function hasStageContents(
     .first();
 
   return Boolean(variable);
+}
+
+// Under a key no run or job watch renews, so core's next sweep ends each machine.
+async function leaveInstanceToSweeper(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+  stageId: Id<"stages">,
+  instance: Doc<"sandboxInstances">,
+): Promise<void> {
+  if (instance.ephemeral) return;
+  const { provider, reservationKey, externalId } = instance;
+  if (
+    provider === "worker" &&
+    (instance.workspaceId !== undefined || instance.agentId === undefined)
+  ) {
+    const workspaceId = instance.workspaceId
+      ? ctx.db.normalizeId("workspaceConfigs", instance.workspaceId)
+      : null;
+    const workspace = workspaceId ? await ctx.db.get(workspaceId) : null;
+    if (workspace?.stageId !== stageId) return;
+  }
+  const teardownKey = `teardown:${externalId}`;
+  const reservation = await ctx.db
+    .query("sandboxReservations")
+    .withIndex("by_provider_and_reservationKey", (q) =>
+      q.eq("provider", provider).eq("reservationKey", reservationKey),
+    )
+    .unique();
+  const existing =
+    reservationKey === teardownKey
+      ? []
+      : await ctx.db
+          .query("sandboxReservations")
+          .withIndex("by_provider_and_reservationKey", (q) =>
+            q.eq("provider", provider).eq("reservationKey", teardownKey),
+          )
+          .collect();
+  const ownsReservation =
+    reservation?.accountId === accountId &&
+    reservation.externalId === externalId;
+  const matchingExisting = existing.filter(
+    (row) => row.accountId === accountId && row.externalId === externalId,
+  );
+  if (instance.ownCredentials === true) {
+    if (ownsReservation) await ctx.db.delete(reservation._id);
+    for (const row of matchingExisting) await ctx.db.delete(row._id);
+    await ctx.db.delete(instance._id);
+    return;
+  }
+  const sameTarget = matchingExisting[0];
+  if (!ownsReservation) {
+    if (sameTarget) {
+      await ctx.db.patch(sameTarget._id, {
+        expiresAt: 0,
+        ttlSeconds: TEARDOWN_RETRY_SECONDS,
+      });
+    }
+    return;
+  }
+  if (sameTarget) {
+    await ctx.db.delete(reservation._id);
+    await ctx.db.patch(sameTarget._id, {
+      expiresAt: 0,
+      ttlSeconds: TEARDOWN_RETRY_SECONDS,
+    });
+    return;
+  }
+  await ctx.db.patch(reservation._id, {
+    ...(existing.length === 0 ? { reservationKey: teardownKey } : {}),
+    expiresAt: 0,
+    ttlSeconds: TEARDOWN_RETRY_SECONDS,
+  });
+}
+
+async function leaveMachinesToSweeper(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+  stage: Doc<"stages">,
+): Promise<void> {
+  const instances = await ctx.db
+    .query("sandboxInstances")
+    .withIndex("by_accountId_projectId_and_stageId", (q) =>
+      q
+        .eq("accountId", accountId)
+        .eq("projectId", stage.projectId)
+        .eq("stageId", stage._id),
+    )
+    .collect();
+  for (const instance of instances) {
+    await leaveInstanceToSweeper(ctx, accountId, stage._id, instance);
+  }
 }
 
 function stripSystemFields<T extends object>(
