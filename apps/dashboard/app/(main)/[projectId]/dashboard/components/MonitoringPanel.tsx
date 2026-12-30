@@ -27,7 +27,6 @@ import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { fadeBelow } from "@/app/lib/fadeBelow";
-import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { formatDateTimeMillis, formatTime } from "@/app/lib/formatTime";
 import { tabHref } from "@/app/lib/navigation";
 import {
@@ -111,6 +110,11 @@ interface Props {
   apiKey: string | undefined;
   agents?: readonly AgentName[];
   onAgentsWanted?: () => void;
+}
+
+interface IsolateUsage {
+  toolName?: string;
+  cpuMs?: number;
 }
 
 export function MonitoringPanel({
@@ -420,6 +424,26 @@ function detailRows(entry: ObservabilityLogEntry): DetailRow[] {
   return rows;
 }
 
+function isolateUsage(data: unknown): IsolateUsage | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return undefined;
+  }
+  const toolName =
+    "toolName" in data && typeof data.toolName === "string"
+      ? data.toolName
+      : undefined;
+  const cpuMs =
+    "cpuMs" in data &&
+    typeof data.cpuMs === "number" &&
+    Number.isFinite(data.cpuMs)
+      ? data.cpuMs
+      : undefined;
+
+  return toolName !== undefined || cpuMs !== undefined
+    ? { toolName: toolName, cpuMs: cpuMs }
+    : undefined;
+}
+
 function matchesLogQuery(
   entry: ObservabilityLogEntry,
   query: Query<LogQueryField>,
@@ -522,9 +546,7 @@ const LogRow = memo(function LogRow({
   const parsed = useMemo(() => parseLogMessage(entry.message), [entry.message]);
   const eventType = parsed.eventType ?? entry.eventType;
   const meter =
-    parsed.summary === "isolate.usage"
-      ? parseOr(configObject, entry.data)
-      : undefined;
+    parsed.summary === "isolate.usage" ? isolateUsage(entry.data) : undefined;
   const key = entryKey(entry);
   const traceId = isTraceId(entry.traceId) ? entry.traceId : null;
 
@@ -576,10 +598,8 @@ const LogRow = memo(function LogRow({
       </td>
       <td className="px-3 py-1.5 max-w-0 truncate text-foreground/90">
         {parsed.summary}
-        {typeof meter?.toolName === "string" && (
-          <span> · {meter.toolName}</span>
-        )}
-        {typeof meter?.cpuMs === "number" && (
+        {meter?.toolName !== undefined && <span> · {meter.toolName}</span>}
+        {meter?.cpuMs !== undefined && (
           <span className="text-muted-foreground">
             {" "}
             · {meter.cpuMs.toFixed(2)} ms CPU

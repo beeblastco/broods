@@ -342,10 +342,6 @@ export function useObservabilityStream(
   const flushLive = useCallback(() => {
     if (commitTimerRef.current !== null) clearTimeout(commitTimerRef.current);
     commitTimerRef.current = null;
-    // Without live rows this only trims, up to 20 times in the second after a page.
-    const known = new Set(
-      liveRef.current.length > 0 ? entriesRef.current.map(runKey) : [],
-    );
     const range = historyRangeRef.current;
     const isInRange = (
       entry: ObservabilityLogEntry | ObservabilitySpanRow,
@@ -353,6 +349,14 @@ export function useObservabilityStream(
       !range ||
       (entryTime(entry) >= range.from &&
         (!Number.isFinite(timeWindow?.to) || entryTime(entry) < range.to));
+    // Without live rows this only trims, up to 20 times in the second after a page.
+    const known = new Set(
+      liveRef.current.length > 0 ? entriesRef.current.map(runKey) : [],
+    );
+    for (const entry of liveRef.current) {
+      if ("spanId" in entry && isRootSpanKind(entry.kind) && isInRange(entry))
+        known.add(entry.traceId);
+    }
     const batch = liveRef.current.filter(
       (entry) =>
         ("spanId" in entry && known.has(entry.traceId)) || isInRange(entry),
@@ -543,10 +547,9 @@ export function useObservabilityStream(
             setHistory(msg.error ? "failed" : "loaded");
             historyBusyRef.current = false;
             pagedAtRef.current = Date.now();
-            if (!msg.error) {
-              nextToRef.current = msg.nextTo;
-              setNextTo(msg.nextTo);
-            }
+            // Retry asks for a page that failed again: the newest one starts at the range's end.
+            nextToRef.current = msg.error ? expected?.to : msg.nextTo;
+            setNextTo(nextToRef.current);
             if (cursorRef.current) cursorRef.current.historyLoaded = !msg.error;
           }
           if (msg.error) setError(msg.error);
@@ -641,7 +644,7 @@ export function useObservabilityStream(
   ]);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- the observability WebSocket
-  useEffect(() => {
+  useLayoutEffect(() => {
     connectRef.current = connect;
     destroyedRef.current = false;
     attemptRef.current = 0;
