@@ -174,8 +174,8 @@ async function assertAgentTool(
     (tool) => tool.name,
   );
   assertStep(
-    "tools/list is the same four tools for a client without tasks",
-    names.join() === "list_agents,ask_agent,get_run,continue_run",
+    "tools/list is the same five tools for a client without tasks",
+    names.join() === "list_agents,ask_agent,get_run,continue_run,stop_run",
     JSON.stringify(names),
   );
 
@@ -268,10 +268,15 @@ async function liveCancel(context: VerifyContext, key: string): Promise<void> {
 
       return run.status === "processing" ? run : null;
     });
-    await mcp(context, "tasks/cancel", { taskId: task.taskId });
+    await mcp(
+      context,
+      "tools/call",
+      { name: "stop_run", arguments: { runId: task.taskId } },
+      { capabilities: {} },
+    );
     const done = await pollTask(context, task.taskId, TERMINAL);
     assertStep(
-      "a live task cancelled at its next step is cancelled",
+      "a live run that stop_run stops ends cancelled at its next step",
       done?.status === "cancelled",
       JSON.stringify(done),
     );
