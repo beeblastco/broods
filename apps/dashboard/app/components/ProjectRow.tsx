@@ -20,7 +20,7 @@ import { toErrorMessage } from "@/app/lib/errors";
 import { cn } from "@/app/lib/utils";
 import type { Doc } from "@broods/convex/_generated/dataModel";
 import { Folder, FolderOpen, Pencil, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 type RowStage = Pick<Doc<"stages">, "_id" | "name" | "kind">;
 
@@ -55,6 +55,7 @@ export function ProjectRow({
   const { handlers, navigate } = useRouteIntent();
   const [renaming, setRenaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const renameButtonRef = useRef<HTMLButtonElement>(null);
 
   // The open button is a layer under the row's controls, not around them: buttons must not nest.
   const row = (
@@ -72,6 +73,7 @@ export function ProjectRow({
           <span className="relative flex min-w-0 flex-1">
             {canWrite ? (
               <button
+                ref={renameButtonRef}
                 type="button"
                 aria-label={`Rename ${name}`}
                 tabIndex={renaming ? -1 : 0}
@@ -91,6 +93,7 @@ export function ProjectRow({
               <InlineEdit
                 value={name}
                 label={`Rename ${name}`}
+                returnFocusEl={renameButtonRef}
                 className="absolute inset-0"
                 onCommit={(next) => {
                   setRenaming(false);

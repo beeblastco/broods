@@ -51,6 +51,7 @@ import type { SortKey } from "@/app/lib/tableState";
 import { parseAsId } from "@/app/lib/urlState";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import type { OptimisticLocalStore } from "convex/browser";
 import type { FunctionReturnType } from "convex/server";
 import { useMutation, useQuery } from "convex/react";
 import {
@@ -147,8 +148,15 @@ export function CronsTable({
   onCreate,
 }: Props): React.JSX.Element {
   const { canWrite } = useOrgRole();
-  const update = useMutation(api.agent.cronsPublic.update);
+  const update = useMutation(api.agent.cronsPublic.update).withOptimisticUpdate(
+    applyCronStatusUpdate,
+  );
   const remove = useMutation(api.agent.cronsPublic.remove);
+  const {
+    error: statusError,
+    pending: switching,
+    run: runStatus,
+  } = useSubmit();
   const now = useNow();
   const [selectedId, setSelectedId] = useQueryState("sel", CRON_ID);
   const [editing, setEditing] = useState<Cron | null>(null);
@@ -208,6 +216,11 @@ export function CronsTable({
           </Button>
         )}
       </Toolbar>
+      {statusError && (
+        <p role="alert" className="px-3 py-1.5 text-sm text-destructive">
+          {statusError}
+        </p>
+      )}
 
       <DetailSplit
         flush
@@ -275,14 +288,17 @@ export function CronsTable({
                             </ContextMenuItem>
                             <ContextMenuItem
                               className="cursor-pointer"
+                              disabled={switching}
                               onClick={() =>
-                                void update({
-                                  cronId: cron._id,
-                                  status:
-                                    cron.status === "active"
-                                      ? "paused"
-                                      : "active",
-                                })
+                                void runStatus(() =>
+                                  update({
+                                    cronId: cron._id,
+                                    status:
+                                      cron.status === "active"
+                                        ? "paused"
+                                        : "active",
+                                  }),
+                                )
                               }
                             >
                               {cron.status === "active" ? <Pause /> : <Play />}
@@ -433,7 +449,9 @@ function CronPanel({
   onClose: () => void;
 }): React.JSX.Element {
   const { canWrite } = useOrgRole();
-  const update = useMutation(api.agent.cronsPublic.update);
+  const update = useMutation(api.agent.cronsPublic.update).withOptimisticUpdate(
+    applyCronStatusUpdate,
+  );
   const remove = useMutation(api.agent.cronsPublic.remove);
   const { error, pending: switching, run } = useSubmit();
   const { cron, zone } = row;
@@ -686,6 +704,28 @@ function RunsTable({
       </DataTableBody>
     </DataTable>
   );
+}
+
+function applyCronStatusUpdate(
+  localStore: OptimisticLocalStore,
+  args: { cronId: string; status?: "active" | "paused" },
+): void {
+  const status = args.status;
+  if (!status) return;
+  for (const { args: queryArgs, value } of localStore.getAllQueries(
+    api.agent.crons.listForProject,
+  )) {
+    if (!value) continue;
+    let touched = false;
+    const next = value.map((cron) => {
+      if (cron._id !== args.cronId) return cron;
+      touched = true;
+
+      return { ...cron, status: status };
+    });
+    if (!touched) continue;
+    localStore.setQuery(api.agent.crons.listForProject, queryArgs, next);
+  }
 }
 
 function durationMs(run: CronRun, now: number): number {

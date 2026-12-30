@@ -341,6 +341,7 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
           open
           onOpenChange={(open) => !open && setRemoving(null)}
           resourceName={removing.name}
+          privateName
           resourceType="member"
           verb="Remove"
           critical={false}

@@ -17,6 +17,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/app/components/ui/dropdown-menu";
+import { useTimeoutFlag } from "@/app/hooks/useTimeoutFlag";
 import type { SortDir } from "@/app/lib/tableState";
 import { fadeBelow } from "@/app/lib/fadeBelow";
 import { cn } from "@/app/lib/utils";
@@ -24,12 +25,26 @@ import { ArrowDown, ArrowUp, Copy } from "lucide-react";
 import {
   Children,
   cloneElement,
+  createContext,
   isValidElement,
+  useContext,
   useId,
+  useState,
   type ComponentProps,
+  type KeyboardEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
+
+const COPY_NOTICE_MS = 2500;
+const COPY_REFUSED = "The browser refused the copy";
+
+type CopyOutcome = "copied" | "failed";
+
+const CopyNoticeContext = createContext<
+  ((outcome: CopyOutcome) => void) | null
+>(null);
 
 interface FilterValue {
   value: string;
@@ -234,15 +249,18 @@ export function DataTableRow({
 }): React.JSX.Element {
   const fallbackId = useId();
   const [first, ...rest] = Children.toArray(children);
-  const pickable =
-    onClick !== undefined && isValidElement<ComponentProps<"td">>(first);
-  const nameId = pickable ? (first.props.id ?? fallbackId) : fallbackId;
+  const hasFirstCell = isValidElement<ComponentProps<"td">>(first);
+  const pickable = onClick !== undefined && hasFirstCell;
+  const menuOnly = !pickable && menu !== undefined && hasFirstCell;
+  const nameId =
+    pickable || menuOnly ? (first.props.id ?? fallbackId) : fallbackId;
   const row = (
     <tr
       onClick={onClick}
       className={cn(
         "transition-colors [&>td]:border-b [&>td]:border-border/40",
-        onClick && "relative cursor-pointer",
+        (onClick || menuOnly) && "relative",
+        onClick && "cursor-pointer",
         menu && "data-popup-open:bg-accent/20",
         selected ? "bg-accent/30" : onClick && "hover:bg-accent/20",
         className,
@@ -259,6 +277,27 @@ export function DataTableRow({
                   type="button"
                   aria-labelledby={nameId}
                   aria-expanded={selected}
+                  onKeyDown={menu ? handleContextMenuKey : undefined}
+                  className="pointer-events-none absolute inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                />
+                {first.props.children}
+              </>
+            ),
+          })}
+          {rest}
+        </>
+      ) : menuOnly ? (
+        <>
+          {cloneElement(first, {
+            id: nameId,
+            children: (
+              <>
+                <button
+                  type="button"
+                  aria-labelledby={nameId}
+                  aria-haspopup="menu"
+                  onClick={(event) => openRowContextMenu(event.currentTarget)}
+                  onKeyDown={handleContextMenuKey}
                   className="pointer-events-none absolute inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 />
                 {first.props.children}
@@ -285,11 +324,37 @@ export function RowContextMenu({
   row: ReactElement;
   menu: ReactNode;
 }): React.JSX.Element {
+  const [noticeWrite, setNoticeWrite] = useState<{
+    outcome: CopyOutcome;
+  } | null>(null);
+  const notice = useTimeoutFlag(noticeWrite, COPY_NOTICE_MS);
+  const reportCopy = (outcome: CopyOutcome): void =>
+    setNoticeWrite({ outcome: outcome });
+
   return (
-    <ContextMenu>
-      <ContextMenuTrigger render={row} />
-      <ContextMenuContent className="min-w-44">{menu}</ContextMenuContent>
-    </ContextMenu>
+    <CopyNoticeContext.Provider value={reportCopy}>
+      <ContextMenu>
+        <ContextMenuTrigger render={row} />
+        <ContextMenuContent className="min-w-44" finalFocus={false}>
+          {menu}
+        </ContextMenuContent>
+      </ContextMenu>
+      {notice?.outcome === "copied" &&
+        createPortal(
+          <output className="sr-only">Copied</output>,
+          document.body,
+        )}
+      {notice?.outcome === "failed" &&
+        createPortal(
+          <p
+            role="alert"
+            className="fixed right-4 bottom-4 z-50 rounded-md border border-border bg-popover px-3 py-2 text-sm text-destructive shadow-md"
+          >
+            {COPY_REFUSED}
+          </p>,
+          document.body,
+        )}
+    </CopyNoticeContext.Provider>
   );
 }
 
@@ -300,18 +365,47 @@ export function DataTableCopyItem({
   value: string;
   label: string;
 }): React.JSX.Element {
+  const reportCopy = useContext(CopyNoticeContext);
+
   return (
     <ContextMenuItem
       className="cursor-pointer"
       onClick={() => {
-        if (window.isSecureContext && navigator.clipboard) {
-          void navigator.clipboard.writeText(value).catch((): void => {});
+        if (!window.isSecureContext || !navigator.clipboard) {
+          reportCopy?.("failed");
+
+          return;
         }
+        void navigator.clipboard.writeText(value).then(
+          () => reportCopy?.("copied"),
+          () => reportCopy?.("failed"),
+        );
       }}
     >
       <Copy />
       {label}
     </ContextMenuItem>
+  );
+}
+
+function handleContextMenuKey(event: KeyboardEvent<HTMLButtonElement>): void {
+  if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
+    return;
+  }
+  event.preventDefault();
+  openRowContextMenu(event.currentTarget);
+}
+
+function openRowContextMenu(target: HTMLElement): void {
+  const row = target.closest("tr") ?? target;
+  const rect = row.getBoundingClientRect();
+  row.dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: rect.left + 24,
+      clientY: rect.top + rect.height / 2,
+    }),
   );
 }
 

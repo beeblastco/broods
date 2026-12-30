@@ -101,4 +101,20 @@ test("right-clicking a row opens its menu without toggling row selection", async
   await firstRow.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open details" }).click();
   await expect(rowButton).toHaveAttribute("aria-expanded", "true");
+
+  await rowButton.focus();
+  await page.keyboard.press("Shift+F10");
+  await expect(
+    page.getByRole("menuitem", { name: "Close details" }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error("denied")) },
+    });
+  });
+  await page.getByRole("menuitem", { name: "Copy name" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "The browser refused the copy" }),
+  ).toBeVisible();
 });

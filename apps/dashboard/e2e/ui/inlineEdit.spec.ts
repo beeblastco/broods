@@ -304,6 +304,9 @@ test.describe("a project card", () => {
     await expect(field).toBeFocused();
     await page.keyboard.type("-ctx");
     await page.keyboard.press("Enter");
+    await expect(
+      section.getByRole("button", { name: "Rename alpha-ctx" }),
+    ).toBeFocused();
     await expect(renamed(page)).toHaveText(["project alpha-ctx"]);
   });
 });
