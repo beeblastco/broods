@@ -215,7 +215,7 @@ describe("AuthKit sign-in at /mcp", () => {
 
     // Judged as a role: core runs agents only for a stage-pinned one, so this grant runs none.
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain("No agent named helper");
+    expect(await response.text()).toContain("may run no agents here");
   });
 });
 

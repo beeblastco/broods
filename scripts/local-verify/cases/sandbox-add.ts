@@ -1,8 +1,7 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 
 import { BroodsAccountClient } from "../../../packages/broods/src/account.ts";
 import {
@@ -12,6 +11,7 @@ import {
   SELF_HOST_IDENTITY,
   type VerifyContext,
 } from "../harness.ts";
+import { startMcp } from "../mcp-stdio.ts";
 import { importRow } from "./trace-reveal.ts";
 
 const CLI = join(
@@ -25,8 +25,6 @@ const CLI = join(
   "cli",
   "index.ts",
 );
-
-const MCP_PROTOCOL_VERSION = "2026-07-28";
 
 type SandboxAnswer = {
   name?: string;
@@ -244,50 +242,7 @@ async function mcpOnLogin(
   env: NodeJS.ProcessEnv,
   moveLogin: () => Promise<void>,
 ): Promise<void> {
-  const server = spawn("bun", [CLI, "mcp"], {
-    cwd: cwd,
-    env: env,
-    stdio: ["pipe", "pipe", "ignore"],
-  });
-  const lines = createInterface({ input: server.stdout })[
-    Symbol.asyncIterator
-  ]();
-  const call = async (
-    name: string,
-    args: Record<string, unknown>,
-  ): Promise<{ ok: boolean; text: string }> => {
-    const request = {
-      jsonrpc: "2.0",
-      id: name,
-      method: "tools/call",
-      params: {
-        name: name,
-        arguments: args,
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
-          "io.modelcontextprotocol/clientInfo": {
-            name: "local-verify",
-            version: "1",
-          },
-          "io.modelcontextprotocol/clientCapabilities": {},
-        },
-      },
-    };
-    server.stdin.write(`${JSON.stringify(request)}\n`);
-    const line = await lines.next();
-    if (line.done) throw new Error(`broods mcp closed before ${name} answered`);
-    const { result } = JSON.parse(line.value) as {
-      result?: { content: Array<{ text: string }>; isError?: boolean };
-    };
-
-    return {
-      ok: result !== undefined && result.isError !== true,
-      text: result?.content[0]?.text ?? line.value,
-    };
-  };
-  const timer = setTimeout((): void => {
-    server.kill();
-  }, 30_000);
+  const { call, stop } = startMcp(cwd, env);
   try {
     const made = await call("create-resource", {
       resource: "sandbox",
@@ -347,7 +302,6 @@ async function mcpOnLogin(
       );
     }
   } finally {
-    clearTimeout(timer);
-    server.kill();
+    stop();
   }
 }

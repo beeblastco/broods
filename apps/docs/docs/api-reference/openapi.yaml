@@ -366,6 +366,80 @@ paths:
                       type: authentication_error
                       code: unauthorized
 
+  /v1/runs/stop:
+    post:
+      tags:
+        - Direct API
+      summary: Stop a run
+      description: |
+        End a run at its next model step. A runtime key names a run by `runId`
+        and stops only a run it may poll. An account key, or a stage session
+        ticket whose member may run agents, also names one by `agentId` and
+        `eventId`, which reaches runs that a chat channel or a cron started. A
+        scoped key or role session with `runs:write` stops its own runs only.
+        `stopping: false` means nothing was stopped: the run had finished,
+        waits on input, is still queued and will run, or joined another run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [runId]
+                  properties:
+                    runId:
+                      type: string
+                      pattern: "^run_[0-9a-f]{32}$"
+                - type: object
+                  required: [agentId, eventId]
+                  properties:
+                    agentId:
+                      type: string
+                    eventId:
+                      type: string
+                      description: Your own event id, or the scoped one `listRuns` returns as `eventId` (the trace's `task.id`).
+            example:
+              runId: run_8c1d4a9e2f1b40d7a3c65e90b7412fda
+      responses:
+        "200":
+          description: Whether the run was stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runId, stopping, status]
+                properties:
+                  runId:
+                    type: string
+                  stopping:
+                    type: boolean
+                  status:
+                    description: Where the run stood when the stop arrived.
+                    $ref: "#/components/schemas/IngressStatus/properties/status"
+                  joinedRunId:
+                    type: string
+                    description: The busy run this one's message was handed to (`steer` or `collect`). Stop that one instead.
+              example:
+                runId: run_8c1d4a9e2f1b40d7a3c65e90b7412fda
+                stopping: true
+                status: processing
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: A read-only stage session (`read_only_session`), a role without `runs:write`, a run token (`run_token_scope`), or a run this credential cannot reach (`status_access_denied`, `public_access_disabled`, `user_token_required`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such run (`run_not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/runs/{runId}:
     get:
       tags:
@@ -504,7 +578,7 @@ paths:
         run and answers a task handle (`resultType:
         "task"`) whose `taskId` is the run id; `tasks/get`, `tasks/update` and
         `tasks/cancel` follow it. Without it, `ask_agent` answers directly
-        within 50 seconds and the list adds `get_run` and a `continue_run` tool for longer runs and
+        within 50 seconds and the list adds `get_run`, `stop_run` and a `continue_run` tool for longer runs and
         questions; `tasks/*` then gets `-32021`. Run reads and writes go
         through `/v1/runs`, so the same credential rules apply: an account
         key lists every agent of the account, a member's stage ticket its
@@ -8066,6 +8140,7 @@ components:
 
     ToolApprovalResponseContent:
       type: object
+      description: Deep Agents and OpenCode require exactly one decision for every pending approval ID in a single tool message. Retry rejected answers with the complete set before sending another message.
       required:
         - type
         - approvalId

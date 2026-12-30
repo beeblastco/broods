@@ -25,9 +25,13 @@ import {
   openAiSdkHarnessSession,
   streamHarnessTurn,
 } from "../src/harness/ai-sdk-harness/session.ts";
-import type { AgentLoopStream } from "../src/harness/harness.ts";
+import type {
+  AgentLoopStream,
+  AgentReplyHooks,
+} from "../src/harness/harness.ts";
 import type { AgentLifecycleEvent } from "../src/harness/lifecycle.ts";
 import * as toolExecute from "../src/harness/tool-execute.ts";
+import * as log from "../src/shared/log.ts";
 import * as webhook from "../src/shared/webhook.ts";
 
 interface HarnessStreamCall {
@@ -41,6 +45,12 @@ interface HarnessTurnOptions {
   steeredBy?: unknown[];
   appendIngressEvents?: (events: unknown) => Promise<[]>;
   messages?: ModelMessage[];
+  onErrorText?: AgentReplyHooks["onErrorText"];
+}
+
+interface HarnessV1Turn {
+  abortSignal: AbortSignal;
+  emit: (event: object) => void;
 }
 
 const V1_TYPES = new Set<AiSdkHarnessType>(["deepagents", "opencode"]);
@@ -50,6 +60,8 @@ let callbacks: HarnessStepCallbacks | undefined;
 let openApprovals: string[] = [];
 const steeredTexts: string[] = [];
 let steerFailure: Error | null = null;
+let parkFailure: Error | null = null;
+let parkTurn: (() => Promise<unknown>) | undefined;
 let streamResult: unknown;
 let streamTurn: (() => Promise<unknown>) | undefined;
 
@@ -84,7 +96,10 @@ await mock.module("../src/harness/ai-sdk-harness/index.ts", () => ({
     openApprovals: openApprovals,
     sandboxSession: { destroy: async (): Promise<void> => {} },
   }),
-  parkAiSdkHarnessSession: async () => {},
+  parkAiSdkHarnessSession: async () => {
+    if (parkFailure) throw parkFailure;
+    await parkTurn?.();
+  },
   streamHarnessTurn: streamHarnessTurn,
 }));
 
@@ -93,6 +108,8 @@ beforeEach((): void => {
   steeredTexts.length = 0;
   openApprovals = [];
   steerFailure = null;
+  parkFailure = null;
+  parkTurn = undefined;
   streamResult = undefined;
   streamTurn = undefined;
 });
@@ -306,6 +323,123 @@ it("reports a harness-v2 tool call when it starts, not when its step ends", asyn
     parts.resolve();
     fire.mockRestore();
   }
+});
+
+it("ends a finished turn as an error, and logs it, when its session was not saved", async () => {
+  parkFailure = new Error("deepagents session s1 was not saved: ENOSPC");
+  streamResult = {
+    consumeStream: async (): Promise<void> => {},
+    fullStream: (async function* (): AsyncGenerator<unknown> {})(),
+    text: Promise.resolve("the answer"),
+  };
+  const errors: string[] = [];
+  const logged = spyOn(log, "logError");
+  try {
+    const turn = (await startHarnessTurn("deepagents", async () => null, {
+      onErrorText: async (text): Promise<void> => void errors.push(text),
+    })) as { consumeStream: () => Promise<void> };
+    await turn.consumeStream();
+
+    expect(errors).toEqual([parkFailure.message]);
+    expect(logged.mock.calls.map(([message]) => message)).toContain(
+      "Harness checkpoint not saved; the next turn resumes from the last saved one",
+    );
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+it("only warns when the session of a turn that was stopped is not saved", async () => {
+  parkFailure = new Error("The stopped harness turn did not end in time");
+  streamResult = {
+    consumeStream: async (): Promise<void> => {},
+    fullStream: (async function* (): AsyncGenerator<unknown> {})(),
+  };
+  const errors = spyOn(log, "logError");
+  const warnings = spyOn(log, "logWarn");
+  try {
+    const turn = (await startHarnessTurn(
+      "claude-code",
+      async () => null,
+    )) as AgentLoopStream;
+    await turn.ensureFinalized(false);
+
+    const unsaved = expect.stringContaining("Harness checkpoint not saved");
+    expect(warnings).toHaveBeenCalledWith(unsaved, expect.anything());
+    expect(errors).not.toHaveBeenCalledWith(unsaved, expect.anything());
+  } finally {
+    errors.mockRestore();
+    warnings.mockRestore();
+  }
+});
+
+it("stops a harness-v1 turn whose reader goes away, and does not suspend it", async () => {
+  const calls: string[] = [];
+  const state = {
+    harnessId: "stand-in",
+    specificationVersion: "harness-v1",
+    data: {},
+  };
+  const agent = new HarnessAgent<HarnessAgentAdapter>({
+    harness: {
+      specificationVersion: "harness-v1",
+      harnessId: "stand-in",
+      builtinTools: {},
+      doStart: async ({ sessionId }: { sessionId: string }) => ({
+        sessionId: sessionId,
+        isResume: false,
+        doPromptTurn: async ({ abortSignal, emit }: HarnessV1Turn) => {
+          const done = Promise.withResolvers<void>();
+          abortSignal.addEventListener("abort", (): void =>
+            done.reject(abortSignal.reason),
+          );
+          emit({ type: "stream-start" });
+          emit({ type: "text-start", id: "text-1" });
+          emit({ type: "text-delta", id: "text-1", delta: "half" });
+
+          return { done: done.promise };
+        },
+        doStop: async () => {
+          calls.push("stop");
+
+          return { ...state, type: "resume-session" };
+        },
+        doSuspendTurn: async () => {
+          calls.push("suspend");
+
+          return { ...state, type: "continue-turn" };
+        },
+      }),
+    } as never,
+  });
+  const session = await agent.createSession({
+    sessionId: "session-1",
+    sandboxSession: {
+      id: "machine-1",
+      defaultWorkingDirectory: "/workspace",
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      restricted: (): object => ({}),
+    } as never,
+  });
+  streamTurn = async (): Promise<unknown> =>
+    agent.stream({
+      session: session,
+      prompt: "hello",
+      abortSignal: streamCalls[0]?.abortSignal,
+    });
+  parkTurn = async (): Promise<unknown> =>
+    "stop" in session ? session.stop() : undefined;
+
+  const stream = (await startHarnessTurn(
+    "deepagents",
+    async () => null,
+  )) as AgentLoopStream;
+  const { readAgentFullStream } = await import("../src/harness/harness.ts");
+  for await (const part of readAgentFullStream(stream)) {
+    if (part.type === "text-delta") break;
+  }
+
+  expect(calls).toEqual(["stop"]);
 });
 
 it("keeps the approval a user gave when a steer is queued behind it", async () => {
@@ -593,7 +727,9 @@ async function startHarnessTurn(
         ],
       },
     },
-    undefined,
+    options.onErrorText
+      ? ({ onErrorText: options.onErrorText } as AgentReplyHooks)
+      : undefined,
     {
       hooks: {
         hasHooksFor: (): boolean => false,
