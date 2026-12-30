@@ -125,7 +125,7 @@
         "@chat-adapter/telegram": "^4.44.0",
         "@chat-adapter/twilio": "^4.44.0",
         "@chat-adapter/whatsapp": "^4.44.0",
-        "@daytona/sdk": "2.19.0",
+        "@daytona/sdk": "2.20.0",
         "@earendil-works/pi-ai": "^1.12.0",
         "@earendil-works/pi-coding-agent": "^1.12.0",
         "@linear/sdk": "^104.3.0",
@@ -1065,7 +1065,7 @@
 
     "@daytona/api-client": ["@daytona/api-client@0.244.0", "", { "dependencies": { "axios": "^1.6.1" } }, "sha512-7RT+67IY8Mw11B2Lo9EO6VzVACMo+3Fbsx37gQFTweLt5e3J2E5+F/ry03ezZLdgVBXi2Cnl0vT2RxTYgmqpAA=="],
 
-    "@daytona/sdk": ["@daytona/sdk@2.19.0", "", { "dependencies": { "@aws-sdk/client-s3": "^3.1175.0", "@aws-sdk/lib-storage": "^3.1175.0", "@daytona/analytics-api-client": "0.244.0", "@daytona/api-client": "0.244.0", "@daytona/toolbox-api-client": "0.244.0", "@iarna/toml": "^2.2.5", "@opentelemetry/api": "^1.10.0", "@opentelemetry/exporter-trace-otlp-http": ">=0.301.2 <0.303.0", "@opentelemetry/instrumentation-http": ">=0.301.2 <0.303.0", "@opentelemetry/otlp-exporter-base": ">=0.301.2 <0.303.0", "@opentelemetry/resources": "^3.1.1", "@opentelemetry/sdk-node": ">=0.301.2 <0.303.0", "@opentelemetry/sdk-trace": "^3.1.1", "@opentelemetry/semantic-conventions": "^1.45.0", "@types/ws": "^8.5.0", "axios": "^1.21.1", "busboy": "^1.0.0", "expand-tilde": "^2.0.2", "form-data": "^4.0.4", "isomorphic-ws": "^5.0.0", "pathe": "^2.0.3", "shell-quote": "^1.12.0", "socket.io-client": "^4.8.4", "tar": "^7.5.23 || ^8.0.0", "tinyglobby": "^0.2.16", "tslib": "^2.9.1", "ws": "^8.23.0" } }, "sha512-nFquYkQ0p0iOv0TMXkC1t1dF5X/KXYt2hpA2hPlVZ0Xn5IXxT+rluVCdLLAWJRVVulOXtM/np6yu3VziBgCSjg=="],
+    "@daytona/sdk": ["@daytona/sdk@2.20.0", "", { "dependencies": { "@aws-sdk/client-s3": "^3.1175.0", "@aws-sdk/lib-storage": "^3.1175.0", "@daytona/analytics-api-client": "0.244.0", "@daytona/api-client": "0.244.0", "@daytona/toolbox-api-client": "0.244.0", "@iarna/toml": "^2.2.5", "@opentelemetry/api": "^1.10.0", "@opentelemetry/exporter-trace-otlp-http": ">=0.301.2 <0.303.0", "@opentelemetry/instrumentation-http": ">=0.301.2 <0.303.0", "@opentelemetry/otlp-exporter-base": ">=0.301.2 <0.303.0", "@opentelemetry/resources": "^3.1.1", "@opentelemetry/sdk-node": ">=0.301.2 <0.303.0", "@opentelemetry/sdk-trace": "^3.1.1", "@opentelemetry/semantic-conventions": "^1.45.0", "@types/ws": "^8.5.0", "axios": "^1.21.1", "busboy": "^1.0.0", "expand-tilde": "^2.0.2", "form-data": "^4.0.4", "isomorphic-ws": "^5.0.0", "pathe": "^2.0.3", "shell-quote": "^1.12.0", "socket.io-client": "^4.8.4", "tar": "^7.5.23 || ^8.0.0", "tinyglobby": "^0.2.16", "tslib": "^2.9.1", "ws": "^8.23.0" } }, "sha512-MA3IAU7k96hrrsNMWlCh1dD68FXRFFWjB9a37UNyIKhyYaL5xcPMkbTUtQb14EqX5ZM/6J93kZl7mgm9wEBxAg=="],
 
     "@daytona/toolbox-api-client": ["@daytona/toolbox-api-client@0.244.0", "", { "dependencies": { "axios": "^1.6.1" } }, "sha512-GgIFrJSVVbcGh+VtkY64oBynAv9FuYyT62N0+zJGIBaAJSXxnWILE0AegTWoK+sD554Q3yfcOIwrVaspuKzRaQ=="],
 

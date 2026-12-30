@@ -494,6 +494,7 @@ Credentials fall back to deployment env: `DAYTONA_API_KEY`, `DAYTONA_REGION`; `E
 | Network           | `networkPolicy`, no domain list beside an S3 mount     | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
 
 - Daytona needs an image with `mount-s3`, built by `bun run daytona:s3-snapshot` (`apps/core/scripts/daytona-s3-snapshot.ts`). It assumes the `sandbox-s3mount` role (`SANDBOX_MOUNT_ROLE_ARN`) for prefix-scoped credentials.
+- Daytona create and wake queue waits are bounded in `daytona-executor.ts`: `create()` sets `createTimeoutSeconds: 45` / `waitSeconds: 60` (`25` / `30` with `fallbackProvider`) and caps post-create `wait()` at `15 s`; `start()` and `resume()` pass `queueTimeoutSeconds: 30` / `timeoutSeconds: 60`; `images.pull()` sets `createTimeoutSeconds: 60`. Create queue timeouts and `max_queued_vms` refusals map to `SandboxCapacityError`; wake queue timeouts propagate with the reservation kept intact.
 - Each snapshot verb finishes before it answers, so the row is `active` at once.
 
 ## Snapshot stage lock

@@ -7,8 +7,11 @@ import {
   type CreateSandboxOptions,
   DaytonaError,
   DISABLED,
+  ImageBuildTimeoutError,
+  LimitExceededError,
   type NetworkPolicyInput,
   type ProcessResult,
+  QueueTimeoutError,
   type Sandbox,
   SandboxTerminalStateError,
 } from "@daytona/sdk/v2";
@@ -78,16 +81,29 @@ import {
   workspacePath,
 } from "./utils.ts";
 
+const CREATE_TIMEOUT_SECONDS = 45;
+const CREATE_WAIT_SECONDS = 60;
+const FALLBACK_CREATE_TIMEOUT_SECONDS = 25;
+const FALLBACK_CREATE_WAIT_SECONDS = 30;
+const POST_CREATE_WAIT_SECONDS = 15;
 const SNAPSHOT_TIMEOUT_SECONDS = 300;
+const IMAGE_PULL_QUEUE_TIMEOUT_SECONDS = 60;
 const IMAGE_PULL_TIMEOUT_SECONDS = 600;
 // Covers create and setup around the command; the platform deletes a leaked ephemeral sandbox.
 const EPHEMERAL_SETUP_SECONDS = 300;
 // Daytona caps its wall-clock stop per plan (24 h on the plan tested); a busy sandbox re-arms it.
 const PERSISTENT_TIMEOUT_SECONDS = 24 * 60 * 60;
+const WAKE_QUEUE_TIMEOUT_SECONDS = 30;
+const WAKE_TIMEOUT_SECONDS = 60;
+const WAKE_OPTIONS = {
+  queueTimeoutSeconds: WAKE_QUEUE_TIMEOUT_SECONDS,
+  timeoutSeconds: WAKE_TIMEOUT_SECONDS,
+};
 const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
   "OVERLOADED",
   "PLACEMENT_UNAVAILABLE",
   "REGION_UNAVAILABLE",
+  "SERVICE_UNAVAILABLE",
 ]);
 // Answers for a sandbox id from before SDK 2.x: the reservation is recreated on v2.
 const V0_GONE_CODES: ReadonlySet<string> = new Set([
@@ -580,20 +596,20 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       // create() hands back the sandbox even when its wait ends before it started.
       if (sandbox.state !== "started") {
         // No row names it yet, so a sandbox that never starts would outlive this call.
-        await sandbox.wait().catch(async (error: unknown): Promise<never> => {
-          await sandbox.delete().catch(() => {});
-          throw error;
-        });
+        await sandbox
+          .wait({ timeoutSeconds: POST_CREATE_WAIT_SECONDS })
+          .catch(async (error: unknown): Promise<never> => {
+            await sandbox.delete().catch(() => {});
+            throw error;
+          });
       }
 
       return sandbox;
     } catch (err) {
-      if (
-        err instanceof DaytonaError &&
-        CAPACITY_ERROR_CODES.has(err.code ?? "")
-      ) {
+      const code = createCapacityErrorCode(err);
+      if (code) {
         throw new SandboxCapacityError(
-          `Daytona cannot place a sandbox in the selected region right now (${err.code}). Retry, or pick another region.`,
+          `Daytona cannot place a sandbox in the selected region right now (${code}). Retry, or pick another region.`,
         );
       }
       throw err;
@@ -627,10 +643,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         break;
       case "pausing":
         await sandbox.wait({ until: "paused" });
-        await sandbox.resume();
+        await sandbox.resume(WAKE_OPTIONS);
         break;
       case "paused":
-        await sandbox.resume();
+        await sandbox.resume(WAKE_OPTIONS);
         break;
       case "destroying":
       case "destroyed":
@@ -640,10 +656,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         );
       case "stopping":
         await sandbox.wait({ until: "stopped" });
-        await sandbox.start();
+        await sandbox.start(WAKE_OPTIONS);
         break;
       default:
-        await sandbox.start();
+        await sandbox.start(WAKE_OPTIONS);
     }
     // The wall-clock stop would hit a sandbox still in use, so each call re-arms it past halfway.
     const timeoutAt = Date.parse(sandbox.lifecyclePolicy?.timeoutAt ?? "");
@@ -674,6 +690,25 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       throw new Error(response.output || "daytona lifecycle hook failed");
     }
   }
+}
+
+function createCapacityErrorCode(err: unknown): string | undefined {
+  if (
+    err instanceof QueueTimeoutError ||
+    (err instanceof SandboxTerminalStateError &&
+      err.reason === "queue_timed_out") ||
+    (err instanceof ImageBuildTimeoutError && err.reason === "queue_timed_out")
+  ) {
+    return "QUEUE_TIMEOUT";
+  }
+  if (err instanceof LimitExceededError && err.limit === "max_queued_vms") {
+    return err.code ?? "LIMIT_EXCEEDED";
+  }
+  if (err instanceof DaytonaError && CAPACITY_ERROR_CODES.has(err.code ?? "")) {
+    return err.code;
+  }
+
+  return undefined;
 }
 
 // One client per key: each holds a share of the SDK's events socket for as long as it lives.
@@ -707,6 +742,7 @@ async function daytonaCreateOptions(
   const env = await daytonaEnvVars(config, request, baseEnv);
   const region = configString(options.region) ?? optionalEnv("DAYTONA_REGION");
   const registryImage = configString(options.image);
+  const hasFallback = !persistent && Boolean(config.fallbackProvider);
 
   return {
     ...(config.snapshot ? { snapshot: config.snapshot } : {}),
@@ -714,6 +750,12 @@ async function daytonaCreateOptions(
     options: {
       ...(region ? { region: region } : {}),
       ...(Object.keys(env).length > 0 ? { env: env } : {}),
+      createTimeoutSeconds: hasFallback
+        ? FALLBACK_CREATE_TIMEOUT_SECONDS
+        : CREATE_TIMEOUT_SECONDS,
+      waitSeconds: hasFallback
+        ? FALLBACK_CREATE_WAIT_SECONDS
+        : CREATE_WAIT_SECONDS,
       networkPolicy: daytonaNetworkPolicy(config),
       ...(persistent
         ? {
@@ -891,6 +933,7 @@ async function pulledImageName(
   const name = `broods-${createHash("sha256").update(image).digest("hex").slice(0, 24)}`;
   await client.images.pull(image, {
     name: name,
+    createTimeoutSeconds: IMAGE_PULL_QUEUE_TIMEOUT_SECONDS,
     timeoutSeconds: IMAGE_PULL_TIMEOUT_SECONDS,
   });
 
