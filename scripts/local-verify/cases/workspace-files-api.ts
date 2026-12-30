@@ -292,8 +292,18 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
 
       return JSON.parse(result.text);
     };
-    await call({ action: "write", path: "mcp/note.txt", content: "hello" });
-    await call({ action: "append", path: "mcp/note.txt", content: " world" });
+    await call({
+      action: "write",
+      path: "mcp/note.txt",
+      content: "hello",
+      confirm: true,
+    });
+    await call({
+      action: "append",
+      path: "mcp/note.txt",
+      content: " world",
+      confirm: true,
+    });
     const read = (await call({
       action: "read",
       path: "mcp/note.txt",
