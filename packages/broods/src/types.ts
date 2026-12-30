@@ -165,6 +165,8 @@ export interface Skill {
 }
 
 export interface ToolApprovalSummary {
+  /** Without a harness, group decisions in one tool message per request.
+   * A saved result or a newer user message expires this ID. */
   approvalId: string;
   toolCallId: string;
   toolName: string;

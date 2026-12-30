@@ -85,6 +85,31 @@ export async function agentRun(context: VerifyContext): Promise<void> {
     );
   }
 
+  const answer = await context.client.runAsync({
+    agentId: agentId,
+    conversationKey: key,
+    eventId: key + "-stale",
+    events: [
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-approval-response",
+            approvalId: "no-longer-pending",
+            approved: true,
+          },
+        ],
+      },
+    ],
+  });
+  const denied = await answer.wait();
+  assertStep(
+    "the agent rejects an approval that is no longer pending",
+    denied.status === "failed" &&
+      denied.error === "This approval is no longer pending.",
+    JSON.stringify(denied),
+  );
+
   const prepared = lastJsonLine<ContextPreparedLog>(
     context.coreLogPath,
     (record: ContextPreparedLog): boolean =>

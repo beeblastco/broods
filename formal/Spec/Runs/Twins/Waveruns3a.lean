@@ -490,7 +490,10 @@ def acceptIngress (call : Json) : Prog Json := do
   let mode := field input "requestedMode"
   let ownTurn := (truthy (field ref "tools") || truthy (field ref "model")) &&
     (mode == "steer" || mode == "collect")
-  let queued ← if ownTurn then pure (toJson true) else
+  let approval := mode != "reject" && (items (field input "events")).any fun event =>
+    field event "role" == "tool" && (items (field event "content")).any fun part =>
+      field part "type" == "tool-approval-response"
+  let queued ← if ownTurn || approval then pure (toJson true) else
     Prog.effect "queuedCommand"
       [field input "events", if channelKind then field delivery "channel" else Twin.undefinedJson]
   let candidate : List (String × Json) :=

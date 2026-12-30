@@ -254,6 +254,8 @@ export const researcher = defineAgent({
 
 ## Approvals
 
+For agents without a harness, you can answer pending approvals in separate requests. Within each request, put all decisions in one tool message. A tool result, including a denial, closes that request. A newer user message closes all earlier requests. Reuse the same `eventId` when retrying after a dropped connection. A crash before a result is saved can otherwise leave a command eligible to run again.
+
 `needsApproval: true` on a provider tool or an MCP entry pauses the run before the tool executes. Sandbox tools follow the sandbox `permissionMode` instead.
 
 | Where the run came from | What happens                                                                      |
